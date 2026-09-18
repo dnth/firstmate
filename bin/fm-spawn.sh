@@ -5873,7 +5873,7 @@ fi
 # every backend, OMP, and home prefix, so the launched process starts with it
 # even from a pane whose pre-launch export never landed.
 if [ "$HARNESS" = omp ]; then
-  LAUNCH="COMPACT_ADVISER_DISABLE=1 $LAUNCH"
+  LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
 fi
 # The full launch is staged to a private script and typed as a short
 # /bin/bash invocation below, so no shell-quoted wrapper is needed here.

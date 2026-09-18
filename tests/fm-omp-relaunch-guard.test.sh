@@ -553,7 +553,7 @@ test_omp_relaunch_isolation() {
 
 
 test_omp_worker_launch_pins_predictions_and_adviser_off() {
-  local rec id out status invocation quote script launch overlay
+  local rec id out status invocation script launch overlay seen
   id=$(case_id posture)
   rec=$(make_relaunch_case relaunch-posture "$id")
   read_relaunch_record "$rec"
@@ -588,8 +588,19 @@ test_omp_worker_launch_pins_predictions_and_adviser_off() {
     "OMP worker launch did not pass the worker posture overlay"
   grep -Eq '^[[:space:]]*predictions:[[:space:]]*false[[:space:]]*$' "$overlay" \
     || fail "OMP worker overlay does not pin composer predictions off"
-  assert_contains "$launch" "COMPACT_ADVISER_DISABLE=1" \
-    "OMP worker launch did not disable the compact adviser"
+
+  # Execute the launch the pane actually received, with the agent replaced by a
+  # probe. A contrary ambient value proves the launch itself sets the kill
+  # switch rather than inheriting it.
+  cat > "$FAKEBIN_DIR/omp" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${COMPACT_ADVISER_DISABLE-unset}"
+SH
+  chmod +x "$FAKEBIN_DIR/omp"
+  seen=$(env -i HOME="$TMP_ROOT/probe-home" PATH="$FAKEBIN_DIR:/usr/bin:/bin" \
+    TERM=xterm COMPACT_ADVISER_DISABLE=0 /bin/bash "$script" 2>&1) \
+    || fail "staged OMP launch failed to run: $seen"
+  assert_equals 1 "$seen" "OMP worker launch did not disable the compact adviser"
 
   pass "OMP worker launch pins composer predictions off and disables the compact adviser"
 }
