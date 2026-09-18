@@ -5820,6 +5820,21 @@ else
     exit 1
   fi
 fi
+# OMP's compact adviser takes no product action for a process whose
+# COMPACT_ADVISER_DISABLE is truthy (.omp/extensions/lib/compact-adviser/disable.ts
+# owns the switch contract). Unattended OMP workers must never run it, so the
+# switch rides the same pre-launch channel as GOTMPDIR for a persistent pane
+# shell, and Herdr's atomic launch environment where no setup command exists.
+# Only OMP launches receive it; other harnesses and the captain's primary
+# session are untouched.
+if [ "$HARNESS" = omp ]; then
+  if [ "$BACKEND" = herdr ]; then
+    HERDR_LAUNCH_ENV="${HERDR_LAUNCH_ENV}COMPACT_ADVISER_DISABLE=1 "
+  elif ! spawn_send_text_line "$T" "export COMPACT_ADVISER_DISABLE=1"; then
+    echo "error: COMPACT_ADVISER_DISABLE export could not be submitted safely for $W" >&2
+    exit 1
+  fi
+fi
 # Send through the exact channel that already ships GOTMPDIR, so every backend
 # and harness - ship, scout, and secondmate - gets it before launch. Skipped
 # entirely when trace context is off.
@@ -5853,6 +5868,12 @@ sleep 0.3
 # A secondmate receives its own home in the FM_HOME assignment above.
 if [ "$KIND" != secondmate ]; then
   LAUNCH="export FM_HOME=$(shell_quote "$FM_HOME"); $LAUNCH"
+fi
+# The compact-adviser switch leads the staged script for an OMP worker, after
+# every backend, OMP, and home prefix, so the launched process starts with it
+# even from a pane whose pre-launch export never landed.
+if [ "$HARNESS" = omp ]; then
+  LAUNCH="COMPACT_ADVISER_DISABLE=1 $LAUNCH"
 fi
 # The full launch is staged to a private script and typed as a short
 # /bin/bash invocation below, so no shell-quoted wrapper is needed here.

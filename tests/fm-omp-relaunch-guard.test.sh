@@ -551,6 +551,49 @@ test_omp_relaunch_isolation() {
   pass "OMP relaunch isolation: $shape"
 }
 
+
+test_omp_worker_launch_pins_predictions_and_adviser_off() {
+  local rec id out status invocation quote script launch overlay
+  id=$(case_id posture)
+  rec=$(make_relaunch_case relaunch-posture "$id")
+  read_relaunch_record "$rec"
+  write_omp_meta "$HOME_DIR/state/$id.meta" "$id" "$WT_DIR" "$PROJ_DIR" "$FAKEBIN_DIR"
+  create_prior_artifacts "$HOME_DIR/state" "$id" "/tmp/fm-$id"
+
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
+    FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_SPAWN_NO_GUARD=1 TMUX='fake,1,0' \
+    FM_FAKE_PANE_PATH="$WT_DIR" \
+    FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" \
+    FM_FAKE_LIST_WINDOWS="fm-$id" \
+    FM_FAKE_OMP_ACK="$HOME_DIR/state/$id.omp-started" \
+    FM_FAKE_OMP_NO_PREWALK=1 \
+    PATH="$FAKEBIN_DIR:$PATH" \
+    "$SPAWN" "$id" --relaunch 2>&1)
+  status=$?
+  expect_code 0 "$status" "OMP ship relaunch for the launch-posture test should succeed: $out"
+
+  invocation=$(sed -n '1p' "$LAUNCH_LOG")
+  quote=$(printf '\x27')
+  script=${invocation#/bin/bash }
+  script=${script#"$quote"}
+  script=${script%"$quote"}
+  [ -f "$script" ] || fail "staged OMP launch script is missing"
+  launch=$(cat "$script")
+
+  overlay="$ROOT/.omp/fm-worker-overlay.yml"
+  [ -f "$overlay" ] || fail "tracked OMP worker overlay is missing"
+  assert_contains "$launch" "--config '$overlay'" \
+    "OMP worker launch did not pass the worker posture overlay"
+  grep -Eq '^[[:space:]]*predictions:[[:space:]]*false[[:space:]]*$' "$overlay" \
+    || fail "OMP worker overlay does not pin composer predictions off"
+  assert_contains "$launch" "COMPACT_ADVISER_DISABLE=1" \
+    "OMP worker launch did not disable the compact adviser"
+
+  pass "OMP worker launch pins composer predictions off and disables the compact adviser"
+}
+
 # Run tests in an order that lets each test own its isolated fixture.
 test_omp_relaunch_isolation code-spoof
 test_omp_relaunch_isolation project
@@ -562,6 +605,7 @@ test_omp_relaunch_isolation linked-project-spoof
 test_omp_relaunch_isolation standalone
 test_omp_ship_relaunch_accepts_existing_artifacts
 test_omp_ship_relaunch_preserves_prewalk_and_extension_opt_in
+test_omp_worker_launch_pins_predictions_and_adviser_off
 test_omp_relaunch_refuses_symlinked_runtime_artifact
 test_omp_relaunch_refuses_symlinked_request_directory
 test_omp_relaunch_refuses_symlinked_request_entry
