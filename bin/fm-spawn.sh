@@ -5871,7 +5871,9 @@ if [ "$KIND" != secondmate ]; then
 fi
 # The compact-adviser switch leads the staged script for an OMP worker, after
 # every backend, OMP, and home prefix, so the launched process starts with it
-# even from a pane whose pre-launch export never landed.
+# even from a pane whose pre-launch export never landed. An export statement
+# rather than a command-prefix assignment keeps it in force across a raw
+# compound launch expression too.
 if [ "$HARNESS" = omp ]; then
   LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
 fi
