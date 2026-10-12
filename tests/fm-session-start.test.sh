@@ -1756,10 +1756,12 @@ EOF
     "OMP native supervision protocol missing"
   assert_contains "$out" "OMP_PRIMARY_EXTENSION: not loaded or stale" \
     "OMP primary integration diagnostic missing"
-  assert_contains "$out" "restart plain omp from $root so $root/.omp/extensions/fm-primary-omp.ts auto-loads" \
-    "OMP primary diagnostic omitted the native project-discovery recovery"
-  assert_contains "$out" "restart with omp -e $root/.omp/extensions/fm-primary-omp.ts" \
-    "OMP primary diagnostic omitted the explicit extension fallback"
+  assert_contains "$out" "restart plain omp from $root with FM_HOME=$home exported so $root/.omp/extensions/fm-primary-omp.ts auto-loads for this home" \
+    "OMP primary diagnostic omitted the home-explicit relaunch"
+  assert_contains "$out" "a bare omp or /resume from the firstmate checkout registers the checkout home instead" \
+    "OMP primary diagnostic omitted the bare-omp warning"
+  assert_not_contains "$out" "restart plain omp from $root so " \
+    "OMP primary diagnostic still told a non-checkout home to restart without FM_HOME"
 
   pass "session start reports the native OMP supervision and actionable integration recovery"
 }

@@ -488,11 +488,29 @@ if [ "$PRIMARY_HARNESS" = omp ]; then
   OMP_BRANCH_EXT="$FM_ROOT/.omp/extensions/fm-branch-supervision-omp.ts"
   OMP_BRANCH_MARKER="$STATE/.omp-branch-extension-loaded"
   OMP_BRANCH_VERSION=$(fm_omp_branch_extension_version "$OMP_BRANCH_EXT" "$FM_ROOT" || printf '')
+  # OMP extensions auto-load from the launching directory and read their home
+  # from FM_HOME (or FM_ROOT_OVERRIDE) at launch. When the active home is not
+  # the code root this session started in, a plain restart from the checkout
+  # attaches the extension to the checkout's own home, so the printed recovery
+  # has to name the home explicitly.
+  OMP_HOME_ELSEWHERE=0
+  if [ "$(cd -P "$FM_HOME" 2>/dev/null && pwd -P || printf '%s' "$FM_HOME")" \
+    != "$(cd -P "$FM_ROOT" 2>/dev/null && pwd -P || printf '%s' "$FM_ROOT")" ]; then
+    OMP_HOME_ELSEWHERE=1
+  fi
   if ! primary_extension_loaded "$OMP_PRIMARY_MARKER" "$OMP_PRIMARY_VERSION" "$STATE/.lock" omp; then
-    printf 'OMP_PRIMARY_EXTENSION: not loaded or stale - restart plain omp from %s so %s auto-loads; if native project discovery is unavailable, restart with omp -e %s\n' "$FM_ROOT" "$OMP_PRIMARY_EXT" "$OMP_PRIMARY_EXT"
+    if [ "$OMP_HOME_ELSEWHERE" -eq 1 ]; then
+      printf 'OMP_PRIMARY_EXTENSION: not loaded or stale - restart plain omp from %s with FM_HOME=%s exported so %s auto-loads for this home; a bare omp or /resume from the firstmate checkout registers the checkout home instead, and with native project discovery unavailable the explicit fallback still needs that FM_HOME\n' "$FM_ROOT" "$FM_HOME" "$OMP_PRIMARY_EXT"
+    else
+      printf 'OMP_PRIMARY_EXTENSION: not loaded or stale - restart plain omp from %s so %s auto-loads; if native project discovery is unavailable, restart with omp -e %s\n' "$FM_ROOT" "$OMP_PRIMARY_EXT" "$OMP_PRIMARY_EXT"
+    fi
   fi
   if ! primary_extension_loaded "$OMP_BRANCH_MARKER" "$OMP_BRANCH_VERSION" "$STATE/.lock"; then
-    printf 'OMP_BRANCH_EXTENSION: not loaded or stale - restart plain omp from %s so %s auto-loads alongside the primary integration\n' "$FM_ROOT" "$OMP_BRANCH_EXT"
+    if [ "$OMP_HOME_ELSEWHERE" -eq 1 ]; then
+      printf 'OMP_BRANCH_EXTENSION: not loaded or stale - restart plain omp from %s with FM_HOME=%s exported so %s auto-loads alongside the primary integration for this home; a bare omp or /resume from the firstmate checkout registers the checkout home instead\n' "$FM_ROOT" "$FM_HOME" "$OMP_BRANCH_EXT"
+    else
+      printf 'OMP_BRANCH_EXTENSION: not loaded or stale - restart plain omp from %s so %s auto-loads alongside the primary integration\n' "$FM_ROOT" "$OMP_BRANCH_EXT"
+    fi
   fi
 fi
 "$SCRIPT_DIR/fm-supervision-instructions.sh" \

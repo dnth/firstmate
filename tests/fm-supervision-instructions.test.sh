@@ -87,7 +87,14 @@ test_repair_lines() {
 
   out=$(FM_HOME="$home" "$RENDER" --harness omp --repair-line)
   assert_contains "$out" "OMP tool fm_watch_arm_omp" "OMP repair line does not direct the model to the native extension tool"
-  assert_contains "$out" "omp -e $ROOT/.omp/extensions/fm-primary-omp.ts" "OMP repair line lost the explicit extension fallback"
+  assert_contains "$out" "FM_HOME=$home exported" "OMP repair line for a non-checkout home omitted the explicit home"
+  assert_contains "$out" "-e $ROOT/.omp/extensions/fm-primary-omp.ts" "OMP repair line lost the explicit extension fallback"
+  assert_not_contains "$out" "restart plain omp inside this home" "OMP repair line told a non-checkout home to restart inside it"
+
+  out=$(FM_HOME="$ROOT" "$RENDER" --harness omp --repair-line)
+  assert_contains "$out" "restart plain omp inside this home" "OMP repair line lost the checkout-home restart wording"
+  assert_contains "$out" "-e $ROOT/.omp/extensions/fm-primary-omp.ts" "OMP repair line lost the explicit extension fallback for the checkout home"
+  assert_not_contains "$out" "FM_HOME=$ROOT exported" "OMP repair line named an explicit home for the checkout home"
   pass "renderer repair-line mode is harness-aware and honors conditional state"
 }
 
@@ -194,7 +201,10 @@ test_omp_snippet_uses_effective_extension_path() {
   mkdir -p "$home/state" "$home/config"
   out=$(FM_HOME="$home" "$RENDER" --harness omp)
   assert_contains "$out" "Mode: OMP native extension background wake." "OMP snippet did not render the native-extension mode"
-  assert_contains "$out" "omp -e $extension" "OMP snippet did not render the explicit extension launch fallback"
+  assert_contains "$out" "restart plain omp from $ROOT with FM_HOME=$home exported and pass \`-e $extension\`" "OMP snippet did not render the home-explicit extension launch fallback"
+  out=$(FM_HOME="$ROOT" "$RENDER" --harness omp)
+  assert_contains "$out" "restart plain omp inside this home and pass \`-e $extension\`" "OMP snippet lost the checkout-home extension launch fallback"
+  assert_not_contains "$out" "FM_HOME=$ROOT exported" "OMP snippet named an explicit home for the checkout home"
   assert_contains "$out" "lives at \`$extension\`" "OMP snippet did not render the effective extension path"
   assert_contains "$out" ".last-watcher-beat" "OMP snippet omitted the secondmate-home liveness beacon contract"
   assert_contains "$out" "FM_STALE_ESCALATE_SECS" "OMP snippet omitted the bounded secondmate beacon age"

@@ -94,6 +94,20 @@ pi_turnend_ext="$FM_ROOT/.pi/extensions/fm-primary-turnend-guard.ts"
 omp_primary_ext="$FM_ROOT/.omp/extensions/fm-primary-omp.ts"
 x_mode_env="$CONFIG/x-mode.env"
 
+# OMP auto-loads its extensions from the launching directory but reads the home
+# they serve from FM_HOME. When the active home is not that directory, guidance
+# to restart inside the checkout would attach the extension to the checkout's
+# own home, so name the home explicitly instead.
+# shellcheck disable=SC2016  # backticks are literal markdown in the rendered text
+if [ "$(cd -P "$FM_HOME" 2>/dev/null && pwd -P || printf '%s' "$FM_HOME")" \
+  != "$(cd -P "$FM_ROOT" 2>/dev/null && pwd -P || printf '%s' "$FM_ROOT")" ]; then
+  omp_restart_short="restart plain omp from $FM_ROOT with FM_HOME=$FM_HOME exported"
+  omp_restart_long="restart plain omp from $FM_ROOT with FM_HOME=$FM_HOME exported (the explicit -e $omp_primary_ext fallback needs that same FM_HOME), because a bare omp or /resume from the firstmate checkout registers the checkout home instead"
+else
+  omp_restart_short='restart plain omp inside this home'
+  omp_restart_long="restart plain omp inside this home (with -e $omp_primary_ext only when omp must start from another directory)"
+fi
+
 shell_quote() {
   printf "'"
   printf '%s' "$1" | sed "s/'/'\\\\''/g"
@@ -112,6 +126,8 @@ render_snippet() {
     line=${line//__FM_PI_EXT__/$pi_ext}
     line=${line//__FM_PI_TURNEND_EXT__/$pi_turnend_ext}
     line=${line//__FM_OMP_PRIMARY_EXT__/$omp_primary_ext}
+    line=${line//__FM_OMP_RESTART_SHORT__/$omp_restart_short}
+    line=${line//__FM_OMP_RESTART_LONG__/$omp_restart_long}
     line=${line//__FM_X_MODE_ENV_SH__/$x_mode_env_sh}
     line=${line//__FM_X_MODE_ENV__/$x_mode_env}
     printf '%s\n' "$line"
@@ -147,7 +163,7 @@ repair_line() {
       printf '%s%s%s%s%s%s\n' "$prefix" 'repair a missing or failed watcher cycle with the Pi tool fm_watch_arm_pi, or restart Pi with -e ' "$pi_turnend_ext" ' -e ' "$pi_ext" ' if the extensions are not loaded.'
       ;;
     omp)
-      printf '%s%s%s%s\n' "$prefix" 'repair a missing or failed watcher cycle with the OMP tool fm_watch_arm_omp, or restart with omp -e ' "$omp_primary_ext" ' if the native extension is not loaded.'
+      printf '%s%s%s%s\n' "$prefix" 'repair a missing or failed watcher cycle with the OMP tool fm_watch_arm_omp, or ' "$omp_restart_long" ' if the native extension is not loaded.'
       ;;
     opencode)
       printf '%s%s\n' "$prefix" 'repair missing watcher supervision by letting the OpenCode TUI plugin arm after idle; use bin/fm-watch-arm.sh only as a manual recovery probe if the plugin reports failure.'
