@@ -1766,6 +1766,36 @@ EOF
   pass "session start reports the native OMP supervision and actionable integration recovery"
 }
 
+test_omp_diagnostic_checkout_home_keeps_plain_restart_wording() {
+  local rec root home fakebin out holder_pid
+  rec=$(new_world omp-checkout-diagnostic)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  mkdir -p "$root/state" "$root/data" "$root/config"
+  printf '# Firstmate\n' > "$root/AGENTS.md"
+  make_fake_toolchain "$fakebin"
+  prepare_fake_omp_holder_bins "$fakebin"
+  "$fakebin/bun" "$fakebin/omp" --hold &
+  holder_pid=$!
+  make_fake_ps_omp_holder "$fakebin" "$holder_pid"
+
+  out=$(FM_OMP_PROCESS_EXPECTED_BUN="$(fm_test_realpath "$fakebin/bun")" \
+    FM_OMP_PROCESS_EXPECTED_BIN="$(fm_test_realpath "$fakebin/omp")" \
+    run_session_start "$root" "$root" "$fakebin:$BASE_PATH")
+  kill "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+
+  assert_contains "$out" "restart plain omp from $root so $root/.omp/extensions/fm-primary-omp.ts auto-loads" \
+    "OMP diagnostic lost the checkout-home restart wording"
+  assert_contains "$out" "restart with omp -e $root/.omp/extensions/fm-primary-omp.ts" \
+    "OMP diagnostic lost the explicit extension fallback"
+  assert_not_contains "$out" "with FM_HOME=$root exported" \
+    "OMP diagnostic named an explicit home for the checkout home"
+
+  pass "session start keeps the plain restart wording when the home is the checkout"
+}
+
 test_omp_primary_marker_is_bound_to_lock_owner() {
   local rec root home fakebin out holder_pid ready attempts=0 failure='' branch_file dispatch_file picker_file
   rec=$(new_world omp-loaded-marker)
@@ -2013,6 +2043,7 @@ test_next_step_sources_x_mode_cadence
 test_next_step_afk_delegates_to_daemon
 test_supervision_block_exactly_one_and_pi_diagnostic
 test_omp_primary_diagnostic_and_protocol
+test_omp_diagnostic_checkout_home_keeps_plain_restart_wording
 test_omp_primary_marker_is_bound_to_lock_owner
 test_pi_signed_primary_uses_pi_extensions_without_identity_normalization
 test_pi_diagnostic_rejects_stale_loaded_marker
