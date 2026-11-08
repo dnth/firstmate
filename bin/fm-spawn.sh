@@ -5820,6 +5820,15 @@ fi
 sleep 0.3
 [ "$BACKEND" != herdr ] || LAUNCH="$HERDR_LAUNCH_ENV$LAUNCH"
 [ -z "$OMP_LAUNCH_PATH_GUARD" ] || LAUNCH="$OMP_LAUNCH_PATH_GUARD$LAUNCH"
+# A pane-owning daemon does not inherit this process's environment, so a ship
+# or scout resolves its home explicitly: without this its bin/*.sh scripts fall
+# back to their own code root as the home. The export leads the assembled
+# command, after every backend and OMP prefix, so it also covers a backend that
+# binds its environment to the launch itself (herdr) instead of a pane shell.
+# A secondmate receives its own home in the FM_HOME assignment above.
+if [ "$KIND" != secondmate ]; then
+  LAUNCH="export FM_HOME=$(shell_quote "$FM_HOME"); $LAUNCH"
+fi
 # The full launch is staged to a private script and typed as a short
 # /bin/bash invocation below, so no shell-quoted wrapper is needed here.
 # exec already sits at each template's executable (launch_template), which is
