@@ -468,6 +468,9 @@ FM_RECOVERY_LOCK_REENTERED=0
 # every other marker transition. With one, it bounds the wait so a caller that
 # promised its own whole-call bound (fm_wake_append's bounded mode) keeps it, and
 # reports exhaustion as 3 rather than blocking or silently skipping publication.
+# A seconds bound instead gives the watcher's EXIT cleanup a wall-clock ceiling
+# while it still reports a plain failure, so a live foreign holder cannot strand
+# a TERM'd watcher inside its own trap.
 #
 # Reentrancy is not a style concern here, it is the difference between a watcher
 # that stops and one that cannot be stopped. bin/fm-watch.sh's EXIT trap performs
@@ -480,22 +483,26 @@ FM_RECOVERY_LOCK_REENTERED=0
 # leave the lock exactly as the interrupted frame left it: the exiting process
 # abandons it, and fm_lock_try_acquire reclaims a dead owner's lock as usual.
 _fm_recovery_lock_acquire() {
-  local lock=$1 attempts=${2:-} tries=0
+  local lock=$1 attempts=${2:-} max_seconds=${3:-} tries=0
   FM_RECOVERY_LOCK_REENTERED=0
   if fm_lock_held_by_self "$lock"; then
     FM_RECOVERY_LOCK_REENTERED=1
     return 0
   fi
-  if [ -z "$attempts" ]; then
-    fm_lock_acquire_wait "$lock" || return $?
+  if [ -n "$attempts" ]; then
+    case "$attempts" in ''|*[!0-9]*|0) return 2 ;; esac
+    while ! fm_lock_try_acquire "$lock"; do
+      tries=$((tries + 1))
+      [ "$tries" -lt "$attempts" ] || return 3
+      sleep 0.05
+    done
     return 0
   fi
-  case "$attempts" in ''|*[!0-9]*|0) return 2 ;; esac
-  while ! fm_lock_try_acquire "$lock"; do
-    tries=$((tries + 1))
-    [ "$tries" -lt "$attempts" ] || return 3
-    sleep 0.05
-  done
+  if [ -n "$max_seconds" ]; then
+    fm_lock_acquire_wait_max "$lock" "$max_seconds" || return $?
+    return 0
+  fi
+  fm_lock_acquire_wait "$lock" || return $?
 }
 
 # Release a marker lock only when this frame actually acquired it.
@@ -509,11 +516,11 @@ _fm_recovery_lock_release() {  # <lock> <reentered>
 # new down stretch mints a new generation.
 # docs/watcher-continuity.md owns the recovery contract and sequence-safety rationale.
 _fm_recovery_marker_publish() {
-  local marker=$1 kind=${2:-downtime} lock_attempts=${3:-} lock status reentered
+  local marker=$1 kind=${2:-downtime} lock_attempts=${3:-} bound=${4:-} lock status reentered
   local saved_token generation='' marker_status=pending
   case "$kind" in handling|downtime) ;; *) return 1 ;; esac
   lock="${marker}.lock"
-  _fm_recovery_lock_acquire "$lock" "$lock_attempts" || { status=$?; return "$status"; }
+  _fm_recovery_lock_acquire "$lock" "$lock_attempts" "$bound" || { status=$?; return "$status"; }
   reentered=$FM_RECOVERY_LOCK_REENTERED
   if [ -d "$marker" ] && [ ! -L "$marker" ]; then
     _fm_recovery_lock_release "$lock" "$reentered"
@@ -848,10 +855,10 @@ _fm_recovery_marker_reopen_announced() {
 }
 
 fm_recovery_transition() {
-  local marker=$1 action=$2 target=${3:-} value=${4:-}
+  local marker=$1 action=$2 target=${3:-} value=${4:-} bound=${5:-}
   case "$action" in
     publish)
-      _fm_recovery_marker_publish "$marker" "${target:-downtime}"
+      _fm_recovery_marker_publish "$marker" "${target:-downtime}" "" "$bound"
       ;;
     acknowledge)
       _fm_recovery_marker_ack "$marker" "$target"
@@ -864,13 +871,13 @@ fm_recovery_transition() {
       ;;
     release-lock)
       [ -n "$target" ] || return 1
-      _fm_recovery_marker_publish "$marker" "${value:-downtime}" || return 1
+      _fm_recovery_marker_publish "$marker" "${value:-downtime}" "" "$bound" || return 1
       fm_lock_release "$target"
       ;;
     release-lock-existing)
       [ -n "$target" ] || return 1
       local lock="${marker}.lock" reentered
-      _fm_recovery_lock_acquire "$lock" || return 1
+      _fm_recovery_lock_acquire "$lock" "" "$bound" || return 1
       reentered=$FM_RECOVERY_LOCK_REENTERED
       if ! fm_recovery_marker_read "$marker"; then
         _fm_recovery_lock_release "$lock" "$reentered"
@@ -881,7 +888,7 @@ fm_recovery_transition() {
       ;;
     clear-stale-lock)
       [ -n "$target" ] || return 1
-      _fm_recovery_marker_publish "$marker" "${value:-downtime}" || return 1
+      _fm_recovery_marker_publish "$marker" "${value:-downtime}" "" "$bound" || return 1
       fm_lock_remove_path "$target"
       ;;
     *) return 2 ;;
@@ -1008,6 +1015,23 @@ fm_lock_acquire_wait() {
     status=$?
     [ "$status" -eq 0 ] && return 0
     [ "$status" -eq 2 ] && return 2
+    sleep 0.1
+  done
+}
+
+# Bounded in-process variant of fm_lock_acquire_wait for the watcher's EXIT
+# cleanup: a live foreign holder must not let one TERM strand the watcher in
+# its trap, so the wait gives up after <seconds> and leaves the ordinary
+# stale-owner evidence for the next acquirer to reclaim.
+fm_lock_acquire_wait_max() {  # <lockdir> <max-seconds>
+  local lockdir=$1 seconds=$2 status deadline
+  deadline=$((SECONDS + seconds))
+  while :; do
+    fm_lock_try_acquire "$lockdir"
+    status=$?
+    [ "$status" -eq 0 ] && return 0
+    [ "$status" -eq 2 ] && return 2
+    [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 0.1
   done
 }

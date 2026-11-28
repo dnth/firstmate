@@ -117,6 +117,323 @@ test_live_stale_watch_lock_is_actionable() {
   pass "live watcher lock with stale heartbeat is actionable"
 }
 
+# wait_watch_lock_owner <state> <pid>: wait until <pid> owns the home's watcher
+# lock with its identity and beacon published, so a test can act on a settled
+# watcher rather than a half-started one.
+wait_watch_lock_owner() {
+  local state=$1 pid=$2 i=0
+  while [ "$i" -lt 80 ]; do
+    if [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$pid" ] \
+      && [ -s "$state/.watch.lock/pid-identity" ] \
+      && [ -e "$state/.last-watcher-beat" ]; then
+      return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+test_cleanup_marker_lock_wait_is_bounded() {
+  # EXIT cleanup publishes the downtime marker under .watcher-down.lock. A live
+  # foreign holder must not strand a TERM'd watcher in that wait: the bound gives
+  # up, keeps the singleton as dead-pid evidence, and prints the diagnostic.
+  local dir state fakebin out err pid holder rc i
+  dir=$(make_case cleanup-marker-lock-bound)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  err="$dir/watch.err"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_POLL=1 \
+    FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2> "$err" &
+  pid=$!
+  wait_watch_lock_owner "$state" "$pid" || fail "watcher did not take the singleton lock"
+  # Take the marker lock only once the watcher is outside its own critical
+  # section, then hold it across the single TERM.
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1" || exit 1
+    i=0
+    while ! fm_lock_try_acquire "$2"; do
+      i=$((i + 1))
+      [ "$i" -lt 400 ] || exit 1
+      sleep 0.05
+    done
+    : > "$3"
+    while [ ! -e "$4" ]; do sleep 0.05; done
+    fm_lock_release "$2"
+  ' _ "$LIB" "$state/.watcher-down.lock" "$dir/marker-lock-held" "$dir/release-marker-lock" &
+  holder=$!
+  i=0
+  while [ ! -e "$dir/marker-lock-held" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ ! -e "$dir/marker-lock-held" ]; then
+    kill "$holder" "$pid" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "the fixture could not take the downtime-marker lock"
+  fi
+  kill -TERM "$pid" 2>/dev/null || fail "could not TERM the watcher"
+  wait_for_exit "$pid" 80
+  rc=$?
+  : > "$dir/release-marker-lock"
+  wait "$holder" 2>/dev/null || true
+  [ "$rc" -ne 124 ] || fail "one TERM stranded the watcher behind the held marker lock"
+  grep -F 'recovery state could not be persisted; retaining stale lock evidence' "$err" >/dev/null \
+    || fail "bounded cleanup did not name its retained stale lock evidence: $(cat "$err")"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$pid" ] \
+    || fail "bounded cleanup released the singleton instead of retaining it"
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1" && fm_recovery_transition "$2" clear-stale-lock "$3" downtime
+  ' _ "$LIB" "$state/.watcher-down" "$state/.watch.lock" \
+    || fail "the retained singleton did not clear once the marker lock freed"
+  [ ! -e "$state/.watch.lock" ] || fail "the stale singleton survived clear-stale-lock"
+  pass "one TERM stops a watcher whose cleanup marker lock is held, bounded with a diagnostic"
+}
+
+# start_hung_check_watcher <dir>: start a real watcher that stalls inside a
+# hung custom check - alive, identity-recorded, and no longer touching its
+# beacon, which is the "alive but stalled" shape the re-arm must replace.
+# Sets HUNG_WATCHER_PID; the caller unregisters the check before it starts a
+# replacement so the successor does not stall the same way.
+start_hung_check_watcher() {
+  local dir=$1 i=0
+  cat > "$dir/state/task.check.sh" <<SH
+#!/usr/bin/env bash
+printf 'started\n' > "$dir/check-started"
+while :; do sleep 0.05; done
+SH
+  chmod 0700 "$dir/state/task.check.sh"
+  FM_STATE_OVERRIDE="$dir/state" "$ROOT/bin/fm-check-register.sh" task >/dev/null \
+    || fail "could not register the hung custom check"
+  PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_POLL=300 \
+    FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=0 FM_CHECK_TIMEOUT=60 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$dir/holder.out" 2> "$dir/holder.err" &
+  HUNG_WATCHER_PID=$!
+  while [ "$i" -lt 100 ]; do
+    if [ -e "$dir/check-started" ] && wait_watch_lock_owner "$dir/state" "$HUNG_WATCHER_PID"; then
+      return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill "$HUNG_WATCHER_PID" 2>/dev/null || true
+  wait "$HUNG_WATCHER_PID" 2>/dev/null || true
+  fail "the watcher never stalled inside the hung custom check"
+}
+
+test_live_stalled_watch_lock_is_replaced_past_hard_bound() {
+  # A live holder whose beacon is stale past the ordinary grace is refused, but
+  # a beacon stale past the hard bound evicts that holder (identity-verified
+  # TERM) and a fresh watcher starts in its place.
+  local dir state fakebin out err pid i lock_pid status
+  dir=$(make_case live-stalled-lock)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  err="$dir/watch.err"
+  start_hung_check_watcher "$dir"
+  # A wedged watcher is live, identity-recorded, and no longer touches its
+  # beacon. Backdating it leaves exactly the inputs the re-arm judges.
+  touch -t 200001010000 "$state/.last-watcher-beat"
+  status=0
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_WATCHER_STALL_BOUND=9999999999 FM_POLL=5 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$dir/refuse.out" 2> "$dir/refuse.err" || status=$?
+  [ "$status" -ne 0 ] || fail "a holder under the hard bound was replaced instead of refused"
+  grep -F 'heartbeat is stale' "$dir/refuse.err" >/dev/null || fail "under-bound holder lost its refusal"
+  is_live_non_zombie "$HUNG_WATCHER_PID" || fail "under-bound holder was signalled"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$HUNG_WATCHER_PID" ] \
+    || fail "under-bound refusal disturbed the holder's lock"
+  FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-unregister.sh" task >/dev/null \
+    || fail "could not unregister the hung check before replacement"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_WATCHER_STALL_BOUND=3 FM_POLL=5 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" 2> "$err" &
+  pid=$!
+  i=0
+  lock_pid=
+  while [ "$i" -lt 100 ]; do
+    lock_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
+    [ "$lock_pid" = "$pid" ] && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  wait_for_exit "$HUNG_WATCHER_PID" 60
+  ! is_live_non_zombie "$HUNG_WATCHER_PID" || fail "stalled holder survived the eviction"
+  is_live_non_zombie "$pid" || fail "replacement watcher did not stay alive: $(cat "$err")"
+  [ "$lock_pid" = "$pid" ] || fail "replacement watcher did not take the lock (holder=$lock_pid)"
+  # The replacement publishes its own lock identity and beacon after it takes
+  # the singleton, so poll for the healthy predicate rather than race its startup.
+  i=0
+  while [ "$i" -lt 100 ]; do
+    FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_watcher_healthy "$2" "$3" 300 "$4"' \
+      _ "$LIB" "$state" "$WATCH" "$dir" && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_watcher_healthy "$2" "$3" 300 "$4"' \
+    _ "$LIB" "$state" "$WATCH" "$dir" \
+    || fail "no fresh identity-matched watcher holds the lock after the replacement"
+  i=0
+  while [ "$i" -lt 100 ]; do
+    grep -E "^watcher: replaced stalled pid $HUNG_WATCHER_PID \(beacon [0-9]+s past hard bound 3s\)$" "$out" >/dev/null && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  grep -E "^watcher: replaced stalled pid $HUNG_WATCHER_PID \(beacon [0-9]+s past hard bound 3s\)$" "$out" >/dev/null \
+    || fail "watcher did not report the replacement: $(cat "$out" "$err")"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  pass "a live watcher lock past the hard bound is replaced with a fresh watcher; under it is refused"
+}
+
+test_arm_ledgers_stalled_holder_replacement() {
+  # The arm owns the confirmation line and the lifecycle ledger; a child that
+  # evicted a stalled holder must be ledgered as stalled-holder-replaced before
+  # the cycle reopens, or the eviction disappears from the observability record.
+  local dir state fakebin armout armpid child i
+  dir=$(make_case arm-stalled-holder)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  armout="$dir/arm.out"
+  start_hung_check_watcher "$dir"
+  touch -t 200001010000 "$state/.last-watcher-beat"
+  FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-unregister.sh" task >/dev/null \
+    || fail "could not unregister the hung check before the arm"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_WATCHER_STALL_BOUND=1 FM_POLL=5 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH_ARM" > "$armout" 2>&1 &
+  armpid=$!
+  i=0
+  while [ "$i" -lt 100 ]; do
+    grep -qF 'watcher: started pid=' "$armout" 2>/dev/null && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  grep -qF 'watcher: started pid=' "$armout" || fail "arm did not confirm the replacing watcher: $(cat "$armout")"
+  child=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
+  grep -qF "watcher: started pid=$child" "$armout" || fail "arm confirmed a different watcher than the lock holder"
+  ! is_live_non_zombie "$HUNG_WATCHER_PID" || fail "arm left the stalled holder alive"
+  grep -q "reason=stalled-holder-replaced.*successor=started:$child" "$state/.watch-cycle-exits.log" \
+    || fail "arm did not ledger the stalled-holder replacement: $(cat "$state/.watch-cycle-exits.log")"
+  grep -q 'lock_before=pid:'"$HUNG_WATCHER_PID" "$state/.watch-cycle-exits.log" \
+    || fail "replacement row lost the evicted holder in its lock-before evidence"
+  kill "$armpid" 2>/dev/null || true
+  wait "$armpid" 2>/dev/null || true
+  pass "the arm ledgers a confirmed stalled-holder replacement"
+}
+
+test_live_healthy_watcher_is_never_replaced() {
+  # A fresh beacon is a running watcher, not a stall: even a bound far below the
+  # beacon age budget must leave it alone.
+  local dir state fakebin out holder pid i status
+  dir=$(make_case healthy-watcher-kept)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_POLL=5 \
+    FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$dir/holder.out" 2> "$dir/holder.err" &
+  holder=$!
+  wait_watch_lock_owner "$state" "$holder" || fail "the holder watcher never took the singleton lock"
+  status=0
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_WATCHER_STALL_BOUND=1 \
+    FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2> "$dir/watch.err" || status=$?
+  [ "$status" -eq 0 ] || fail "re-arm behind a healthy watcher exited $status instead of no-opping"
+  grep -F "watcher: already running pid $holder" "$out" >/dev/null \
+    || fail "re-arm did not report the healthy running watcher"
+  ! grep -F 'replaced stalled pid' "$out" >/dev/null || fail "re-arm replaced a healthy watcher"
+  is_live_non_zombie "$holder" || fail "re-arm signalled a healthy watcher"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$holder" ] \
+    || fail "re-arm disturbed a healthy watcher's lock"
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  pass "a healthy watcher is never replaced, whatever the stall bound"
+}
+
+test_stalled_holder_from_another_home_is_never_replaced() {
+  # The lock's fm-home record is part of the identity proof: a lock that names
+  # another home's watcher must never be evicted by this home.
+  local dir state fakebin out err status decoy identity
+  dir=$(make_case foreign-home-stalled-lock)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  err="$dir/watch.err"
+  sleep 300 &
+  decoy=$!
+  identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$decoy") \
+    || fail "could not identify the foreign-home decoy"
+  mkdir -p "$state/.watch.lock"
+  printf '%s\n' "$decoy" > "$state/.watch.lock/pid"
+  printf '%s\n' "$dir/another-home" > "$state/.watch.lock/fm-home"
+  printf '%s\n' "$WATCH" > "$state/.watch.lock/watcher-path"
+  printf '%s\n' "$identity" > "$state/.watch.lock/pid-identity"
+  touch -t 200001010000 "$state/.last-watcher-beat"
+  status=0
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_WATCHER_STALL_BOUND=1 \
+    FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2> "$err" || status=$?
+  [ "$status" -ne 0 ] || fail "re-arm replaced a stalled holder recorded as another home's watcher"
+  grep -F 'heartbeat is stale' "$err" >/dev/null || fail "foreign-home holder lost its refusal"
+  ! grep -F 'replaced stalled pid' "$out" "$err" >/dev/null || fail "foreign-home holder was evicted"
+  is_live_non_zombie "$decoy" || fail "re-arm signalled another home's watcher"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$decoy" ] \
+    || fail "re-arm disturbed another home's lock record"
+  kill "$decoy" 2>/dev/null || true
+  wait "$decoy" 2>/dev/null || true
+  pass "a stalled holder recorded as another home's watcher is never replaced"
+}
+
+test_name_matching_process_is_never_replaced() {
+  # A pid that merely carries the watcher's name is not this home's watcher: the
+  # lock's recorded process identity is the proof, and a recycled pid fails it.
+  local dir state fakebin out err status decoy i command
+  dir=$(make_case name-only-stalled-lock)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  err="$dir/watch.err"
+  bash -c 'exec -a "$0" sleep 300' "$WATCH" &
+  decoy=$!
+  i=0
+  command=
+  while [ "$i" -lt 60 ]; do
+    command=$(ps -p "$decoy" -o command= 2>/dev/null || true)
+    case "$command" in *"$WATCH"*) break ;; esac
+    sleep 0.1
+    i=$((i + 1))
+  done
+  case "$command" in
+    *"$WATCH"*) ;;
+    *) fail "the decoy does not actually match the watcher name ('$command')" ;;
+  esac
+  mkdir -p "$state/.watch.lock"
+  printf '%s\n' "$decoy" > "$state/.watch.lock/pid"
+  printf '%s\n' "$dir" > "$state/.watch.lock/fm-home"
+  printf '%s\n' "$WATCH" > "$state/.watch.lock/watcher-path"
+  printf '%s\n' "identity of a retired watcher this pid used to name" > "$state/.watch.lock/pid-identity"
+  touch -t 200001010000 "$state/.last-watcher-beat"
+  status=0
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_WATCHER_STALL_BOUND=1 \
+    FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2> "$err" || status=$?
+  [ "$status" -ne 0 ] || fail "re-arm replaced a process that only matched the watcher name"
+  grep -F 'heartbeat is stale' "$err" >/dev/null || fail "recycled-pid holder lost its refusal"
+  ! grep -F 'replaced stalled pid' "$out" "$err" >/dev/null || fail "name-matching process was evicted"
+  is_live_non_zombie "$decoy" || fail "re-arm signalled a process that only matched by name"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$decoy" ] \
+    || fail "re-arm disturbed the name-matching lock record"
+  kill "$decoy" 2>/dev/null || true
+  wait "$decoy" 2>/dev/null || true
+  pass "a process that only matches the watcher name is never replaced"
+}
+
 test_guard_warnings() {
   # The guard's two operator-visible states, with resilient substrings instead of
   # four copy-coupled tests:
@@ -1109,6 +1426,12 @@ test_msys_pid_identity_uses_proc
 test_stale_watch_lock_reclaimed
 test_stale_watch_reclaim_publishes_before_clear
 test_live_stale_watch_lock_is_actionable
+test_cleanup_marker_lock_wait_is_bounded
+test_live_stalled_watch_lock_is_replaced_past_hard_bound
+test_arm_ledgers_stalled_holder_replacement
+test_live_healthy_watcher_is_never_replaced
+test_stalled_holder_from_another_home_is_never_replaced
+test_name_matching_process_is_never_replaced
 test_guard_warnings
 test_lock_single_winner_under_concurrency
 test_lock_steals_dead_pid_lock
