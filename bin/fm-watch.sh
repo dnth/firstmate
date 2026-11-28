@@ -266,6 +266,17 @@ CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
+# Seconds the EXIT cleanup may wait for the downtime-marker lock. A live foreign
+# holder must not strand a TERM'd watcher inside its own trap: on timeout the
+# recovery transition fails and the singleton stays behind as stale evidence.
+# Positive decimal seconds only; zero-padded values parse as decimal, and
+# empty, non-numeric, or zero values fall back to 2.
+CLEANUP_LOCK_BOUND=${FM_WATCHER_CLEANUP_LOCK_BOUND:-2}
+case "$CLEANUP_LOCK_BOUND" in
+  ''|*[!0-9]*) CLEANUP_LOCK_BOUND=2 ;;
+  *) CLEANUP_LOCK_BOUND=$((10#$CLEANUP_LOCK_BOUND)) ;;
+esac
+[ "$CLEANUP_LOCK_BOUND" -gt 0 ] || CLEANUP_LOCK_BOUND=2
 TURNEND_CHURN_ABSORB_SECS=${FM_TURNEND_CHURN_ABSORB_SECS:-900}  # longest a task's
                                       # bare turn-ends may be deferred on pane-churn
                                       # evidence alone (signal_turnend_panes_churned)
@@ -3091,7 +3102,7 @@ elif [ "$FM_RECOVERY_MARKER_ACTION" = recover ]; then
   WATCHER_RECOVERY_PENDING=1
 fi
 watcher_cleanup() {
-  local cleanup_status=0 owns_lock=0 transition=release-lock
+  local cleanup_status=0 owns_lock=0 transition=release-lock transition_status
   if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" = "${WATCHER_PID:-}" ]; then
     owns_lock=1
     if [ "${WATCHER_RECOVERY_PENDING:-0}" -eq 1 ] \
@@ -3102,10 +3113,22 @@ watcher_cleanup() {
   fm_active_check_stop || cleanup_status=1
   fm_check_output_cleanup
   fm_custom_check_snapshot_cleanup
-  if [ "$owns_lock" -eq 1 ] \
-    && ! fm_recovery_transition "$WATCHER_DOWNTIME_MARKER" "$transition" "$WATCH_LOCK" downtime; then
-    echo "watcher: recovery state could not be persisted; retaining stale lock evidence" >&2
-    cleanup_status=1
+  # The bound only limits how long the marker lock may be contended; a timeout
+  # never releases the singleton, leaving ordinary stale-owner evidence for the
+  # next arm to republish and clear.
+  if [ "$owns_lock" -eq 1 ]; then
+    if fm_recovery_transition "$WATCHER_DOWNTIME_MARKER" "$transition" "$WATCH_LOCK" \
+      downtime "$CLEANUP_LOCK_BOUND"; then
+      :
+    else
+      transition_status=$?
+      if [ "$transition_status" -eq 4 ]; then
+        echo "watcher: recovery state could not be persisted within ${CLEANUP_LOCK_BOUND}s; retaining stale lock evidence" >&2
+      else
+        echo "watcher: recovery state could not be persisted; retaining stale lock evidence" >&2
+      fi
+      cleanup_status=1
+    fi
   fi
   return "$cleanup_status"
 }

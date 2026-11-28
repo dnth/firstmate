@@ -464,10 +464,13 @@ fm_lock_held_by_self() {  # <lockdir>
 # process already held, 0 when it genuinely acquired one.
 FM_RECOVERY_LOCK_REENTERED=0
 
-# Acquire a recovery-marker lock. With no attempt budget this waits exactly like
-# every other marker transition. With one, it bounds the wait so a caller that
+# Acquire a recovery-marker lock. With no budget this waits exactly like every
+# other marker transition. An attempt budget bounds the wait so a caller that
 # promised its own whole-call bound (fm_wake_append's bounded mode) keeps it, and
 # reports exhaustion as 3 rather than blocking or silently skipping publication.
+# A whole-second bound instead caps the wait at wall time and reports a timeout
+# as 4, so bin/fm-watch.sh's EXIT cleanup can name the timeout and retain the
+# stale singleton rather than hanging in its trap.
 #
 # Reentrancy is not a style concern here, it is the difference between a watcher
 # that stops and one that cannot be stopped. bin/fm-watch.sh's EXIT trap performs
@@ -480,11 +483,18 @@ FM_RECOVERY_LOCK_REENTERED=0
 # leave the lock exactly as the interrupted frame left it: the exiting process
 # abandons it, and fm_lock_try_acquire reclaims a dead owner's lock as usual.
 _fm_recovery_lock_acquire() {
-  local lock=$1 attempts=${2:-} tries=0
+  local lock=$1 attempts=${2:-} bound=${3:-} tries=0 status
   FM_RECOVERY_LOCK_REENTERED=0
   if fm_lock_held_by_self "$lock"; then
     FM_RECOVERY_LOCK_REENTERED=1
     return 0
+  fi
+  if [ -n "$bound" ]; then
+    fm_lock_acquire_wait_max "$lock" "$bound"
+    status=$?
+    [ "$status" -eq 0 ] && return 0
+    [ "$status" -eq 1 ] && return 4
+    return "$status"
   fi
   if [ -z "$attempts" ]; then
     fm_lock_acquire_wait "$lock" || return $?
@@ -509,11 +519,11 @@ _fm_recovery_lock_release() {  # <lock> <reentered>
 # new down stretch mints a new generation.
 # docs/watcher-continuity.md owns the recovery contract and sequence-safety rationale.
 _fm_recovery_marker_publish() {
-  local marker=$1 kind=${2:-downtime} lock_attempts=${3:-} lock status reentered
+  local marker=$1 kind=${2:-downtime} lock_attempts=${3:-} lock_bound=${4:-} lock status reentered
   local saved_token generation='' marker_status=pending
   case "$kind" in handling|downtime) ;; *) return 1 ;; esac
   lock="${marker}.lock"
-  _fm_recovery_lock_acquire "$lock" "$lock_attempts" || { status=$?; return "$status"; }
+  _fm_recovery_lock_acquire "$lock" "$lock_attempts" "$lock_bound" || { status=$?; return "$status"; }
   reentered=$FM_RECOVERY_LOCK_REENTERED
   if [ -d "$marker" ] && [ ! -L "$marker" ]; then
     _fm_recovery_lock_release "$lock" "$reentered"
@@ -848,10 +858,10 @@ _fm_recovery_marker_reopen_announced() {
 }
 
 fm_recovery_transition() {
-  local marker=$1 action=$2 target=${3:-} value=${4:-}
+  local marker=$1 action=$2 target=${3:-} value=${4:-} bound=${5:-}
   case "$action" in
     publish)
-      _fm_recovery_marker_publish "$marker" "${target:-downtime}"
+      _fm_recovery_marker_publish "$marker" "${target:-downtime}" "" "$bound"
       ;;
     acknowledge)
       _fm_recovery_marker_ack "$marker" "$target"
@@ -864,13 +874,13 @@ fm_recovery_transition() {
       ;;
     release-lock)
       [ -n "$target" ] || return 1
-      _fm_recovery_marker_publish "$marker" "${value:-downtime}" || return 1
+      _fm_recovery_marker_publish "$marker" "${value:-downtime}" "" "$bound" || return $?
       fm_lock_release "$target"
       ;;
     release-lock-existing)
       [ -n "$target" ] || return 1
       local lock="${marker}.lock" reentered
-      _fm_recovery_lock_acquire "$lock" || return 1
+      _fm_recovery_lock_acquire "$lock" "" "$bound" || return $?
       reentered=$FM_RECOVERY_LOCK_REENTERED
       if ! fm_recovery_marker_read "$marker"; then
         _fm_recovery_lock_release "$lock" "$reentered"
@@ -881,7 +891,7 @@ fm_recovery_transition() {
       ;;
     clear-stale-lock)
       [ -n "$target" ] || return 1
-      _fm_recovery_marker_publish "$marker" "${value:-downtime}" || return 1
+      _fm_recovery_marker_publish "$marker" "${value:-downtime}" "" "$bound" || return $?
       fm_lock_remove_path "$target"
       ;;
     *) return 2 ;;
@@ -1008,6 +1018,35 @@ fm_lock_acquire_wait() {
     status=$?
     [ "$status" -eq 0 ] && return 0
     [ "$status" -eq 2 ] && return 2
+    sleep 0.1
+  done
+}
+
+# Bounded variant of fm_lock_acquire_wait for the watcher's EXIT cleanup: a live
+# foreign holder must not strand a one-TERM'd watcher inside its own trap, so the
+# wait gives up after <max-seconds> (1) and leaves the ordinary stale-owner
+# evidence for the next acquirer instead of blocking forever.
+# The bound is positive decimal seconds, so a zero-padded value such as 08 is
+# eight seconds rather than an invalid octal literal; an invalid bound is 2.
+fm_lock_acquire_wait_max() {  # <lockdir> <max-seconds>
+  local lockdir=$1 bound=$2 deadline now
+  case "$bound" in ''|*[!0-9]*) return 2 ;; esac
+  bound=$((10#$bound))
+  [ "$bound" -gt 0 ] || return 2
+  if [ -n "${EPOCHREALTIME:-}" ]; then
+    deadline=$(( ${EPOCHREALTIME//[!0-9]/} + bound * 1000000 ))
+  else
+    # bash 3.2 has no sub-second clock; whole-second resolution still bounds
+    # the wait, at the cost of up to one second of tick slack.
+    deadline=$(( SECONDS + bound ))
+  fi
+  while ! fm_lock_try_acquire "$lockdir"; do
+    if [ -n "${EPOCHREALTIME:-}" ]; then
+      now=${EPOCHREALTIME//[!0-9]/}
+    else
+      now=$SECONDS
+    fi
+    [ "$now" -lt "$deadline" ] || return 1
     sleep 0.1
   done
 }

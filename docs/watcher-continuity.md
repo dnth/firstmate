@@ -86,6 +86,8 @@ Waiting there for a lock the same process already holds can never be satisfied: 
 `bin/fm-wake-lib.sh`'s `fm_lock_held_by_self` therefore lets a marker transition detect that it reentered a lock this process already owns, proceed under the exclusion it already has, and leave the lock exactly as the interrupted frame left it.
 The exiting process abandons that lock, and `fm_lock_try_acquire` reclaims a dead owner's lock the same way it always has.
 Reentry is scoped to self-ownership only: a live foreign holder still blocks, and the bounded caller still reports exhaustion, so exclusion between processes is unchanged.
+The EXIT trap's own wait for the marker lock is bounded by `FM_WATCHER_CLEANUP_LOCK_BOUND` (default 2 seconds), so a live foreign holder cannot strand a TERM'd watcher inside its trap.
+On timeout the transition fails without releasing the singleton, which leaves ordinary dead-pid stale evidence for the next arm to republish and clear, and the watcher reports the bound on stderr.
 `tests/fm-wake-queue.test.sh` drives the exact shape - hold the marker lock, run the transitions the EXIT trap uses, then prove a live foreign holder is still not treated as reentry.
 
 ## Arm-layer cycle contract
@@ -122,6 +124,7 @@ The opt-in `tests/fm-omp-primary-live-e2e.test.sh` proves a real OMP watcher wak
 `tests/fm-watch-recovery-loop.test.sh` covers the once-per-generation announcement bound with the real Pi extension against a refused handling handshake, a handling successor that must surface a real crew event instead of going blind, and the bounded resurface: the arm-check streak counter, the count and elapsed-time bounds, the pane-loop resumption and diagnostic on a tripped bound, and the ack that retires the marker and sidecar together.
 Pi and OMP share `bin/fm-primary-watch-core.ts` here, so that Pi-driven coverage exercises the same confirmation, retry, and typed-failure code OMP runs.
 `tests/fm-watcher-lock.test.sh` covers verified-successor attach, recovery publication before stale-lock removal, the typed self-eviction failure, bounded and successor-linked lifecycle rows, and a SIGSTOP counterfactual that distinguishes a live PID from a stale beacon before classifying termination.
+`tests/fm-watch-triage.test.sh` proves a TERM'd watcher whose downtime-marker lock is held gives up within its cleanup bound with a diagnostic and keeps the stale singleton, that a zero-padded bound parses as decimal rather than octal, and that the retained evidence clears once the holder releases the lock.
 `tests/fm-subagent-pretool-check.test.sh` proves Claude retains only the non-status Bash seatbelts.
 `tests/fm-claude-stop-autoarm.test.sh` covers the auto-arm's scope, stale and live session owners, unchanged AFK and need boundaries, single-flight, bounded failure retries, benign live-watcher cycle ends, one-notice failure episodes, and exit-2 translation.
 It also covers generation-claim single-flight, stuck-claim supersession, superseded-owner silence, notice-marker refusal and retry, ownership-atomic episode reset, and the legacy upgrade shim; [`turnend-guard.md`](turnend-guard.md) owns those behavior contracts.

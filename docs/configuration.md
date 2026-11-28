@@ -1545,6 +1545,7 @@ FM_WATCH_MAIN_WAKE_INFLIGHT_BOUND_MS=120000   # OMP main-fallback retry interval
 FM_WATCH_CYCLE_LOG_MAX_BYTES=262144   # size cap for the arm-owned watcher lifecycle ledger
 FM_WATCH_CYCLE_LOG_KEEP_LINES=1000   # newest complete lifecycle rows considered when the ledger is capped
 FM_WATCHER_STALE_GRACE=300   # defaults to FM_GUARD_GRACE if set, else the poll-derived grace (docs/turnend-guard.md "Guard grace and the poll cadence"); seconds a live watcher lock may have a stale beacon before re-arm errors
+FM_WATCHER_CLEANUP_LOCK_BOUND=2   # seconds the watcher's EXIT cleanup may wait for the downtime-marker lock before retaining stale lock evidence; positive decimal seconds including zero-padded forms, empty, zero, or invalid values use 2 (docs/watcher-continuity.md "Recovery-marker lock reentrancy")
 FM_WATCH_RESURFACE_MAX_ANNOUNCEMENTS=3   # unacknowledged downtime announcements before an armed watcher resumes pane supervision instead of exiting on the resurface wake; invalid values use the default (docs/watcher-continuity.md "Recovery episode acknowledgement")
 FM_WATCH_RESURFACE_MAX_SECS=900   # seconds since the first unacknowledged downtime announcement after which the same bound trips; invalid values use the defaults
 FM_SIGNAL_GRACE=30      # seconds to coalesce nearby status and turn-end signals into one wake

@@ -284,6 +284,131 @@ SH
   pass "stopping a watcher that ignores SIGTERM is bounded and leaves no survivor"
 }
 
+# Microseconds for elapsed-time assertions. EPOCHREALTIME exists on bash 5, and
+# the test runner's perl covers the macOS bash 3.2 hosts, where the production
+# bound falls back to whole-second SECONDS anyway.
+now_us() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then
+    printf '%s\n' "${EPOCHREALTIME//[!0-9]/}"
+    return
+  fi
+  perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000000'
+}
+
+# --- watcher EXIT cleanup must not wedge on a held recovery-marker lock -----
+# The EXIT cleanup publishes the downtime marker under state/.watcher-down.lock.
+# Without FM_WATCHER_CLEANUP_LOCK_BOUND's bound, a live foreign holder keeps a
+# one-TERM'd watcher inside its own trap for as long as the holder lives, which
+# can only be cleared by the process dying. The fixture starts the real watcher,
+# takes that marker lock from a live foreign shell, then TERMs the watcher and
+# releases the lock <release-ticks> tenths later. Its exit status lands in
+# HELD_MARKER_LOCK_RC and the TERM-to-exit time in HELD_MARKER_LOCK_US.
+HELD_MARKER_LOCK_PID=
+HELD_MARKER_LOCK_RC=
+HELD_MARKER_LOCK_US=
+term_watcher_with_held_marker_lock() {  # <dir> [release-ticks] [cleanup-bound]
+  local dir=$1 release_ticks=${2:-0} bound=${3:-} state fakebin out pid holder i started ended
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
+  # Start the real watcher with merged stderr, unlike watch_bg, because this
+  # case asserts the bound diagnostic the EXIT cleanup writes on stderr.
+  env PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
+    FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "FM_WATCHER_CLEANUP_LOCK_BOUND=${bound:-2}" "$WATCH" > "$out" 2>&1 &
+  pid=$!
+  if ! wait_poll_cycle "$state" "$pid"; then
+    reap "$pid"
+    fail "the marker-lock watcher never completed a poll: $(cat "$out")"
+  fi
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1" || exit 1
+    lock=$2 held=$3 go=$4 released=$5 ticks=$6
+    fm_lock_try_acquire "$lock" || exit 1
+    : > "$held"
+    i=0
+    while [ ! -e "$go" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+    i=0
+    while [ "$i" -lt "$ticks" ]; do sleep 0.1; i=$((i + 1)); done
+    : > "$released"
+    fm_lock_release "$lock"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down.lock" "$dir/marker-lock-held" \
+    "$dir/start-marker-lock-release" "$dir/marker-lock-released" "$release_ticks" &
+  holder=$!
+  i=0
+  while [ ! -e "$dir/marker-lock-held" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ ! -e "$dir/marker-lock-held" ]; then
+    kill -KILL "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    reap "$pid"
+    fail "the fixture could not take the downtime-marker lock"
+  fi
+  started=$(now_us)
+  kill -TERM "$pid" 2>/dev/null || true
+  : > "$dir/start-marker-lock-release"
+  wait_for_exit "$pid" 200
+  HELD_MARKER_LOCK_RC=$?
+  ended=$(now_us)
+  HELD_MARKER_LOCK_US=$((ended - started))
+  HELD_MARKER_LOCK_PID=$pid
+  i=0
+  while [ ! -e "$dir/marker-lock-released" ] && [ "$i" -lt 200 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  wait "$holder" 2>/dev/null || true
+}
+
+test_cleanup_marker_lock_wait_is_bounded() {
+  local dir state
+  dir=$(make_case cleanup-marker-lock-bounded); state="$dir/state"
+  # The lock is released 3s after the TERM, well past the 1s bound, so only a
+  # bounded acquire can exit before the holder frees it.
+  term_watcher_with_held_marker_lock "$dir" 30 1
+  [ "$HELD_MARKER_LOCK_RC" -ne 124 ] \
+    || fail "TERM did not stop a watcher whose downtime-marker lock was held"
+  [ "$HELD_MARKER_LOCK_US" -lt 2000000 ] \
+    || fail "cleanup outlived its 1s bound by more than a second (${HELD_MARKER_LOCK_US}us)"
+  [ "$HELD_MARKER_LOCK_US" -ge 900000 ] \
+    || fail "cleanup never contended on the held marker lock (${HELD_MARKER_LOCK_US}us)"
+  grep -F "recovery state could not be persisted within 1s" "$dir/watch.out" >/dev/null \
+    || fail "cleanup did not report the bound on a marker-lock timeout: $(cat "$dir/watch.out")"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$HELD_MARKER_LOCK_PID" ] \
+    || fail "a timed-out marker publish lost its stale singleton evidence"
+  # A bound only limits the wait: retaining the singleton must still be
+  # recoverable by the ordinary arm-style clear once the holder frees the lock.
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1" && fm_recovery_transition "$2" clear-stale-lock "$3" downtime
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" "$state/.watch.lock" \
+    || fail "the retained singleton did not clear once the marker lock freed"
+  [ ! -e "$state/.watch.lock" ] \
+    || fail "the stale singleton survived its clear-stale-lock"
+  pass "the watcher EXIT cleanup gives up within its marker-lock bound and retains stale evidence"
+}
+
+test_cleanup_marker_lock_bound_is_decimal() {
+  local spec bound ticks dir state
+  # 08 proves base-10 parsing: arithmetic expansion would read it as an invalid
+  # octal literal, and a fallback-to-default would give up before the 3s release.
+  # 02 covers the leading-zero form named by the task with a 1s release.
+  for spec in 02:10 08:30; do
+    bound=${spec%%:*}; ticks=${spec#*:}
+    dir=$(make_case "cleanup-marker-lock-bound-$bound"); state="$dir/state"
+    term_watcher_with_held_marker_lock "$dir" "$ticks" "$bound"
+    [ "$HELD_MARKER_LOCK_RC" -ne 124 ] \
+      || fail "TERM did not stop a watcher with cleanup lock bound $bound"
+    [ ! -e "$state/.watch.lock" ] \
+      || fail "cleanup lock bound $bound gave up before the marker lock freed"
+    grep -F "recovery state could not be persisted" "$dir/watch.out" >/dev/null \
+      && fail "cleanup lock bound $bound timed out instead of waiting ${ticks} tenths"
+    ack_stopped_cycle "$state" \
+      || fail "could not acknowledge the stop under cleanup lock bound $bound"
+  done
+  pass "the cleanup marker-lock bound parses zero-padded values as decimal seconds"
+}
+
 # --- pure classifier predicates (fm-classify-lib.sh) ------------------------
 
 test_signal_reason_is_actionable_classifier() {
@@ -5926,6 +6051,8 @@ case "${FM_WATCH_TRIAGE_TEST:-}" in
 esac
 
 test_stop_pid_ends_a_term_immune_child
+test_cleanup_marker_lock_wait_is_bounded
+test_cleanup_marker_lock_bound_is_decimal
 test_signal_reason_is_actionable_classifier
 test_done_artifact_requires_exact_markers
 test_signal_span_surfaces_actionable_before_later_routine
