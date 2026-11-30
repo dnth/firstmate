@@ -1509,6 +1509,8 @@ Never describe this path as at-least-once, no-loss, or lossless.
 
 Runtime tuning via environment variables (defaults shown):
 
+The [SSH transport header](../bin/fm-on.sh) owns the defaults and accepted values for `FM_SSH_CONNECT_TIMEOUT`, `FM_SSH_ALIVE_INTERVAL`, and `FM_SSH_ALIVE_COUNT_MAX`.
+
 ```sh
 FM_HOME=                 # optional operational home for most scripts, unset means this repo root; fm-send and fm-todo-project require it explicitly
 FM_ROOT_OVERRIDE=        # override firstmate repo root, tangle-guard target, and zellij/cmux home-title hash; also legacy whole-root override when FM_HOME is unset
