@@ -23,6 +23,7 @@ case "\${1:-}" in
 --session-dir=<value>
 -e, --extension=<value>
 -r, --resume=<value>
+--config=<value>
 EOF
     ;;
   --version) printf 'omp/17.1.8\n' ;;
@@ -354,7 +355,7 @@ test_capability_probe_rejects_non_bun_entrypoint() {
 
 test_capability_probe_reports_every_missing_requirement() {
   local capability fakebin out status
-  for capability in '--model=' '--thinking=' '--auto-approve' '--session-dir=' '--extension=' '--resume='; do
+  for capability in '--model=' '--thinking=' '--auto-approve' '--session-dir=' '--extension=' '--resume=' '--config='; do
     fakebin="$TMP_ROOT/missing-${capability//[^a-z]/}"
     mkdir -p "$fakebin"
     write_fake_omp "$fakebin/omp" "$capability"

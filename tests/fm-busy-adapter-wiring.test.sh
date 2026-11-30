@@ -97,7 +97,7 @@ SH
   cat > "$fakebin/bun" <<'SH'
 #!/usr/bin/env bash
 case " $* " in
-  *" --help "*) printf '%s\n' '--model=<value> --thinking=<value> --auto-approve --session-dir=<value> --extension=<value> --resume=<value>' ;;
+  *" --help "*) printf '%s\n' '--model=<value> --thinking=<value> --auto-approve --session-dir=<value> --extension=<value> --resume=<value> --config=<value>' ;;
 esac
 exit 0
 SH

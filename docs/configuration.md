@@ -495,6 +495,13 @@ The card wraps and clips to the available width, falling back to only its header
 The record's `mode` supports `hint` or `off`, and its TypeSafe request is bounded and redacted before transmission.
 The current runtime-API verification and focused regression command are recorded in [`docs/verification/runtime-backends.md`](verification/runtime-backends.md#omp-compact-adviser-runtime-api-addendum).
 
+## OMP worker overlay (.omp/fm-worker-overlay.yml)
+
+Every OMP worker Firstmate launches - ship, scout, and secondmate, fresh or relaunched - passes the tracked `.omp/fm-worker-overlay.yml` through OMP's per-launch `--config`, which layers it over the project and captain config for that session only.
+The overlay pins `composer.predictions: false`, so an unattended worker never draws predicted-next-message ghost text in its composer, where a style-less terminal capture cannot tell the suggestion from a typed draft, and never spends the extra billed request.
+The captain's own primary session never passes the overlay, so its composer predictions stay as the captain configured them.
+`bin/fm-spawn.sh`'s header owns the exact launch mechanics, and `bin/fm-omp-capabilities.sh` refuses an OMP build whose `--help` does not list `--config=`.
+
 ## OMP supervision branch
 
 On an OMP primary, a persistent in-process supervision branch handles eligible task-local wake rows and selected heartbeat reviews while keeping main-only rows on the captain-facing path; [docs/omp-supervision-branch.md](omp-supervision-branch.md) owns row eligibility, mixed-queue dispatch, heartbeat routing, and the pre-drain recheck.

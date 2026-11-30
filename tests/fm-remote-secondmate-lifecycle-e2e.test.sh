@@ -128,6 +128,7 @@ if (process.argv[2] === "models" && process.argv.includes("--json")) {
 --extension=<value>
 --session-dir=<value>
 --resume=<value>
+--config=<value>
 --prewalk native switch
 --prewalk-into=<value>
 --no-prewalk`);
@@ -1387,6 +1388,7 @@ if (process.argv.includes("--help") || process.argv.includes("--version")) {
 --extension=<value>
 --session-dir=<value>
 --resume=<value>
+--config=<value>
 --prewalk native switch
 --prewalk-into=<value>
 --no-prewalk`);
@@ -1809,6 +1811,7 @@ if (process.argv[2] === "models" && process.argv.includes("--json")) {
 --extension=<value>
 --session-dir=<value>
 --resume=<value>
+--config=<value>
 --prewalk native switch
 --prewalk-into=<value>
 --no-prewalk`);

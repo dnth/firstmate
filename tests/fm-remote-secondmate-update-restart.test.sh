@@ -299,6 +299,7 @@ if (process.argv.includes("--help") || process.argv.includes("--version") || pro
 --extension=<value>
 --session-dir=<value>
 --resume=<value>
+--config=<value>
 --prewalk native switch
 --prewalk-into=<value>
 --no-prewalk`);

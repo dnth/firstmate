@@ -253,6 +253,8 @@
 #     __OMPSESSIONDIR__ task-local or secondmate-home OMP session directory for exact resume
 #     __OMPRESUMEFLAG__ empty for a fresh OMP launch or the exact retained secondmate session file
 #     __OMPPRIMARY__ absolute path to .omp/extensions/fm-primary-omp.ts in an OMP secondmate home
+#     __OMPWORKEROVERLAY__ absolute path to the tracked .omp/fm-worker-overlay.yml
+#                  worker posture overlay, passed as OMP's per-launch `--config`
 #     __OMPMESSAGE__ OMP-only initial positional message: the encoded launch brief, or the `orchestrate` keyword plus the brief path when the brief opts in
 #     __PITURNEND__ absolute path to .pi/extensions/fm-primary-turnend-guard.ts in a pi secondmate home
 #     __PIWATCH__   absolute path to .pi/extensions/fm-primary-pi-watch.ts in a pi secondmate home
@@ -1768,12 +1770,17 @@ launch_template() {
       fi
       ;;
     omp)
+      # --config layers the tracked worker posture overlay over the project and
+      # captain config for this one launch. It pins composer predictions off so a
+      # worker pane never draws predicted-next-message ghost text that the
+      # composer reader could mistake for a typed draft. The primary session
+      # never passes it.
       if [ "$kind" = secondmate ]; then
         # The explicit path is the exact same tracked file native project discovery sees.
         # OMP 17.1.8's discoverExtensionPaths path-resolves and deduplicates before loading, so this guarantees the integration without registering it twice.
-        printf '%s' '__OMPENV__exec __OMPBIN__ --session-dir __OMPSESSIONDIR__ __OMPRESUMEFLAG__--auto-approve __MODELFLAG____EFFORTFLAG____PREWALKFLAG__-e __OMPPRIMARY__ __OMPMESSAGE__'
+        printf '%s' '__OMPENV__exec __OMPBIN__ --session-dir __OMPSESSIONDIR__ __OMPRESUMEFLAG__--auto-approve __MODELFLAG____EFFORTFLAG____PREWALKFLAG__-e __OMPPRIMARY__ --config __OMPWORKEROVERLAY__ __OMPMESSAGE__'
       else
-        printf '%s' '__OMPENV__exec __OMPBIN__ --session-dir __OMPSESSIONDIR__ --auto-approve __MODELFLAG____EFFORTFLAG____PREWALKFLAG__-e __OMPEXT__ __OMPMESSAGE__'
+        printf '%s' '__OMPENV__exec __OMPBIN__ --session-dir __OMPSESSIONDIR__ --auto-approve __MODELFLAG____EFFORTFLAG____PREWALKFLAG__-e __OMPEXT__ --config __OMPWORKEROVERLAY__ __OMPMESSAGE__'
       fi
       ;;
     # grok (Grok Build TUI): a positional prompt starts the supervised interactive
@@ -5572,6 +5579,7 @@ sq_spawn_gen=$(shell_quote "$SPAWN_GEN")
 sq_piext=$(shell_quote "$STATE/$ID.pi-ext.ts")
 sq_ompext=$(shell_quote "$STATE/$ID.omp-ext.ts")
 sq_ompprimary=$(shell_quote "$OMP_PRIMARY_EXTENSION")
+sq_ompworkeroverlay=$(shell_quote "$FM_ROOT/.omp/fm-worker-overlay.yml")
 if [ "$OMP_LAUNCH_TEMPLATE" -eq 1 ] && [ -n "$OMP_BUN_LAUNCH_DIR" ]; then
   # The pane may be fish, so keep shell-specific lookup validation inside the
   # Bash-owned OMP command rather than asking the pane shell to parse it.
@@ -5624,6 +5632,7 @@ LAUNCH=${LAUNCH//__SPAWN_GEN__/$sq_spawn_gen}
 LAUNCH=${LAUNCH//__PIEXT__/$sq_piext}
 LAUNCH=${LAUNCH//__OMPEXT__/$sq_ompext}
 LAUNCH=${LAUNCH//__OMPPRIMARY__/$sq_ompprimary}
+LAUNCH=${LAUNCH//__OMPWORKEROVERLAY__/$sq_ompworkeroverlay}
 LAUNCH=${LAUNCH//__OMPENV__/$OMP_LAUNCH_ENV}
 LAUNCH=${LAUNCH//__OMPBIN__/$(shell_quote "$OMP_BIN_CANON")}
 LAUNCH=${LAUNCH//__OMPSESSIONDIR__/$(shell_quote "$OMP_SESSION_DIR")}

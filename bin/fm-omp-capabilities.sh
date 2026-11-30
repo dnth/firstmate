@@ -69,6 +69,10 @@ require_help_token '--auto-approve' '--auto-approve'
 require_help_token '--session-dir=' '--session-dir=<value>'
 require_help_token '--extension=' '--extension=<value>'
 require_help_token '--resume=' '--resume=<value>'
+# The worker posture overlay rides `--config`; without it a launch would start
+# with composer predictions on and draw ghost text the composer reader can
+# mistake for a typed draft.
+require_help_token '--config=' '--config=<value>'
 
 if [ -n "$missing" ]; then
   echo "error: omp missing required capability(s): $missing; update OMP before selecting harness=omp" >&2

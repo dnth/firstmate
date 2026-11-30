@@ -96,6 +96,7 @@ if (process.argv.includes("--hold")) {
 --extension=path
 --session-dir=path
 --resume=path
+--config=path
 --prewalk native switch
 --prewalk-into=<value>
 --no-prewalk`);
