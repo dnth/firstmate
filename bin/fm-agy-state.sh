@@ -29,7 +29,7 @@
 # state/<id>.agy-state ("<busy-gen> <last-state> <latched>") deduplicates
 # writes: only a changed state reaches bin/fm-busy-event.sh, whose --gen check
 # rejects a stale incarnation. The latest conversation id is kept in
-# state/<id>.agy-conversation for `agy --conversation <id>` resume.
+# state/<id>.agy-conversation.<busy-gen> for `agy --conversation <id>` resume.
 # The script always exits 0 and prints the task id as the window title, so a
 # refused or failed write never disturbs agy itself.
 set -u
@@ -46,6 +46,8 @@ case "$SPAWN_GEN" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
 command -v jq >/dev/null 2>&1 || exit 0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-busy-lib.sh
+. "$SCRIPT_DIR/fm-busy-lib.sh"
 payload=$(cat 2>/dev/null) || exit 0
 fields=$(printf '%s' "$payload" | jq -r '"\(.agent_state // "")|\(.conversation_id // "")|\(.task_count // 0)"' 2>/dev/null) || exit 0
 IFS='|' read -r agent_state conversation tasks <<EOF
@@ -53,11 +55,12 @@ $fields
 EOF
 case "$tasks" in ''|*[!0-9]*) tasks=0 ;; esac
 [ "$agent_state:$tasks" = idle:0 ] || [ "$agent_state" != idle ] || agent_state=idle-background-tasks
+[ "$(fm_busy_current_gen "$STATE" "$ID")" = "$GEN" ] || exit 0
 
 case "$conversation" in
   ''|*[!A-Za-z0-9._-]*) ;;
   *)
-    conv_file="$STATE/$ID.agy-conversation"
+    conv_file="$STATE/$ID.agy-conversation.$GEN"
     if [ "$(cat "$conv_file" 2>/dev/null)" != "$conversation" ]; then
       printf '%s\n' "$conversation" > "$conv_file.$$" && mv -f -- "$conv_file.$$" "$conv_file"
     fi

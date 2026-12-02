@@ -309,6 +309,16 @@ fm_backend_validate_harness_launch() {  # <backend> <harness>
   esac
 }
 
+fm_resolve_agy_binary() {
+  local binary
+  binary=$(command -v agy 2>/dev/null) || binary=
+  case "$binary" in
+    /*) if [ -f "$binary" ] && [ -x "$binary" ]; then printf '%s\n' "$binary"; return 0; fi ;;
+  esac
+  echo "error: agy executable not found on PATH; install Antigravity CLI or select a different verified harness" >&2
+  return 1
+}
+
 # fm_backend_required_tools: the backend-SPECIFIC CLI tools a firstmate home on
 # <backend> genuinely requires, beyond firstmate's universal toolchain (owned by
 # docs/configuration.md "Toolchain" and bootstrap's COMMON list). This is the

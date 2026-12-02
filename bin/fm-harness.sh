@@ -141,7 +141,10 @@ detect_own() {
   # It does NOT set CLAUDECODE despite being Claude-Code-compatible, so this marker
   # is unambiguous when firstmate runs natively on grok.
   [ "${GROK_AGENT:-}" = "1" ] && { echo grok; return; }
-  # Layer 2: walk the parent chain and match the command name.
+  detect_harness_ancestor
+}
+
+detect_harness_ancestor() {
   local pid=$$ comm args
   for _ in 1 2 3 4 5 6 7 8; do
     comm=$(ps -o comm= -p "$pid" 2>/dev/null) || break
@@ -178,6 +181,14 @@ detect_own() {
     fi
   done
   echo unknown
+}
+
+refuse_agy_primary() {
+  omp_ancestry_is_exact && return 0
+  if [ "$(detect_harness_ancestor)" = agy ]; then
+    echo "error: agy cannot run firstmate; agy is verified for crewmates and scouts only" >&2
+    return 1
+  fi
 }
 
 # Resolve the effective crewmate harness: config/crew-harness (a bare adapter
@@ -334,6 +345,7 @@ resolve_secondmate_effort() {
 }
 
 case "${1:-}" in
+  refuse-agy-primary) refuse_agy_primary ;;
   crew) resolve_crew ;;
   secondmate) resolve_secondmate ;;
   secondmate-model) resolve_secondmate_model ;;

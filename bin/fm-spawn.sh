@@ -1036,10 +1036,7 @@ spawn_remote_secondmate() {
   return 0
 }
 
-if [ "$PRIMARY_HARNESS" = agy ]; then
-  echo "error: agy cannot run firstmate; agy is verified for crewmates and scouts only" >&2
-  exit 1
-fi
+"$FM_ROOT/bin/fm-harness.sh" refuse-agy-primary || exit 1
 if [ "$KIND" = secondmate ]; then
   if spawn_remote_secondmate "${POS[0]:-}"; then
     exit 0
@@ -1119,6 +1116,8 @@ CONFIG_INHERIT_LOCK_HELD=0
 TREEHOUSE_READY_DIR=
 DEVIN_CONFIG_PATH=
 AGY_SETTINGS_PATH=
+AGY_LAUNCH_PENDING=0
+AGY_ABORT_DETAIL=
 
 # Roll back a fresh dispatch whose backlog commit failed or whose run aborted
 # after the provisional record was published: remove the record and the busy
@@ -1323,10 +1322,6 @@ spawn_abort_cleanup() {
     rm -f -- "$DEVIN_CONFIG_PATH"
     DEVIN_CONFIG_PATH=
   fi
-  if [ -n "${AGY_SETTINGS_PATH:-}" ] && [ "$SPAWN_ABORT_PRESERVED" != 1 ]; then
-    rm -f -- "$AGY_SETTINGS_PATH"
-    AGY_SETTINGS_PATH=
-  fi
   case "$PREWALK_ABORT_PHASE" in
     lease)
       PREWALK_ABORT_PHASE=none
@@ -1410,6 +1405,13 @@ spawn_abort_cleanup() {
   if [ "$HERDR_PRESENTATION_ORDER_LOCK_HELD" = 1 ]; then
     HERDR_PRESENTATION_ORDER_LOCK_HELD=0
     fm_lock_release "$HERDR_PRESENTATION_ORDER_LOCK" || true
+  fi
+  if [ "$AGY_LAUNCH_PENDING" = 1 ]; then
+    agy_abort_launch "${AGY_ABORT_DETAIL:-agy spawn aborted after launch submission began}"
+  fi
+  if [ -n "$AGY_SETTINGS_PATH" ] && [ "$SPAWN_ABORT_PRESERVED" != 1 ]; then
+    rm -f -- "$AGY_SETTINGS_PATH"
+    AGY_SETTINGS_PATH=
   fi
   if [ "$ORCA_ABORT_CLEANUP" = 1 ]; then
     ORCA_ABORT_CLEANUP=0
@@ -2920,18 +2922,9 @@ case "$LAUNCH" in
     ;;
 esac
 
-AGY_BIN=
 case "$LAUNCH" in
   *__AGYBIN__*)
-    AGY_BIN=$(command -v agy 2>/dev/null || true)
-    case "$AGY_BIN" in
-      /*) [ -x "$AGY_BIN" ] || AGY_BIN= ;;
-      *) AGY_BIN= ;;
-    esac
-    if [ -z "$AGY_BIN" ]; then
-      echo "error: agy executable not found on PATH; install Antigravity CLI or select a different verified harness" >&2
-      exit 1
-    fi
+    AGY_BIN=$(fm_resolve_agy_binary) || exit 1
     LAUNCH=${LAUNCH//__AGYBIN__/$(shell_quote "$AGY_BIN")}
     ;;
 esac
@@ -4574,8 +4567,8 @@ agy_wait_for_lifecycle() {
   return 1
 }
 
-agy_spawn_fail() {
-  local pane outcome detail='agy never reported a started turn through its lifecycle bridge'
+agy_launch_failure_detail() {
+  local pane detail='agy never reported a started turn through its lifecycle bridge'
   pane=$(fm_backend_capture "$BACKEND" "$T" 80 "$W" 2>/dev/null || true)
   case "$pane" in
     *'Do you trust the contents of this project?'*)
@@ -4585,14 +4578,21 @@ agy_spawn_fail() {
       detail="agy refused the requested model or effort (model=${MODEL:-default} effort=${EFFORT:-default})"
       ;;
   esac
-  fm_backend_kill "$BACKEND" "$T" 2>/dev/null || true
+  printf '%s\n' "$detail"
+}
+
+agy_abort_launch() {
+  local detail=$1 outcome
+  if [ "$(fm_backend_agent_state "$BACKEND" "$T" 2>/dev/null)" != missing ]; then
+    fm_backend_kill "$BACKEND" "$T" 2>/dev/null || true
+  fi
   if [ "$(fm_backend_agent_state "$BACKEND" "$T" 2>/dev/null)" = missing ]; then
     outcome="stopped its endpoint $T"
   else
     SPAWN_ABORT_PRESERVED=1
     outcome="endpoint $T termination is unconfirmed, preserving its task binding and settings"
   fi
-  printf 'failed: %s; %s\n' "$detail" "$outcome" >> "$STATE/$ID.status"
+  printf 'failed: %s; %s\n' "$detail" "$outcome" >> "$STATE/$ID.status" || true
   echo "error: $detail; $outcome" >&2
 }
 
@@ -5848,6 +5848,9 @@ spawn_write_launch_script() {  # <command> -> prints typed line
   printf '%s' "$typed"
 }
 LAUNCH_TYPED=$(spawn_write_launch_script "$LAUNCH") || exit 1
+if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  AGY_LAUNCH_PENDING=1
+fi
 if [ "$BACKEND" = herdr ]; then
   spawn_send_text_line "$T" "$LAUNCH_TYPED" || {
     echo "error: Herdr launch pane did not reach a proven idle shell; refusing to submit $HARNESS" >&2
@@ -6076,7 +6079,7 @@ if [ "$HARNESS" = kimi ]; then
 fi
 if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   if ! agy_wait_for_lifecycle; then
-    agy_spawn_fail
+    AGY_ABORT_DETAIL=$(agy_launch_failure_detail)
     exit 1
   fi
 fi
@@ -6170,9 +6173,13 @@ if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -eq 0 ]; then
   # The provisional record is now committed: the abort path must not roll it
   # back, and teardown owns it from here.
   SPAWN_FRESH_COMMIT_PENDING=0
+  AGY_LAUNCH_PENDING=0
+  AGY_SETTINGS_PATH=
 fi
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
-  if [ "$RELAUNCH" -eq 0 ]; then
+  if [ "$AGY_LAUNCH_PENDING" = 1 ]; then
+    AGY_ABORT_DETAIL="task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR)"
+  elif [ "$RELAUNCH" -eq 0 ]; then
     if spawn_fresh_commit_rollback; then
       echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed so no worker is left that the backlog does not own - close out endpoint $T and local copy $WT by hand, then re-run the spawn" >&2
     else
@@ -6207,5 +6214,4 @@ SPAWN_META_LOCK_HELD=0
 SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"
 DEVIN_CONFIG_PATH=
-AGY_SETTINGS_PATH=
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT"

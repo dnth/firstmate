@@ -118,7 +118,7 @@ run_spawn() {  # [--via <launcher>] <id> <path> <spawn args...>
   local via=() id path
   if [ "${1:-}" = --via ]; then
     # shellcheck disable=SC2016 # the launcher's own shell expands its arguments
-    via=("$2" -c '"$0" "$@"; exit $?')
+    via=(env CLAUDECODE=1 PI_CODING_AGENT=true "$2" -c '"$0" "$@"; exit $?')
     shift 2
   fi
   id=$1 path=$2
@@ -133,7 +133,7 @@ run_spawn() {  # [--via <launcher>] <id> <path> <spawn args...>
     FM_FAKE_TMUX_CALL_LOG="$CASE_DIR/tmux-calls.log" \
     FM_AGY_READY_POLLS=3 FM_AGY_POLL_INTERVAL=0 \
     PATH="$path" \
-    "${via[@]}" "$SPAWN" "$id" "$@" 2>&1
+    "${via[@]}" "${AGY_TEST_COMMAND:-$SPAWN}" "$id" "$@" 2>&1
 }
 
 test_agy_launch_carries_autonomy_model_effort_and_session_settings() {
@@ -215,6 +215,68 @@ test_agy_missing_binary_refuses_before_pane_creation() {
   pass "fm-spawn: a missing agy executable refuses before any pane exists"
 }
 
+test_agy_relaunch_missing_binary_preserves_current_worker() {
+  local id out
+  id="agy-relaunch-$$"
+  make_spawn_case relaunch "$id"
+  out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy \
+    --mode no-mistakes --yolo off) || fail "could not launch the original worker: $out"
+  rm -f "$FAKEBIN_DIR/agy"
+  : > "$CASE_DIR/tmux-calls.log"
+  if out=$(AGY_TEST_COMMAND="$ROOT/bin/fm-control.sh" run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" \
+    relaunch --harness agy --note 'Continue the existing work'); then
+    fail "relaunch without agy succeeded: $out"
+  fi
+  assert_contains "$out" "agy executable not found on PATH" "relaunch did not explain its refusal"
+  assert_no_grep 'send-keys' "$CASE_DIR/tmux-calls.log" "relaunch typed into the current worker's pane"
+  assert_no_grep 'kill-window' "$CASE_DIR/tmux-calls.log" "relaunch attempted to kill the current worker"
+  assert_present "$CASE_DIR/window" "relaunch stopped the current endpoint"
+  pass "fm-control: missing agy refuses before stopping the current worker"
+}
+
+test_agy_backlog_commit_failure_cleans_up_only_after_stop() {
+  local id keep out file
+  for keep in 0 1; do
+    id="agy-backlog-$keep-$$"
+    make_spawn_case "backlog-$keep" "$id"
+    printf '%s\n' 'backend = "markdown"' '[markdown]' 'path = "data/backlog.md"' > "$HOME_DIR/.tasks.toml"
+    printf '# Backlog\n' > "$HOME_DIR/data/backlog.md"
+    cat > "$FAKEBIN_DIR/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  --version) echo 'tasks-axi 0.2.4' ;;
+  update) echo '--archive-body' ;;
+  mv) echo '[<id>...]' ;;
+  show) printf '  state: queued\n  held: no\n  blocked: no\n' ;;
+  start)
+    printf '%s\n' start >> "$FM_FAKE_AGY_CASE/backlog-calls"
+    echo 'error: backlog is unwritable' >&2
+    exit 1
+    ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$FAKEBIN_DIR/tasks-axi"
+    if out=$(FM_FAKE_AGY_KEEP_WINDOW="$keep" run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" \
+      --harness agy --mode no-mistakes --yolo off); then
+      fail "spawn succeeded despite backlog commit failures: $out"
+    fi
+    assert_present "$CASE_DIR/argv.json" "the backlog failure did not follow an actual agy launch: $out"
+    assert_equals $'start\nstart' "$(cat "$CASE_DIR/backlog-calls")" "the two backlog writes were not attempted"
+    assert_contains "$out" "backlog item could not be moved to In flight" "spawn lost the backlog failure"
+    assert_grep 'kill-window' "$CASE_DIR/tmux-calls.log" "spawn did not try to stop agy after backlog failure"
+    for file in "$CASE_DIR/window" "$HOME_DIR/state/$id.meta" "$HOME_DIR/state/$id.busy-state" \
+      "$HOME_DIR/state/$id.agy-settings.json"; do
+      if [ "$keep" = 1 ]; then
+        assert_present "$file" "spawn removed live worker state after an unconfirmed stop"
+      else
+        assert_absent "$file" "spawn left worker state behind after a confirmed stop"
+      fi
+    done
+  done
+  pass "fm-spawn: backlog write failure retires agy bindings only after a confirmed stop"
+}
+
 test_agy_is_refused_for_secondmates_and_from_an_agy_primary() {
   local id out rc agy_shell harness
   id="agy-sm-a4-$$"
@@ -258,8 +320,8 @@ test_agy_refuses_unverified_backends() {
 
 # The bridge is driven exactly as agy drives its title command: one payload on
 # stdin per state change, the same state repeated across redraws.
-bridge_send() {  # <state> <id> <gen> <spawn-gen> <agent-state> [task-count]
-  printf '{"agent_state":"%s","conversation_id":"conv-7","task_count":%s}' "$5" "${6:-0}" \
+bridge_send() {  # <state> <id> <gen> <spawn-gen> <agent-state> [task-count] [conversation]
+  printf '{"agent_state":"%s","conversation_id":"%s","task_count":%s}' "$5" "${7:-conv-7}" "${6:-0}" \
     | "$BRIDGE" "$1" "$2" "$3" "$4" >/dev/null
 }
 
@@ -301,15 +363,17 @@ test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown() {
   bridge_send "$state" "$id" "$gen" sg1 idle
   assert_equals "idle agy-title" "$(classify "$state" "$id")" "agy's idle after a turn did not classify idle"
   assert_present "$state/$id.turn-ended.sg1" "agy's turn end did not publish the generation-bound notification"
-  assert_equals conv-7 "$(cat "$state/$id.agy-conversation")" "the resumable conversation id was not kept"
+  assert_equals conv-7 "$(cat "$state/$id.agy-conversation.$gen")" "the resumable conversation id was not kept"
 
   bridge_send "$state" "$id" "$gen" sg1 reviewing
   assert_equals "unknown agy-title" "$(classify "$state" "$id")" "an unverified agy state did not stay unknown"
   bridge_send "$state" "$id" "$gen" sg1 initializing
   assert_equals "unknown agy-title" "$(classify "$state" "$id")" "a startup state after the first turn did not stay unknown"
 
-  bridge_send "$state" "$id" "g-stale-incarnation" sg1 working
+  bridge_send "$state" "$id" "g-stale-incarnation" sg1 working 0 wrong-conversation
   assert_equals "unknown agy-title" "$(classify "$state" "$id")" "a stale incarnation's bridge overwrote the live record"
+  assert_equals conv-7 "$(cat "$state/$id.agy-conversation.$gen")" "a stale callback overwrote the current conversation"
+  assert_absent "$state/$id.agy-conversation.g-stale-incarnation" "a stale callback published a conversation"
 
   assert_equals "unknown source-mismatch" "$(classify "$state" "$id" claude)" \
     "an agy-title record classified a task of another harness"
@@ -400,6 +464,9 @@ test_agy_framed_composer_reads_structurally() {
     "$rule" "$rule" > "$styled"
   assert_equals pending "$(composer_state "$fb" "$styled" 2 agy)" "agy discarded an unstyled draft matching the placeholder text"
   assert_equals pending "$(herdr_composer_state "$styled" agy)" "Herdr discarded an agy draft matching the placeholder text"
+  printf '  DONE\n%s\n> Type a message...\n%s\n' "$rule" "$rule" > "$styled"
+  assert_equals pending "$(composer_state "$fb" "$styled" 2 agy)" "tmux discarded an agy draft matching another adapter's placeholder"
+  assert_equals pending "$(herdr_composer_state "$styled" agy)" "Herdr discarded an agy draft matching another adapter's placeholder"
   printf '❯ Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n' > "$styled"
   assert_equals pending "$(composer_state "$fb" "$styled" 0 claude)" "tmux discarded another harness's draft"
   assert_equals pending "$(herdr_composer_state "$styled" claude)" "Herdr discarded another harness's draft"
@@ -411,6 +478,9 @@ test_agy_framed_composer_reads_structurally() {
   assert_equals pending "$(composer_state "$fb" "$styled" 2 agy)" "agy's typed draft did not read pending"
   printf '%s\n\033[94m>\033[39m a long draft that wraps\nonto a second composer row\n%s\n' "$rule" "$rule" > "$styled"
   assert_equals pending "$(composer_state "$fb" "$styled" 2 agy)" "agy's wrapped draft continuation did not read pending"
+  printf '%s\n> a draft that wraps\nType a message...\n%s\n' "$rule" "$rule" > "$styled"
+  assert_equals pending "$(composer_state "$fb" "$styled" 2 agy)" "tmux discarded a wrapped draft on another adapter's placeholder"
+  assert_equals pending "$(herdr_composer_state "$styled" agy)" "Herdr discarded a wrapped draft on another adapter's placeholder"
   printf 'Resume with -c (or command below):\nagy --conversation=abc\n> \n' > "$styled"
   assert_equals unknown "$(composer_state "$fb" "$styled" 2 agy)" "an exited agy pane's shell prompt read as an empty composer"
   pass "tmux and Herdr recognize only agy's styled placeholder as empty"
@@ -419,6 +489,8 @@ test_agy_framed_composer_reads_structurally() {
 test_agy_launch_carries_autonomy_model_effort_and_session_settings
 test_agy_launch_requires_first_turn_and_proven_stop
 test_agy_missing_binary_refuses_before_pane_creation
+test_agy_relaunch_missing_binary_preserves_current_worker
+test_agy_backlog_commit_failure_cleans_up_only_after_stop
 test_agy_is_refused_for_secondmates_and_from_an_agy_primary
 test_agy_refuses_unverified_backends
 test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown

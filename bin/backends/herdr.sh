@@ -3026,11 +3026,7 @@ EOF
       stripped="${stripped%"${stripped##*[![:space:]]}"}"
       case "$stripped" in
         '>'|'> '*)
-          if fm_composer_agy_placeholder "$raw_match"; then
-            printf 'empty'
-          else
-            fm_composer_classify_content 1 "$stripped"
-          fi
+          fm_composer_agy_state "$raw_match" "$stripped"
           return 0
           ;;
       esac

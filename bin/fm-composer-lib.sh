@@ -64,11 +64,19 @@ fm_composer_agy_placeholder() {  # <raw-row of a verified agy composer>
   row="${row%"${row##*[![:space:]]}"}"
   case "$row" in
     *"$placeholder"|*"$placeholder"$'\033[39m'|*"$placeholder"$'\033[0m')
-      row=$(printf '%s\n' "${row%%"$placeholder"*}" | fm_composer_strip_ansi)
+      row=$(printf '%s\n' "${row%"$placeholder"*}" | fm_composer_strip_ansi)
       [[ "$row" =~ ^[[:space:]]*\>[[:space:]]*$ ]]
       ;;
     *) return 1 ;;
   esac
+}
+
+fm_composer_agy_state() {  # <raw-row> <trimmed-plain-content>
+  if [[ "$1" != *$'\n'* ]] && { [ "$2" = '>' ] || fm_composer_agy_placeholder "$1"; }; then
+    printf 'empty'
+  else
+    printf 'pending'
+  fi
 }
 
 # FM_COMPOSER_UNICODE_SPACES: the Unicode whitespace a terminal capture can

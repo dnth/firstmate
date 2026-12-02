@@ -556,7 +556,10 @@ A spawn that finds `state/<id>.hermes-session` present but carrying no usable re
 ## agy (CREWMATE/SCOUT ONLY; VERIFIED 2026-12-02, Antigravity CLI 1.5.21)
 
 This adapter ports upstream `kunchenguid/firstmate#4200` (the agy worker and scout adapter) and `kunchenguid/firstmate#8838` (the `swarm` delegation stem); upstream's later primary and secondmate promotion is not part of this fork.
-Every fact below was re-proven against the installed agy 1.5.21 in a supervised Herdr lab trial, and where that version exposes a structural source the upstream agy 1.2.0 adapter lacked, this fork uses it instead of a rendered signal or a write to the captain's trust store.
+The supervised Herdr trial used agy 1.5.21 and verified the lifecycle and session-only trust mechanisms below.
+The later 1.5.22 `/swarm` probe called `invoke_subagent`, which the existing delegation guard blocks.
+The literal `swarm` stem retains upstream's safeguard for agy 1.5.18 and 1.5.19.
+Agy can update itself in the background, so rerun the opt-in live guard after an update.
 [Runtime verification](../../../docs/verification/runtime-backends.md#agy-crew-lifecycle) records the commands and observed output.
 
 | Fact | Value |
@@ -572,7 +575,7 @@ Every fact below was re-proven against the installed agy 1.5.21 in a supervised 
 | Steering | A doorbell typed while agy is busy is queued (`Press up to edit queued messages`) and runs as a new turn once the current turn ends. |
 | Interrupt | Single Escape; agy prints `Interrupted · What should Antigravity CLI do instead?`, the bridge records idle, and the composer stays empty. |
 | Exit | `/exit`; one Enter selects it from the slash popup, agy returns the pane to its shell, and prints `agy --conversation=<id>`. |
-| Resume | `--conversation=<id>` restores the exact conversation and is preferred for recovery. The bridge keeps the latest id in `state/<id>.agy-conversation`. `--continue` (`-c`) resumes only the most recent conversation in the current working directory. `fm-control.sh relaunch` starts a fresh conversation carrying its note. |
+| Resume | `--conversation=<id>` restores the exact conversation and is preferred for recovery. For recovery, read `state/<id>.busy-gen` and use the id from the matching `state/<id>.agy-conversation.<busy-gen>` file. `--continue` (`-c`) resumes only the most recent conversation in the current working directory. `fm-control.sh relaunch` starts a fresh conversation carrying its note. |
 | Skill invocation | `/<skill>`, for example `/no-mistakes`; skills under `~/.agents/skills` are discovered. |
 | Env marker | None. Tool processes inherit the launcher's `AGENT=1` and get `~/.gemini/antigravity-cli/bin` prepended to `PATH`, and neither is an identity, so detection is the anchored ancestry name `agy`. |
 | Herdr identity | Native agent `agy`; `agent_status` is `blocked` on the trust dialog and `working` during turns. |

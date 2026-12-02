@@ -1718,7 +1718,7 @@ bin/fm-teardown.sh agyship1 --force
 5. `fm-send.sh <id> /no-mistakes` submitted through the typed plane, agy loaded the user-level `no-mistakes` skill, ran `no-mistakes init` and `no-mistakes axi run --intent ...` as a background task, and resumed when the run parked;
 6. run `01M8TRCNYW0ZB5TXTEK9W6Z9ZA` stopped at `review` with `awaiting_approval` and one ask-user finding (`greeting-test-exact-output`), and the worker appended a `needs-decision:` status without answering the gate;
 7. `fm-control.sh <id> interrupt` during a long generation printed `interrupt-delivered <id> harness=agy backend=herdr verified=agent-alive cancel=unconfirmed`, the pane showed `Interrupted · What should Antigravity CLI do instead?`, and the bridge recorded `idle agy-title`;
-8. `fm-control.sh <id> exit` printed `stopped ...`, agy printed `agy --conversation=<id>`, and that id matched `state/<id>.agy-conversation`;
+8. `fm-control.sh <id> exit` printed `stopped ...`, agy printed `agy --conversation=<id>`, and that id matched the bridge’s retained conversation pointer;
 9. `agy --conversation=<id> --dangerously-skip-permissions --settings <file> --prompt-interactive 'Resume check: ...'` answered with the earlier commit message, proving the conversation resumed;
 10. `fm-control.sh <id> relaunch --note '...'` printed `relaunched <id> harness=agy from=agy ...`, rewrote the settings with the new busy generation, and the fresh worker appended the note's status line;
 11. `fm-spawn.sh <id> --harness agy --secondmate` refused with `harness=agy is verified for crewmates and scouts only; secondmate support is permanently refused`.
@@ -1741,3 +1741,34 @@ When the bridge supplies no first-turn proof, spawn records `agy never reported 
 An unconfirmed stop preserves the task binding and session settings.
 
 Deterministic coverage on the same date passed `bash tests/fm-agy-harness.test.sh`, the agy rows of `tests/fm-bootstrap.test.sh`, and the `swarm` rows of `tests/fm-subagent-pretool-check.test.sh`.
+
+### agy swarm delegation probe
+
+On 2026-12-02, agy auto-updated in the background from 1.5.21 at the supervised trial to 1.5.22 at this probe.
+`agy --version` printed `1.5.22`, and `~/.gemini/antigravity-cli/updater/update_status.json` reported `Already on the latest version.`
+Rerun the opt-in live guard after an agy update.
+Herdr lab session `fm-lab-fm-agy-harness-a-3290634-17408` was provisioned and torn down through `/home/dnth/Desktop/firstmate/bin/fm-herdr-lab.sh` (teardown exit status 0).
+The scratch repository carried this `.agents/hooks.json`:
+
+```json
+{"fm-probe":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/tmp/agy-probe/pretool.sh"}]}]}}
+```
+
+`pretool.sh` logged `.toolCall.name` and denied names containing `swarm` or `subagent`.
+The lab pane ran:
+
+```sh
+agy --dangerously-skip-permissions --model gemini-4-neon --effort low --settings '{"trustedWorkspaces":["/tmp/agy-probe/swarmrepo"]}' --prompt-interactive '/swarm Two workers each reply with one word: hello. Keep it minimal.'
+```
+
+The banner read `Antigravity CLI 1.5.22`.
+The hook logged exactly:
+
+```text
+invoke_subagent
+invoke_subagent
+```
+
+Agy reported `Both subagent delegation calls (invoke_subagent) were blocked by a pre-tool hook ... Unable to spawn the two workers.`
+The existing delegation stems cover `invoke_subagent`.
+The literal `swarm` stem retains the safeguard from upstream `kunchenguid/firstmate#8838`, which observed the native tool on agy 1.5.18 and 1.5.19.

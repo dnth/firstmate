@@ -1307,6 +1307,10 @@ resolve_relaunch_profile() {
   fm_control_harness_supports_kind "$TARGET_HARNESS" "$KIND" \
     || die "'$TARGET_HARNESS' is not verified to run a $KIND task, so relaunching $ID onto it would stop the running agent for a launch that must be refused; choose an adapter verified for this kind"
   fm_backend_validate_harness_launch "$BACKEND" "$TARGET_HARNESS" || exit 1
+  "$SCRIPT_DIR/fm-harness.sh" refuse-agy-primary || exit 1
+  if [ "$TARGET_HARNESS" = agy ]; then
+    fm_resolve_agy_binary >/dev/null || exit 1
+  fi
   # A model or effort chosen for the previous harness does not transfer to a
   # different one, so an explicit harness change resets both axes unless the
   # caller names them too.
