@@ -557,6 +557,12 @@ test_agy_outer_frame_keeps_multiline_drafts_pending() {
     assert_equals pending "$(composer_state "$fb" "$styled" "$cursor" agy)" "tmux did not protect the agy draft: $draft"
     assert_equals pending "$(herdr_composer_state "$styled" agy)" "Herdr did not protect the agy draft: $draft"
   done
+  printf '%s\n> first line\n%s\n>\n%s\n? for shortcuts\n' "$rule" "$rule" "$rule" > "$styled"
+  assert_equals unknown "$(composer_state "$fb" "$styled" 3 agy)" "tmux treated a full-width rule inside a draft as an empty frame"
+  assert_equals unknown "$(herdr_composer_state "$styled" agy)" "Herdr treated a full-width rule inside a draft as an empty frame"
+  printf '%s\n>\n%s\n\n%s\n>\n%s\n' "$rule" "$rule" "$rule" "$rule" > "$styled"
+  assert_equals unknown "$(composer_state "$fb" "$styled" 5 agy)" "tmux trusted one of two candidate frames as empty"
+  assert_equals unknown "$(herdr_composer_state "$styled" agy)" "Herdr trusted one of two candidate frames as empty"
   pass "agy's outer frame protects multiline drafts on tmux and Herdr"
 }
 

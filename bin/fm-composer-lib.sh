@@ -88,14 +88,17 @@ fm_composer_agy_frame_state() {  # <styled-pane> [one-based-cursor-row]
     END {
       for (i = 1; i <= NR; i++) {
         if (!(i in rule) || rule[i] != widest) continue
-        if (cursor && i >= cursor) {
-          if (i > cursor && top && prompt[top + 1]) print top, i - top - 1
-          exit
+        if (opening) {
+          if (closing) exit
+          closing = i
         }
-        opening = top
-        top = i
+        if (prompt[i + 1]) {
+          if (opening) exit
+          opening = i
+        }
       }
-      if (!cursor && opening && prompt[opening + 1]) print opening, top - opening - 1
+      if (closing && (!cursor || (opening < cursor && cursor < closing)))
+        print opening, closing - opening - 1
     }
   ')
   if [ -z "$frame" ]; then

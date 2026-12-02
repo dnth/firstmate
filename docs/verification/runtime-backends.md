@@ -1602,7 +1602,7 @@ The opt-in live guard [`tests/fm-agy-live-e2e.test.sh`](../../tests/fm-agy-live-
 It fails naming the agy version, fails when agy is absent, and printed this on 2026-12-02:
 
 ```text
-ok - agy 1.5.21: session trust, title-command busy/idle and turn end, background-task busy, framed composer, and /exit with resumable conversation <id>
+ok - agy 1.5.21: session trust, title-command busy/idle and turn end, background-task busy, framed composer, and /exit with resumable conversation TRIAL-1
 ```
 
 Model and effort selection, run as `agy -p 'Reply with exactly the word PONG and nothing else.' <flags> --output-format json`:
@@ -1720,26 +1720,26 @@ bin/fm-teardown.sh agyship1 --force
 6. run `01M8TRCNYW0ZB5TXTEK9W6Z9ZA` stopped at `review` with `awaiting_approval` and one ask-user finding (`greeting-test-exact-output`), and the worker appended a `needs-decision:` status without answering the gate;
 7. `fm-control.sh <id> interrupt` during a long generation printed `interrupt-delivered <id> harness=agy backend=herdr verified=agent-alive cancel=unconfirmed`, the pane showed `Interrupted · What should Antigravity CLI do instead?`, and the bridge recorded `idle agy-title`;
 8. `fm-control.sh <id> exit` printed `stopped ...`, agy printed `agy --conversation=<id>`, and that id matched the bridge's retained conversation pointer;
-9. `agy --conversation=<id> --dangerously-skip-permissions --settings <file> --prompt-interactive 'Resume check: ...'` answered with the earlier commit message, proving the conversation resumed;
+9. resuming conversation `TRIAL-RESUME` and asking for the earlier commit message returned that message;
 10. `fm-control.sh <id> relaunch --note '...'` printed `relaunched <id> harness=agy from=agy ...`, rewrote the settings with the new busy generation, and the fresh worker appended the note's status line;
 11. `fm-spawn.sh <id> --harness agy --secondmate` refused with `harness=agy is verified for crewmates and scouts only; secondmate support is permanently refused`.
 
 The run was cancelled afterwards with `no-mistakes axi abort`.
 
-In scratch directory X, `agy -p 'Remember the codeword ZEBRA-SEVEN for later. Reply only OK.' --model gemini-4-neon-low --output-format json` returned `OK` in conversation `a97b242e-be6a-452b-9109-de49bbc41f46`.
-In X, `agy -c -p 'What codeword did I ask you to remember? Reply only the codeword.' --model gemini-4-neon-low --output-format json` returned `ZEBRA-SEVEN` in the same conversation.
-In a different directory Y, the same `-c` probe asking for the codeword or `NONE` returned `NONE` in new conversation `1a2ecd26-cbc1-43ca-910b-19fb4e7d2e39`.
+In scratch directory X, `agy -p 'Remember the codeword ZEBRA-SEVEN for later. Reply only OK.' --model gemini-4-neon-low --output-format json` returned `OK` in conversation `CONTINUE-X`.
+In X, `agy -c -p 'What codeword did I ask you to remember? Reply only the codeword.' --model gemini-4-neon-low --output-format json` returned `ZEBRA-SEVEN` in the same conversation (`CONTINUE-X`).
+In a different directory Y, the same `-c` probe asking for the codeword or `NONE` returned `NONE` in new conversation `CONTINUE-Y`.
 `--continue` (`-c`) resumes only the current directory's most recent conversation.
-In the interactive trial, `fm-control.sh agyship1 exit` printed `agy --conversation=6e71cd70-c777-46de-90e5-42131c5304e6`.
-The following command answered `feat: add hello greeting script`, the earlier commit message:
+In the interactive trial, `fm-control.sh agyship1 exit` printed `agy --conversation=TRIAL-RESUME`.
+The interactive resume returned `feat: add hello greeting script`, the earlier commit message.
+The printed ID and the matching generation-specific conversation pointer identify that exact transcript.
+For a manual transcript check, set `conversation_id` to the printed or saved ID and run from the trial worktree:
 
 ```sh
-agy --conversation=6e71cd70-c777-46de-90e5-42131c5304e6 --dangerously-skip-permissions --settings <state>/agyship1.agy-settings.json --model gemini-4-neon --effort low --prompt-interactive 'Resume check: reply with only the exact commit message you used earlier in this conversation.'
+agy --conversation="$conversation_id" --model gemini-4-neon --effort low --prompt-interactive 'Resume check: reply with only the exact commit message you used earlier in this conversation.'
 ```
 
-The vendor-printed ID and the matching generation-specific conversation pointer identify the exact transcript.
-A manual resume with the saved settings opens that transcript.
-After Firstmate retires the generation, it rejects title callbacks bound to that generation.
+Do not reuse the task's settings file for a manual resume, because it can route callbacks to the current worker's generation.
 For supervised recovery, `fm-control.sh <id> relaunch` starts a fresh conversation with a new busy generation and the recovery note.
 
 The trial's background run predates the bridge's background-task mapping, so that mapping rests on the backgrounded-sleep counts above and on the live guard, whose second turn runs `sleep 40` as an agy background task and fails if the record goes idle before agy's reply.
@@ -1777,4 +1777,5 @@ invoke_subagent
 
 Agy reported `Both subagent delegation calls (invoke_subagent) were blocked by a pre-tool hook ... Unable to spawn the two workers.`
 The existing delegation stems cover `invoke_subagent`.
-The literal `swarm` stem retains the safeguard from upstream `kunchenguid/firstmate#8838`, which observed the native tool on agy 1.5.18 and 1.5.19.
+The literal `swarm` stem rests on upstream vendor observations on agy 1.5.18 and 1.5.19 in `kunchenguid/firstmate#8838` and the local classification test in [`tests/fm-subagent-pretool-check.test.sh`](../../tests/fm-subagent-pretool-check.test.sh).
+There is no version-matched local live trial of a tool named `swarm`.

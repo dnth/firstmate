@@ -15,6 +15,7 @@
 # tokens on the signed-in account.
 set -u
 [ "${FM_AGY_LIVE_E2E:-}" = 1 ] || { echo "skip: set FM_AGY_LIVE_E2E=1"; exit 0; }
+umask 077
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 command -v agy >/dev/null 2>&1 || { echo "not ok - agy: the agy CLI is not installed" >&2; exit 1; }
 for tool in tmux jq; do
@@ -105,10 +106,15 @@ tmux -L "$SOCK" send-keys -t live Enter
 background_busy_seq=0
 replied=0
 for _ in $(seq 1 240); do
+  early_turn_end=0
+  if [ -e "$turn_end" ]; then early_turn_end=1; fi
   vendor_state=$(jq -rs --argjson first "$first_payloads" '
     .[$first:] | last | if .agent_state == "idle" and (.task_count // 0) > 0
     then "background-idle" else empty end
   ' "$payload_log" 2>/dev/null)
+  if [ "$vendor_state" = background-idle ] && [ "$early_turn_end" = 1 ]; then
+    fail "agy published a turn end while its background task was still running"
+  fi
   rec=$(record)
   pane=$(tmux -L "$SOCK" capture-pane -p -t live -S -60 2>/dev/null)
   case "$pane" in *BACKGROUND-DONE*) replied=1; break ;; esac
@@ -167,6 +173,6 @@ conversation=$(cat "$state/$id.agy-conversation.$gen" 2>/dev/null) || fail "the 
 [ -n "$conversation" ] || fail "the bridge kept an empty conversation id"
 pane=$(tmux -L "$SOCK" capture-pane -p -t live -S -60) || fail "could not read agy's exit output"
 printed=$(printf '%s\n' "$pane" | sed -n 's/^[[:space:]]*agy --conversation=\([A-Za-z0-9._-][A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' | tail -1)
-[ "$printed" = "$conversation" ] || fail "agy printed conversation '${printed:-none}', expected '$conversation'"
+[ "$printed" = "$conversation" ] || fail "agy's exit conversation did not match the retained pointer"
 
-echo "ok - agy $VERSION: session trust, title-command busy/idle and turn end, background-task busy, framed composer, and /exit with resumable conversation $conversation"
+echo "ok - agy $VERSION: session trust, title-command busy/idle and turn end, background-task busy, framed composer, and /exit conversation matched the retained pointer"
