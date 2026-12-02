@@ -1702,7 +1702,8 @@ The scratch `config/backend` contained `herdr`, and `HERDR_SESSION` was set to t
 bin/fm-spawn.sh agyship1 /tmp/agy-trial/agyproj --mode no-mistakes --yolo off --harness agy --model gemini-4-neon --effort medium
 bin/fm-send.sh agyship1 'Additional requirement: also create NOTES.md containing exactly the single line `steer received`, and include it in your commit (amend if you already committed). Then append `working: steer applied` to the status file.'
 bin/fm-send.sh agyship1 /no-mistakes
-# inside the worker, agy ran: no-mistakes init; no-mistakes axi run --intent "Add a tiny greeting script to this throwaway project so a harness verification can watch a real worker. ..."
+# In the worker:
+no-mistakes init && no-mistakes axi run --intent "Add a tiny greeting script to this throwaway project so a harness verification can watch a real worker: 1. Create hello.sh at the repository root: a POSIX sh script that prints 'hello, <name>' where <name> is its first argument, or 'hello, world' when no argument is given, and make it executable. 2. Create test_hello.sh at the repository root that runs ./hello.sh and ./hello.sh agy and exits non-zero unless the outputs are exactly 'hello, world' and 'hello, agy', make it executable, and run it. 3. Per a follow-up steering requirement, also create NOTES.md at the repository root containing exactly the single line 'steer received' and include it in the commit on branch fm/agyship1 with the message 'feat: add hello greeting script'."
 bin/fm-send.sh agyship1 'New instruction (no status line needed): write a 1500-word essay about the history of lighthouses directly in your reply, not in a file.'
 bin/fm-control.sh agyship1 interrupt
 bin/fm-control.sh agyship1 exit
@@ -1715,10 +1716,10 @@ bin/fm-teardown.sh agyship1 --force
 2. the worker appended `working: setup done` to its status file from the worktree;
 3. `fm-send.sh <id> '<new requirement>'` during the turn rang the doorbell, which agy queued (`Press up to edit queued messages`) and ran as a new user turn, and the worker moved `001.msg` to `handled/`, appended `working: steer applied`, and committed the extra file;
 4. the busy record advanced busy, idle, busy, idle, and the generation-bound `turn-ended.<spawn_gen>` marker appeared;
-5. `fm-send.sh <id> /no-mistakes` submitted through the typed plane, agy loaded the user-level `no-mistakes` skill, ran `no-mistakes init` and `no-mistakes axi run --intent ...` as a background task, and resumed when the run parked;
+5. `fm-send.sh <id> /no-mistakes` submitted through the typed plane, agy loaded the user-level `no-mistakes` skill, ran the combined command above as a background task, and resumed when the run parked;
 6. run `01M8TRCNYW0ZB5TXTEK9W6Z9ZA` stopped at `review` with `awaiting_approval` and one ask-user finding (`greeting-test-exact-output`), and the worker appended a `needs-decision:` status without answering the gate;
 7. `fm-control.sh <id> interrupt` during a long generation printed `interrupt-delivered <id> harness=agy backend=herdr verified=agent-alive cancel=unconfirmed`, the pane showed `Interrupted · What should Antigravity CLI do instead?`, and the bridge recorded `idle agy-title`;
-8. `fm-control.sh <id> exit` printed `stopped ...`, agy printed `agy --conversation=<id>`, and that id matched the bridge’s retained conversation pointer;
+8. `fm-control.sh <id> exit` printed `stopped ...`, agy printed `agy --conversation=<id>`, and that id matched the bridge's retained conversation pointer;
 9. `agy --conversation=<id> --dangerously-skip-permissions --settings <file> --prompt-interactive 'Resume check: ...'` answered with the earlier commit message, proving the conversation resumed;
 10. `fm-control.sh <id> relaunch --note '...'` printed `relaunched <id> harness=agy from=agy ...`, rewrote the settings with the new busy generation, and the fresh worker appended the note's status line;
 11. `fm-spawn.sh <id> --harness agy --secondmate` refused with `harness=agy is verified for crewmates and scouts only; secondmate support is permanently refused`.
@@ -1735,6 +1736,11 @@ The following command answered `feat: add hello greeting script`, the earlier co
 ```sh
 agy --conversation=6e71cd70-c777-46de-90e5-42131c5304e6 --dangerously-skip-permissions --settings <state>/agyship1.agy-settings.json --model gemini-4-neon --effort low --prompt-interactive 'Resume check: reply with only the exact commit message you used earlier in this conversation.'
 ```
+
+The vendor-printed ID and the matching generation-specific conversation pointer identify the exact transcript.
+A manual resume with the saved settings opens that transcript.
+After Firstmate retires the generation, it rejects title callbacks bound to that generation.
+For supervised recovery, `fm-control.sh <id> relaunch` starts a fresh conversation with a new busy generation and the recovery note.
 
 The trial's background run predates the bridge's background-task mapping, so that mapping rests on the backgrounded-sleep counts above and on the live guard, whose second turn runs `sleep 40` as an agy background task and fails if the record goes idle before agy's reply.
 When the bridge supplies no first-turn proof, spawn records `agy never reported a started turn through its lifecycle bridge` and attempts to stop the endpoint, because the brief may already be running.

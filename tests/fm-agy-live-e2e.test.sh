@@ -14,7 +14,7 @@
 # absent, and never passes a run that checked nothing. Spends a few model
 # tokens on the signed-in account.
 set -u
-[ "${FM_AGY_LIVE_E2E:-}" = 1 ] || { echo "SKIP: set FM_AGY_LIVE_E2E=1"; exit 0; }
+[ "${FM_AGY_LIVE_E2E:-}" = 1 ] || { echo "skip: set FM_AGY_LIVE_E2E=1"; exit 0; }
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 command -v agy >/dev/null 2>&1 || { echo "not ok - agy: the agy CLI is not installed" >&2; exit 1; }
 for tool in tmux jq; do

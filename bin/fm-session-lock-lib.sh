@@ -121,7 +121,7 @@ fm_harness_process_matches() {  # <comm> <args> [pid]
 
 # Walk the current process ancestry (up to 16 hops) and print this session's
 # contiguous verified-harness ancestry, innermost pid first.
-# Return 2 if an OMP daemon broker ends the walk before any session is found.
+# Return 2 for an OMP daemon broker and 3 for agy before any session is found.
 #
 # The walk climbs freely until the first harness match, because the caller is
 # normally an ordinary shell several levels below its session. After that first
@@ -142,6 +142,10 @@ fm_harness_ancestry_pids() {
   local pid=$$ comm args printed=0
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     comm=$(ps -o comm= -p "$pid" 2>/dev/null) || break
+    if [ "${comm##*/}" = agy ]; then
+      [ "$printed" -eq 0 ] && return 3
+      break
+    fi
     args=$(ps -ww -o args= -p "$pid" 2>/dev/null)
     if fm_harness_process_matches "$comm" "$args" "$pid"; then
       printf '%s\n' "$pid"

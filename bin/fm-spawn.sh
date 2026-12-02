@@ -2922,12 +2922,9 @@ case "$LAUNCH" in
     ;;
 esac
 
-case "$LAUNCH" in
-  *__AGYBIN__*)
-    AGY_BIN=$(fm_resolve_agy_binary) || exit 1
-    LAUNCH=${LAUNCH//__AGYBIN__/$(shell_quote "$AGY_BIN")}
-    ;;
-esac
+if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  AGY_BIN=$(fm_resolve_agy_binary) || exit 1
+fi
 
 HERMES_BIN=
 HERMES_HOME_DIR=
@@ -5599,7 +5596,10 @@ LAUNCH=${LAUNCH//__PITURNEND__/$sq_piturnend}
 LAUNCH=${LAUNCH//__PIWATCH__/$sq_piwatch}
 LAUNCH=${LAUNCH//__OPINPUT__/$sq_opinput}
 LAUNCH=${LAUNCH//__DEVINCONFIG__/"$(shell_quote "$STATE_REAL/$ID.devin-config.json")"}
-LAUNCH=${LAUNCH//__AGYSETTINGS__/"$(shell_quote "$STATE_REAL/$ID.agy-settings.json")"}
+if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  LAUNCH=${LAUNCH//__AGYSETTINGS__/"$(shell_quote "$AGY_SETTINGS_PATH")"}
+  LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"}
+fi
 LAUNCH=${LAUNCH//__HERMESWORKTREE__/$sq_hermes_worktree}
 LAUNCH=${LAUNCH//__HERMESRESUMEFLAG__/$HERMESRESUMEFLAG}
 # Crewmate panes are created by a long-lived tmux/herdr daemon that does not

@@ -2948,6 +2948,12 @@ EOF
     esac
     return 0
   fi
+  if [ "$harness" = agy ]; then
+    cap=$(fm_backend_herdr_capture_ansi "$target" 200 2>/dev/null \
+      || fm_backend_herdr_capture "$target" 200) || { printf 'unknown'; return 0; }
+    fm_composer_agy_frame_state "$cap"
+    return 0
+  fi
   cap=$(fm_backend_herdr_capture_ansi "$target" "$FM_BACKEND_HERDR_COMPOSER_LINES" 2>/dev/null \
     || fm_backend_herdr_capture "$target" "$FM_BACKEND_HERDR_COMPOSER_LINES") || { printf 'unknown'; return 0; }
 
@@ -3016,24 +3022,6 @@ EOF
   # row can never suppress the live Pi composer. Identity is consulted only when
   # a lower separator pair could change the verdict.
   fm_backend_herdr_pi_composer_find "$cap"
-  if [ "$harness" = agy ]; then
-    raw_match=$FM_BACKEND_HERDR_PI_CONTENT
-    if [ "$FM_BACKEND_HERDR_PI_PAIR_VALID" = 1 ] \
-       && [ "$FM_BACKEND_HERDR_PI_PAIR_LINE" = "$FM_BACKEND_HERDR_PI_LAST_SEPARATOR_LINE" ] \
-       && [ "$FM_BACKEND_HERDR_PI_PAIR_OPEN_LINE" -gt "$generic_line" ]; then
-      stripped=$(fm_backend_herdr_strip_ansi "$raw_match")
-      stripped="${stripped#"${stripped%%[![:space:]]*}"}"
-      stripped="${stripped%"${stripped##*[![:space:]]}"}"
-      case "$stripped" in
-        '>'|'> '*)
-          fm_composer_agy_state "$raw_match" "$stripped"
-          return 0
-          ;;
-      esac
-    fi
-    printf 'unknown'
-    return 0
-  fi
   if [ "$FM_BACKEND_HERDR_PI_PAIR_FOUND" -eq 1 ] \
      && [ "$FM_BACKEND_HERDR_PI_PAIR_LINE" -gt "$generic_line" ] \
      && [ "$generic_line" -lt "$FM_BACKEND_HERDR_PI_PAIR_OPEN_LINE" ]; then

@@ -754,6 +754,16 @@ remove_hermes_turnend_auth() {
   rm -f "$hooks_dir/$token"
 }
 
+remove_agy_conversation_pointers() {
+  local prefix="$1/$2.agy-conversation." pointer generation
+  for pointer in "$prefix"*; do
+    generation=${pointer#"$prefix"}
+    if [[ "$generation" =~ ^g[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      rm -f -- "$pointer" || return 1
+    fi
+  done
+}
+
 retire_busy_state() {
   local state_dir=$1 id=$2 gen=${3:-}
   if [ -n "$gen" ]; then
@@ -2981,8 +2991,8 @@ cleanup_firstmate_home_children() {
       "$sub_state/$child_id.grok-turnend-token" "$sub_state/$child_id.kimi-turnend-token" \
       "$sub_state/$child_id.hermes-turnend-token" "$sub_state/$child_id.hermes-session" \
       "$sub_state/$child_id.hermes-started" \
-      "$sub_state/$child_id.agy-settings.json" "$sub_state/$child_id.agy-state" \
-      "$sub_state/$child_id.agy-conversation" "$sub_state/$child_id".agy-conversation.*
+      "$sub_state/$child_id.agy-settings.json" "$sub_state/$child_id.agy-state"
+    remove_agy_conversation_pointers "$sub_state" "$child_id" || return 1
     for _child_turnend in "$sub_state/$child_id".turn-ended.*; do
       [ -e "$_child_turnend" ] || continue
       rm -f -- "$_child_turnend"
@@ -3368,10 +3378,11 @@ rm -f "$STATE/$ID.turn-ended" \
   "$STATE/$ID.omp-doorbell-failed" \
   "$STATE/$ID.grok-turnend-token" "$STATE/$ID.kimi-turnend-token" "$STATE/$ID.devin-turnend-token" \
   "$STATE/$ID.devin-config.json" \
-  "$STATE/$ID.agy-settings.json" "$STATE/$ID.agy-state" "$STATE/$ID.agy-conversation" "$STATE/$ID".agy-conversation.* \
+  "$STATE/$ID.agy-settings.json" "$STATE/$ID.agy-state" \
   "$STATE/$ID.hermes-turnend-token" "$STATE/$ID.hermes-session" \
   "$STATE/$ID.hermes-started" \
   "$STATE/.$ID.open-decisions-cursor"
+remove_agy_conversation_pointers "$STATE" "$ID" || exit 1
 if [ "$KIND" = secondmate ]; then
   rm -f -- "$(fm_secondmate_nudge_marker_path "$STATE" "$ID")"
 fi

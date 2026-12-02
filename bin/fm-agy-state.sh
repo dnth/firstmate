@@ -56,13 +56,24 @@ EOF
 case "$tasks" in ''|*[!0-9]*) tasks=0 ;; esac
 [ "$agent_state:$tasks" = idle:0 ] || [ "$agent_state" != idle ] || agent_state=idle-background-tasks
 [ "$(fm_busy_current_gen "$STATE" "$ID")" = "$GEN" ] || exit 0
+umask 077
+
+write_private_sidecar() {
+  local destination=$1 value=$2 temp
+  temp=$(mktemp "$destination.tmp.XXXXXX") || return 1
+  if printf '%s\n' "$value" > "$temp" && mv -f -- "$temp" "$destination"; then
+    return 0
+  fi
+  rm -f -- "$temp"
+  return 1
+}
 
 case "$conversation" in
   ''|*[!A-Za-z0-9._-]*) ;;
   *)
     conv_file="$STATE/$ID.agy-conversation.$GEN"
     if [ "$(cat "$conv_file" 2>/dev/null)" != "$conversation" ]; then
-      printf '%s\n' "$conversation" > "$conv_file.$$" && mv -f -- "$conv_file.$$" "$conv_file"
+      write_private_sidecar "$conv_file" "$conversation"
     fi
     ;;
 esac
@@ -99,7 +110,7 @@ esac
 event=agent-state-${agent_state:-missing}
 case "$event" in *[!A-Za-z0-9._-]*) event=agent-state-other ;; esac
 "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" "$next" --gen "$GEN" --source agy-title --event "$event" >/dev/null 2>&1 || exit 0
-printf '%s %s %s\n' "$GEN" "$next" "$latched" > "$sidecar.$$" && mv -f -- "$sidecar.$$" "$sidecar"
+write_private_sidecar "$sidecar" "$GEN $next $latched"
 if [ "$next" = idle ]; then
   "$SCRIPT_DIR/fm-turnend-signal.sh" "$STATE" "$ID" "$SPAWN_GEN" >/dev/null 2>&1 || true
 fi

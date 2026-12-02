@@ -65,7 +65,7 @@ case "${1:-}" in
       literal=$(cat "$FM_FAKE_AGY_CASE/typed-launch")
       rm -f "$FM_FAKE_AGY_CASE/typed-launch"
       cd "$FM_FAKE_PANE_PATH" || exit 1
-      CLAUDECODE=1 PI_CODING_AGENT=1 GROK_AGENT=1 FM_PI_HARNESS=pi bash -c "$literal"
+      CLAUDECODE=1 PI_CODING_AGENT=1 GROK_AGENT=1 FM_PI_HARNESS=pi bash -c "$literal" > "$FM_FAKE_AGY_CASE/launch-stdout"
     fi
     exit 0
     ;;
@@ -163,6 +163,36 @@ test_agy_launch_carries_autonomy_model_effort_and_session_settings() {
   assert_grep "state=busy source=agy-title event=agent-state-working" "$HOME_DIR/state/$id.busy-state" \
     "agy spawn succeeded without the bridge's own turn record"
   pass "fm-spawn: agy launches autonomously with model, effort, and generation-bound session settings"
+}
+
+test_raw_launch_preserves_agy_template_tokens() {
+  local id="agy-raw-$$" out
+  make_spawn_case raw "$id"
+  rm -f "$FAKEBIN_DIR/agy"
+  out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" \
+    '/usr/bin/printf %s:%s __AGYBIN__ __AGYSETTINGS__' --scout) || fail "raw launch failed: $out"
+  assert_equals '__AGYBIN__:__AGYSETTINGS__' "$(cat "$CASE_DIR/launch-stdout")" "raw launch expanded agy's template tokens"
+  pass "fm-spawn: raw launch preserves literal agy template tokens"
+}
+
+test_agy_teardown_preserves_dotted_sibling() {
+  local id="agy-cleanup-$$" out state gen sibling suffix
+  make_spawn_case teardown "$id"
+  out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy --scout) || fail "scout launch failed: $out"
+  state="$HOME_DIR/state"
+  gen=$(cat "$state/$id.busy-gen")
+  assert_present "$state/$id.agy-conversation.$gen" "the scout published no conversation pointer"
+  sibling="$id.agy-conversation.audit"
+  for suffix in meta status busy-gen; do
+    printf 'sibling %s\n' "$suffix" > "$state/$sibling.$suffix"
+  done
+  out=$(FM_TEARDOWN_GUARD_DONE=1 AGY_TEST_COMMAND="$ROOT/bin/fm-teardown.sh" \
+    run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" --force) || fail "scout teardown failed: $out"
+  assert_absent "$state/$id.agy-conversation.$gen" "teardown left the scout's conversation pointer"
+  for suffix in meta status busy-gen; do
+    assert_equals "sibling $suffix" "$(cat "$state/$sibling.$suffix")" "teardown removed or changed a dotted sibling record"
+  done
+  pass "fm-teardown: the agy pointer cleanup preserves dotted sibling records"
 }
 
 test_agy_launch_requires_first_turn_and_proven_stop() {
@@ -303,6 +333,26 @@ test_agy_is_refused_for_secondmates_and_from_an_agy_primary() {
   pass "fm-spawn: agy is refused for secondmates and from an agy primary"
 }
 
+test_agy_cannot_claim_outer_primary_lock() {
+  local dir outer inner command out rc
+  dir="$TMP_ROOT/nested-agy"
+  mkdir -p "$dir"
+  outer="$dir/claude"
+  inner="$dir/agy"
+  cp "$(command -v bash)" "$outer"
+  cp "$(command -v bash)" "$inner"
+  for command in fm-lock.sh fm-session-start.sh; do
+    rc=0
+    # shellcheck disable=SC2016
+    out=$(env -u FM_TASK_ID FM_ROOT_OVERRIDE='' FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" CLAUDECODE=1 \
+      "$outer" -c '"$1" -c "$2" _ "$3"; exit $?' _ "$inner" '"$1"; exit $?' "$ROOT/bin/$command" 2>&1) || rc=$?
+    expect_code 3 "$rc" "nested agy was not refused by $command: $out"
+    assert_contains "$out" "agy cannot run firstmate" "$command omitted the agy refusal"
+    assert_absent "$dir/state" "$command wrote state before refusing agy"
+  done
+  pass "agy cannot claim an outer harness's primary session lock"
+}
+
 test_agy_refuses_unverified_backends() {
   local backend id out rc
   for backend in zellij orca cmux; do
@@ -334,18 +384,21 @@ classify() {  # <state> <id> [harness]
 }
 
 test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown() {
-  local state id=agy-bridge gen seq_after_working
+  local state id=agy-bridge gen seq_after_working file
   state="$TMP_ROOT/bridge-state"
   mkdir -p "$state"
   gen=$("$BUSY_EVENT" arm "$state" "$id") || fail "could not arm the busy contract"
 
-  bridge_send "$state" "$id" "$gen" sg1 authenticating
+  (umask 022; bridge_send "$state" "$id" "$gen" sg1 authenticating)
   bridge_send "$state" "$id" "$gen" sg1 idle
   assert_equals "busy fm-spawn" "$(classify "$state" "$id")" \
     "agy's startup idle before the launch prompt's turn replaced the seeded busy record"
   assert_absent "$state/$id.turn-ended.sg1" "agy's startup idle published a turn end"
 
-  bridge_send "$state" "$id" "$gen" sg1 working
+  (umask 022; bridge_send "$state" "$id" "$gen" sg1 working)
+  for file in "$state/$id.agy-conversation.$gen" "$state/$id.agy-state"; do
+    assert_equals '-rw-------' "$(LC_ALL=C ls -ld "$file" | cut -c1-10)" "agy callback published a nonprivate sidecar"
+  done
   seq_after_working=$(sed -n 's/.* seq=\([0-9]*\) .*/\1/p' "$state/$id.busy-state")
   bridge_send "$state" "$id" "$gen" sg1 working
   bridge_send "$state" "$id" "$gen" sg1 tool_use
@@ -377,6 +430,12 @@ test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown() {
 
   assert_equals "unknown source-mismatch" "$(classify "$state" "$id" claude)" \
     "an agy-title record classified a task of another harness"
+  chmod 644 "$state/$id.agy-conversation.$gen" "$state/$id.agy-state"
+  (umask 022; bridge_send "$state" "$id" "$gen" sg1 working 0 conv-replacement)
+  assert_equals conv-replacement "$(cat "$state/$id.agy-conversation.$gen")" "agy did not replace the conversation"
+  for file in "$state/$id.agy-conversation.$gen" "$state/$id.agy-state"; do
+    assert_equals '-rw-------' "$(LC_ALL=C ls -ld "$file" | cut -c1-10)" "agy callback left a replacement sidecar public"
+  done
   pass "fm-agy-state.sh: agy's own state drives busy, idle, turn end, and unknown under the busy contract"
 }
 
@@ -486,13 +545,32 @@ test_agy_framed_composer_reads_structurally() {
   pass "tmux and Herdr recognize only agy's styled placeholder as empty"
 }
 
+test_agy_outer_frame_keeps_multiline_drafts_pending() {
+  local dir fb styled rule draft cursor
+  dir="$TMP_ROOT/outer-frame"
+  fb=$(make_composer_fakebin "$dir")
+  styled="$dir/styled.txt"
+  rule='────────────────────────────────────────'
+  for draft in $'> first line\n| task |' $'> first line\n──\n>\n──' $'> first line\n2\n3\n4\n5\n6\n7\n8\n9\n10'; do
+    printf '%s\n%s\n%s\n? for shortcuts\n' "$rule" "$draft" "$rule" > "$styled"
+    cursor=$(printf '%s\n' "$draft" | wc -l | tr -d ' ')
+    assert_equals pending "$(composer_state "$fb" "$styled" "$cursor" agy)" "tmux did not protect the agy draft: $draft"
+    assert_equals pending "$(herdr_composer_state "$styled" agy)" "Herdr did not protect the agy draft: $draft"
+  done
+  pass "agy's outer frame protects multiline drafts on tmux and Herdr"
+}
+
 test_agy_launch_carries_autonomy_model_effort_and_session_settings
+test_raw_launch_preserves_agy_template_tokens
+test_agy_teardown_preserves_dotted_sibling
 test_agy_launch_requires_first_turn_and_proven_stop
 test_agy_missing_binary_refuses_before_pane_creation
 test_agy_relaunch_missing_binary_preserves_current_worker
 test_agy_backlog_commit_failure_cleans_up_only_after_stop
 test_agy_is_refused_for_secondmates_and_from_an_agy_primary
+test_agy_cannot_claim_outer_primary_lock
 test_agy_refuses_unverified_backends
 test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown
 test_agy_ancestry_is_detected_by_its_exact_process_name
 test_agy_framed_composer_reads_structurally
+test_agy_outer_frame_keeps_multiline_drafts_pending

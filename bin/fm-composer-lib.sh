@@ -71,8 +71,47 @@ fm_composer_agy_placeholder() {  # <raw-row of a verified agy composer>
   esac
 }
 
-fm_composer_agy_state() {  # <raw-row> <trimmed-plain-content>
-  if [[ "$1" != *$'\n'* ]] && { [ "$2" = '>' ] || fm_composer_agy_placeholder "$1"; }; then
+fm_composer_agy_frame_state() {  # <styled-pane> [one-based-cursor-row]
+  local pane=$1 cursor=${2:-0} frame top lines row plain
+  frame=$(printf '%s\n' "$pane" | fm_composer_strip_ansi | awk -v cursor="$cursor" '
+    {
+      row = $0
+      sub(/^[[:space:]]+/, "", row)
+      sub(/[[:space:]]+$/, "", row)
+      prompt[NR] = row ~ /^>( |$)/
+      width = length(row)
+      if (width && gsub(/─/, "", row) && row == "") {
+        rule[NR] = width
+        if (width > widest) widest = width
+      }
+    }
+    END {
+      for (i = 1; i <= NR; i++) {
+        if (!(i in rule) || rule[i] != widest) continue
+        if (cursor && i >= cursor) {
+          if (i > cursor && top && prompt[top + 1]) print top, i - top - 1
+          exit
+        }
+        opening = top
+        top = i
+      }
+      if (!cursor && opening && prompt[opening + 1]) print opening, top - opening - 1
+    }
+  ')
+  if [ -z "$frame" ]; then
+    printf 'unknown'
+    return
+  fi
+  read -r top lines <<< "$frame"
+  if [ "$lines" -ne 1 ]; then
+    printf 'pending'
+    return
+  fi
+  row=$(printf '%s\n' "$pane" | sed -n "$((top + 1))p")
+  plain=$(printf '%s\n' "$row" | fm_composer_strip_ansi)
+  plain="${plain#"${plain%%[![:space:]]*}"}"
+  plain="${plain%"${plain##*[![:space:]]}"}"
+  if [ "$plain" = '>' ] || fm_composer_agy_placeholder "$row"; then
     printf 'empty'
   else
     printf 'pending'

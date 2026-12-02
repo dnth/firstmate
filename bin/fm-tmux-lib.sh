@@ -344,40 +344,6 @@ fm_tmux_omp_composer_state() {  # <cursor-y> <plain-visible-pane> [runtime] [omp
   fm_composer_classify_content 1 "$content" "${FM_COMPOSER_IDLE_RE:-}" insensitive "$bottom"
 }
 
-# fm_tmux_agy_composer_state: agy's `>` composer between full-width `─` rules.
-fm_tmux_agy_composer_state() {  # <cursor-y> <styled-visible-pane> <plain-visible-pane>
-  local cy=$1 pane=$2 plain=$3 frame top lines row
-  frame=$(printf '%s\n' "$plain" | awk -v cursor="$((cy + 1))" '
-    {
-      row = $0
-      sub(/^[[:space:]]+/, "", row)
-      sub(/[[:space:]]+$/, "", row)
-      if (row != "" && gsub(/─/, "", row) && row == "") {
-        if (NR > cursor && top && prompt) print top, NR - top - 1
-        if (NR >= cursor) exit
-        top = NR
-        prompt = 0
-      } else if (top && NR == top + 1 && row ~ /^>( |$)/) {
-        prompt = 1
-      }
-    }
-  ')
-  if [ -z "$frame" ]; then
-    printf 'unknown'
-    return
-  fi
-  read -r top lines <<< "$frame"
-  if [ "$lines" -gt 1 ]; then
-    printf 'pending'
-    return
-  fi
-  row=$(printf '%s\n' "$pane" | sed -n "$((top + 1))p")
-  plain=$(printf '%s\n' "$row" | fm_composer_strip_ansi)
-  plain="${plain#"${plain%%[![:space:]]*}"}"
-  plain="${plain%"${plain##*[![:space:]]}"}"
-  fm_composer_agy_state "$row" "$plain"
-}
-
 fm_tmux_composer_state() {  # <target> [harness] [runtime] [omp] -> empty|pending|pending-unproven|unknown
   local target=$1 harness=${2:-} bun=${3:-${FM_OMP_BUN:-}} omp=${4:-${FM_OMP_BIN:-}}
   local cy raw pane plain box box_status top bottom geometry_ambiguous omp_state
@@ -385,6 +351,10 @@ fm_tmux_composer_state() {  # <target> [harness] [runtime] [omp] -> empty|pendin
   cy=$(tmux display-message -p -t "$target" '#{cursor_y}' 2>/dev/null) || { printf 'unknown'; return 0; }
   case "$cy" in ''|*[!0-9]*) printf 'unknown'; return 0 ;; esac
   pane=$(tmux capture-pane -e -p -t "$target" -S 0 -E - 2>/dev/null) || { printf 'unknown'; return 0; }
+  if [ "$harness" = agy ]; then
+    fm_composer_agy_frame_state "$pane" "$((cy + 1))"
+    return 0
+  fi
   plain=$(printf '%s\n' "$pane" | fm_composer_strip_ansi)
   # The OMP and agy structural contracts apply only to a pane whose harness
   # identity is that harness. Tmux has no native agent identity, so the
@@ -392,10 +362,6 @@ fm_tmux_composer_state() {  # <target> [harness] [runtime] [omp] -> empty|pendin
   # the same shape keeps the generic reader it was verified against.
   if [ "$harness" = omp ] && omp_state=$(fm_tmux_omp_composer_state "$cy" "$plain" "$bun" "$omp"); then
     printf '%s' "$omp_state"
-    return 0
-  fi
-  if [ "$harness" = agy ]; then
-    fm_tmux_agy_composer_state "$cy" "$pane" "$plain"
     return 0
   fi
   if box=$(fm_tmux_find_composer_box "$cy" "$plain"); then
