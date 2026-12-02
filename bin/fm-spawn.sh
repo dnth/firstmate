@@ -1036,6 +1036,10 @@ spawn_remote_secondmate() {
   return 0
 }
 
+if [ "$PRIMARY_HARNESS" = agy ]; then
+  echo "error: agy cannot run firstmate; agy is verified for crewmates and scouts only" >&2
+  exit 1
+fi
 if [ "$KIND" = secondmate ]; then
   if spawn_remote_secondmate "${POS[0]:-}"; then
     exit 0
@@ -1319,7 +1323,7 @@ spawn_abort_cleanup() {
     rm -f -- "$DEVIN_CONFIG_PATH"
     DEVIN_CONFIG_PATH=
   fi
-  if [ -n "${AGY_SETTINGS_PATH:-}" ]; then
+  if [ -n "${AGY_SETTINGS_PATH:-}" ] && [ "$SPAWN_ABORT_PRESERVED" != 1 ]; then
     rm -f -- "$AGY_SETTINGS_PATH"
     AGY_SETTINGS_PATH=
   fi
@@ -1821,23 +1825,6 @@ refuse_crew_only_secondmate() {  # <harness>
   esac
 }
 
-# Devin and agy are verified only as crewmate and scout harnesses. A primary
-# detected as one of them cannot dispatch on that same harness: Devin primary
-# support is permanently refused, and agy has no verified primary supervision
-# protocol in this fork.
-refuse_crew_only_primary() {  # <harness>
-  case "$PRIMARY_HARNESS:$1" in
-    devin:devin)
-      echo "error: Devin primary cannot launch Devin crewmates or secondmates; primary support is permanently refused" >&2
-      exit 1
-      ;;
-    agy:agy)
-      echo "error: agy primary cannot launch agy crewmates or secondmates; agy is verified for crewmates and scouts only" >&2
-      exit 1
-      ;;
-  esac
-}
-
 raw_launch_omp_word_has_shell_grammar() {  # <word>
   case "$1" in
     -*|'!'|time|coproc|if|then|elif|else|fi|for|while|until|do|done|case|'esac'|function|select|in|bash|sh|zsh|fish|dash|ksh|csh|tcsh|eval|source|.|nohup|nice|timeout|stdbuf|setsid|chroot|runcon|unshare|taskset|ionice|sudo|doas|xargs|rlwrap|unbuffer|watch|strace|gdb|lldb|valgrind|flock|\[\[|\]\]|~*|*[\*\?\[]*) return 0 ;;
@@ -2211,7 +2198,10 @@ case "$ARG3" in
     ;;
 esac
 
-refuse_crew_only_primary "$HARNESS"
+if [ "$PRIMARY_HARNESS:$HARNESS" = devin:devin ]; then
+  echo "error: Devin primary cannot launch Devin crewmates or secondmates; primary support is permanently refused" >&2
+  exit 1
+fi
 
 # config/secondmate-harness may carry optional model/effort tokens alongside the
 # harness ("<harness> [<model>] [<effort>]"). They apply only when this is a
@@ -2289,6 +2279,7 @@ if [ "$HARNESS" = hermes ]; then
       ;;
   esac
 fi
+fm_backend_validate_harness_launch "$BACKEND" "$HARNESS" || exit 1
 
 if [ "$KIND" = secondmate ] && [ "$PREWALK_INTO_SET" -eq 0 ]; then
   PRIOR_PREWALK_META="$STATE/$ID.meta"
@@ -4562,18 +4553,20 @@ kimi_spawn_fail() {  # <detail>
 
 # agy carries its brief on the launch command, so the gate only needs proof
 # that agy itself opened the first turn: a record written by the agy-title
-# bridge (bin/fm-agy-state.sh), which reports nothing until agy's own
-# agent_state reaches working. The seeded fm-spawn record never satisfies it.
+# bridge (bin/fm-agy-state.sh), or its first-turn latch for a fast turn.
+# Neither the seeded fm-spawn record nor a pre-turn unknown proves a start.
 # A trust dialog that renders anyway, an unsupported model/effort pair, or a
 # missing sign-in all leave no such record and fail the spawn by name. The
 # brief may already be running unsupervised by then, so the failure stops the
 # endpoint rather than leave an autonomous agent outside task control.
 agy_wait_for_lifecycle() {
-  local out i=0 max=${FM_AGY_READY_POLLS:-120} interval=${FM_AGY_POLL_INTERVAL:-0.5}
+  local out side_gen latched i=0 max=${FM_AGY_READY_POLLS:-120} interval=${FM_AGY_POLL_INTERVAL:-0.5}
   while [ "$i" -lt "$max" ]; do
-    if out=$(fm_busy_record_read "$STATE_REAL" "$ID"); then
-      out=${out#* }
-      [ "${out%% *}" != agy-title ] || return 0
+    out=$(fm_busy_record_read "$STATE_REAL" "$ID") || out=
+    case "$out" in 'busy agy-title '*) return 0 ;; esac
+    if { read -r side_gen _ latched < "$STATE_REAL/$ID.agy-state"; } 2>/dev/null \
+       && [ "$side_gen" = "$BUSY_GEN" ] && [ "$latched" = 1 ]; then
+      return 0
     fi
     i=$((i + 1))
     [ "$i" -ge "$max" ] || sleep "$interval"
@@ -4582,7 +4575,7 @@ agy_wait_for_lifecycle() {
 }
 
 agy_spawn_fail() {
-  local pane detail='agy never reported a started turn through its lifecycle bridge'
+  local pane outcome detail='agy never reported a started turn through its lifecycle bridge'
   pane=$(fm_backend_capture "$BACKEND" "$T" 80 "$W" 2>/dev/null || true)
   case "$pane" in
     *'Do you trust the contents of this project?'*)
@@ -4593,8 +4586,14 @@ agy_spawn_fail() {
       ;;
   esac
   fm_backend_kill "$BACKEND" "$T" 2>/dev/null || true
-  printf 'failed: %s; its endpoint was stopped\n' "$detail" >> "$STATE/$ID.status"
-  echo "error: $detail; stopped its endpoint $T" >&2
+  if [ "$(fm_backend_agent_state "$BACKEND" "$T" 2>/dev/null)" = missing ]; then
+    outcome="stopped its endpoint $T"
+  else
+    SPAWN_ABORT_PRESERVED=1
+    outcome="endpoint $T termination is unconfirmed, preserving its task binding and settings"
+  fi
+  printf 'failed: %s; %s\n' "$detail" "$outcome" >> "$STATE/$ID.status"
+  echo "error: $detail; $outcome" >&2
 }
 
 hermes_capture() {

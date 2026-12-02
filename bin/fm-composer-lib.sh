@@ -56,10 +56,20 @@
 # the exact list prevents a degraded plain capture from treating the Hermes
 # v0.20.0 composer as pending without making arbitrary `Try "..."` user text
 # disappear. OMC's lone `✻` empty prompt glyph and Grok's existing placeholder
-# are retained in this same owner. agy 1.5.21 renders its mode placeholder in
-# the base bright-black foreground (SGR 90), which the ghost extractor keeps
-# as real text, so its exact auto-mode wording is listed here.
-FM_COMPOSER_IDLE_RE=${FM_COMPOSER_IDLE_RE:-'^(Type a message\.\.\.|Ask me anything…|Try "explain this codebase"|Try "write a test for…"|Try "refactor the auth module"|Try "/help" for commands|Try "fix the lint errors"|Try "how does the config loader work\?"|Ctrl\+C to interrupt…|Auto mode: edits & safe commands auto-approved \(shift\+tab to cycle\)|✻)$'}
+# are retained in this same owner.
+FM_COMPOSER_IDLE_RE=${FM_COMPOSER_IDLE_RE:-'^(Type a message\.\.\.|Ask me anything…|Try "explain this codebase"|Try "write a test for…"|Try "refactor the auth module"|Try "/help" for commands|Try "fix the lint errors"|Try "how does the config loader work\?"|Ctrl\+C to interrupt…|✻)$'}
+
+fm_composer_agy_placeholder() {  # <raw-row of a verified agy composer>
+  local row=$1 placeholder=$'\033[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+  row="${row%"${row##*[![:space:]]}"}"
+  case "$row" in
+    *"$placeholder"|*"$placeholder"$'\033[39m'|*"$placeholder"$'\033[0m')
+      row=$(printf '%s\n' "${row%%"$placeholder"*}" | fm_composer_strip_ansi)
+      [[ "$row" =~ ^[[:space:]]*\>[[:space:]]*$ ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
 
 # FM_COMPOSER_UNICODE_SPACES: the Unicode whitespace a terminal capture can
 # carry that a byte-level ASCII comparison must still treat as space (the

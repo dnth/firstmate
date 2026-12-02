@@ -365,6 +365,10 @@ fm_tmux_agy_composer_state() {  # <cursor-y> <styled-visible-pane> -> state; 1 w
     '>'|'> '*) ;;
     *) return 1 ;;
   esac
+  if fm_composer_agy_placeholder "$row"; then
+    printf 'empty'
+    return 0
+  fi
   fm_tmux_composer_row_state "$row" 1 0
 }
 

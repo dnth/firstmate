@@ -567,12 +567,12 @@ Every fact below was re-proven against the installed agy 1.5.21 in a supervised 
 | Trust dialog | A fresh worktree stops on `Do you trust the contents of this project?`. agy trusts exact paths only, so neither the captain's home-directory entry nor a parent directory covers a worktree. The session settings name the exact worktree in `trustedWorkspaces`, which removes the dialog and is never saved to `~/.gemini/antigravity-cli/settings.json`. |
 | Busy state | `agy-title`: the settings install `bin/fm-agy-state.sh` as agy's `title` command, which agy runs with its session-state JSON on every state change; the bridge header owns the `agent_state` mapping. |
 | Turn end | The bridge publishes the generation-bound marker when `agent_state` returns to `idle` with no background task running. |
-| Spawn gate | Success requires an `agy-title` record proving agy opened the first turn; otherwise spawn records the named failure, stops the endpoint, and removes the settings file. |
-| Composer | A `>` row framed by full-width `─` rules, showing `Auto mode: edits & safe commands auto-approved (shift+tab to cycle)` until the first typed input. The tmux reader treats that frame as agy's composer; Herdr reads it as `unknown` and typed submits rely on Herdr's native `agy` status instead. |
+| Spawn gate | Success requires first-turn proof from the lifecycle bridge. On failure, spawn attempts to stop the endpoint and preserves its binding and settings if termination remains unconfirmed. |
+| Composer | A `>` row framed by full-width `─` rules, showing `Auto mode: edits & safe commands auto-approved (shift+tab to cycle)` until the first typed input. The tmux and Herdr readers recognize the styled placeholder inside agy's frame. Herdr also uses its native `agy` status for typed submits. |
 | Steering | A doorbell typed while agy is busy is queued (`Press up to edit queued messages`) and runs as a new turn once the current turn ends. |
 | Interrupt | Single Escape; agy prints `Interrupted · What should Antigravity CLI do instead?`, the bridge records idle, and the composer stays empty. |
 | Exit | `/exit`; one Enter selects it from the slash popup, agy returns the pane to its shell, and prints `agy --conversation=<id>`. |
-| Resume | `agy --conversation=<id> ... --prompt-interactive "<prompt>"` restores the conversation and runs the prompt; the bridge keeps the latest id in `state/<id>.agy-conversation`. `fm-control.sh relaunch` instead starts a fresh conversation carrying its note. |
+| Resume | `--conversation=<id>` restores the exact conversation and is preferred for recovery. The bridge keeps the latest id in `state/<id>.agy-conversation`. `--continue` (`-c`) resumes only the most recent conversation in the current working directory. `fm-control.sh relaunch` starts a fresh conversation carrying its note. |
 | Skill invocation | `/<skill>`, for example `/no-mistakes`; skills under `~/.agents/skills` are discovered. |
 | Env marker | None. Tool processes inherit the launcher's `AGENT=1` and get `~/.gemini/antigravity-cli/bin` prepended to `PATH`, and neither is an identity, so detection is the anchored ancestry name `agy`. |
 | Herdr identity | Native agent `agy`; `agent_status` is `blocked` on the trust dialog and `working` during turns. |
@@ -583,4 +583,6 @@ States the trial never exercised, such as `reviewing` and `error`, record unknow
 The session settings also set `artifactReviewPolicy` to `always-proceed` and `showFeedbackSurvey` to false so neither human prompt can park an unattended worker.
 The title command's output becomes the terminal title, `fm-<id>`, which Herdr reports as the pane's `terminal_title`.
 quota-axi does not report the agy subscription yet, so typed dispatch requires an explicit `provider` on every agy profile.
-A signed-in Google account is a precondition, and the unauthenticated path was not exercised: treat an authentication prompt, or a spawn that fails because agy never reported a turn, as a credential or environment blocker to fix outside the pane rather than something to type into it.
+A signed-in Google account is a precondition, and the 1.5.21 headless probe still authenticated with an empty HOME.
+Color-scheme and data-collection consent screens appear when the selected home has unfinished onboarding.
+Resolve credential or onboarding blockers outside the worker pane.

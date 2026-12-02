@@ -98,17 +98,29 @@ composer=$(
 # the reply exists; the record is read before the pane, so an idle record with
 # no reply yet on the later capture is a real early idle.
 first_seq=$seq
+turn_end="$state/$id.turn-ended.$spawn_gen"
+rm -- "$turn_end" || fail "could not clear the first turn's marker before steering"
 tmux -L "$SOCK" send-keys -t live -l 'Run the shell command sleep 40, wait for it to finish, then reply with the two words BACKGROUND and DONE joined by a hyphen and nothing else.'
 sleep 0.5
 tmux -L "$SOCK" send-keys -t live Enter
 saw_tasks=0
+background_busy_seq=0
 replied=0
 for _ in $(seq 1 240); do
   rec=$(record)
   pane=$(tmux -L "$SOCK" capture-pane -p -t live -S -60 2>/dev/null)
-  case "$pane" in *'task(s)'*) saw_tasks=1 ;; esac
   case "$pane" in *BACKGROUND-DONE*) replied=1; break ;; esac
   seq=$(printf '%s' "$rec" | sed -n 's/.* seq=\([0-9]*\) .*/\1/p')
+  case "$pane" in
+    *'task(s)'*)
+      saw_tasks=1
+      case "$rec" in
+        *"state=busy source=agy-title"*)
+          if [ "${seq:-0}" -gt "$first_seq" ]; then background_busy_seq=$seq; fi
+          ;;
+      esac
+      ;;
+  esac
   case "$rec" in
     *"state=idle source=agy-title"*)
       [ "${seq:-0}" -le "$first_seq" ] || fail "the record went idle while agy's own background command still ran (record: $rec)"
@@ -118,14 +130,23 @@ for _ in $(seq 1 240); do
 done
 [ "$replied" = 1 ] || fail "agy never replied after its background command"
 [ "$saw_tasks" = 1 ] || fail "agy ran sleep 40 without a background task, so the background-task mapping went unexercised"
+[ "$background_busy_seq" -gt "$first_seq" ] || fail "agy reported no fresh busy title record during the background task"
 for _ in $(seq 1 20); do
-  case "$(record)" in *"state=idle source=agy-title"*) break ;; esac
+  rec=$(record)
+  seq=$(printf '%s' "$rec" | sed -n 's/.* seq=\([0-9]*\) .*/\1/p')
+  case "$rec" in
+    *"state=idle source=agy-title"*)
+      if [ "${seq:-0}" -gt "$background_busy_seq" ] && [ -f "$turn_end" ]; then break; fi
+      ;;
+  esac
   sleep 0.5
 done
-case "$(record)" in
+case "$rec" in
   *"state=idle source=agy-title"*) ;;
-  *) fail "agy did not settle idle after its background command finished (record: $(record))" ;;
+  *) fail "agy did not settle idle after its background command finished (record: $rec)" ;;
 esac
+[ "${seq:-0}" -gt "$background_busy_seq" ] || fail "agy did not publish a newer idle record after its background command"
+[ -f "$turn_end" ] || fail "agy did not publish a fresh generation-bound turn end for the second turn"
 
 if [ -f "$captain_settings" ] && jq -e --arg wt "$repo" '(.trustedWorkspaces // []) | index($wt)' "$captain_settings" >/dev/null 2>&1; then
   fail "the session-only trust was written into $captain_settings"

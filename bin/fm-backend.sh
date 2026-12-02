@@ -299,6 +299,16 @@ fm_backend_validate_spawn() {  # <name>
   return 1
 }
 
+fm_backend_validate_harness_launch() {  # <backend> <harness>
+  case "$2:$1" in
+    agy:tmux|agy:herdr) ;;
+    agy:*)
+      echo "error: harness=agy supports persistent TUI launches only on tmux and herdr; backend=$1 is refused" >&2
+      return 1
+      ;;
+  esac
+}
+
 # fm_backend_required_tools: the backend-SPECIFIC CLI tools a firstmate home on
 # <backend> genuinely requires, beyond firstmate's universal toolchain (owned by
 # docs/configuration.md "Toolchain" and bootstrap's COMMON list). This is the

@@ -13,24 +13,10 @@ SPAWN="$ROOT/bin/fm-spawn.sh"
 BRIDGE="$ROOT/bin/fm-agy-state.sh"
 BUSY_EVENT="$ROOT/bin/fm-busy-event.sh"
 TMP_ROOT=$(fm_test_tmproot fm-agy-harness)
-AGY_RUNTIME_TASK_TMPS=()
 JQ_BIN=$(command -v jq) || fail "test needs jq"
 JQ_DIR=$(dirname "$JQ_BIN")
 BASE_PATH=${FM_TEST_BASE_PATH:-$JQ_DIR:/usr/bin:/bin:/usr/sbin:/sbin}
 
-cleanup_agy_harness() {
-  local dir
-  for dir in "${AGY_RUNTIME_TASK_TMPS[@]}"; do
-    rm -rf "$dir"
-  done
-  rm -rf "$TMP_ROOT"
-}
-trap cleanup_agy_harness EXIT
-
-# Fake tmux for the spawn path. The typed launch is resolved through its staged
-# script and logged; when FM_FAKE_AGY_TURN=yes it then does what agy 1.5.21
-# does on its first turn: runs the settings file's title command with a
-# working session-state payload on stdin.
 make_spawn_fakebin() {
   local dir=$1 fakebin
   fakebin=$(fm_fakebin "$dir")
@@ -40,11 +26,22 @@ set -u
 printf '%s\n' "$*" >> "$FM_FAKE_TMUX_CALL_LOG"
 case "$*" in
   *"#{pane_current_path}"*) printf '%s\n' "$FM_FAKE_PANE_PATH"; exit 0 ;;
+  *"#{pane_current_command}"*) printf 'agy\n'; exit 0 ;;
   *"#{cursor_y}"*) printf '0\n'; exit 0 ;;
 esac
 case "${1:-}" in
   display-message) printf 'firstmate\n'; exit 0 ;;
-  list-windows|has-session|new-session|new-window|kill-window|capture-pane) exit 0 ;;
+  list-windows) [ ! -f "$FM_FAKE_AGY_CASE/window" ] || cat "$FM_FAKE_AGY_CASE/window"; exit 0 ;;
+  new-window)
+    printf 'fm-%s\n' "$FM_FAKE_SPAWN_ID" > "$FM_FAKE_AGY_CASE/window"
+    printf '@1\n'
+    exit 0
+    ;;
+  kill-window)
+    [ "${FM_FAKE_AGY_KEEP_WINDOW:-0}" = 1 ] || rm -f "$FM_FAKE_AGY_CASE/window"
+    exit 0
+    ;;
+  has-session|new-session|capture-pane) exit 0 ;;
   send-keys)
     for a in "$@"; do
       case "$a" in
@@ -62,56 +59,59 @@ case "${1:-}" in
       prev=$arg
     done
     case "$literal" in
-      *.fm-launch-*)
-        script=${literal#/bin/bash }
-        script=${script#\'}
-        script=${script%\'}
-        [ -f "$script" ] || exit 0
-        launch=$(cat "$script")
-        printf '%s\n' "$launch" >> "$FM_FAKE_LAUNCH_LOG"
-        case "$launch" in
-          *' --prompt-interactive '*)
-            if [ "${FM_FAKE_AGY_TURN:-yes}" = yes ]; then
-              settings=${launch#*--settings \'}
-              settings=${settings%%\'*}
-              title=$(jq -r '.title.command' "$settings")
-              printf '{"agent_state":"working","conversation_id":"conv-1"}' | sh -c "$title" > /dev/null
-            fi
-            ;;
-        esac
-        ;;
+      *.fm-launch-*) printf '%s\n' "$literal" > "$FM_FAKE_AGY_CASE/typed-launch" ;;
     esac
+    if [ "${!#}" = Enter ] && [ -f "$FM_FAKE_AGY_CASE/typed-launch" ]; then
+      literal=$(cat "$FM_FAKE_AGY_CASE/typed-launch")
+      rm -f "$FM_FAKE_AGY_CASE/typed-launch"
+      cd "$FM_FAKE_PANE_PATH" || exit 1
+      CLAUDECODE=1 PI_CODING_AGENT=1 GROK_AGENT=1 FM_PI_HARNESS=pi bash -c "$literal"
+    fi
     exit 0
     ;;
 esac
 exit 0
 SH
   chmod +x "$fakebin/tmux"
-  fm_fake_exit0 "$fakebin" treehouse gh-axi gh agy
+  cat > "$fakebin/agy" <<'SH'
+#!/usr/bin/env bash
+set -eu
+jq -cn '$ARGS.positional' --args -- "$@" > "$FM_FAKE_AGY_CASE/argv.json"
+printf '%s\n' "${CLAUDECODE+x}${PI_CODING_AGENT+x}${GROK_AGENT+x}${FM_PI_HARNESS+x}" > "$FM_FAKE_AGY_CASE/markers"
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = --settings ]; then
+    title=$(jq -er '.title.command' "$2")
+    break
+  fi
+  shift
+done
+case "${FM_FAKE_AGY_TURN:-working}" in
+  none) exit 0 ;;
+  fast) states=(working idle) ;;
+  *) states=("${FM_FAKE_AGY_TURN:-working}") ;;
+esac
+for state in "${states[@]}"; do
+  printf '{"agent_state":"%s","conversation_id":"conv-1"}' "$state" | sh -c "$title" > /dev/null
+done
+SH
+  chmod +x "$fakebin/agy"
+  fm_fake_exit0 "$fakebin" treehouse gh-axi gh
   printf '%s\n' "$fakebin"
 }
 
 make_spawn_case() {  # <name> <id>
-  local name=$1 id=$2 case_dir home proj wt fakebin
-  case_dir="$TMP_ROOT/$name"
-  home="$case_dir/home"
-  proj="$case_dir/project"
-  wt="$case_dir/wt"
-  fakebin=$(make_spawn_fakebin "$case_dir/fake")
-  mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config"
-  printf 'brief for agy\n' > "$home/data/$id/brief.md"
-  fm_git_worktree "$proj" "$wt" "wt-$name"
-  touch "$home/state/.last-watcher-beat"
-  : > "$case_dir/launch.log"
-  : > "$case_dir/tmux-calls.log"
-  AGY_RUNTIME_TASK_TMPS+=("/tmp/fm-$id")
-  printf '%s\n' "$case_dir|$home|$proj|$wt|$fakebin"
-}
-
-read_spawn_record() {
-  IFS='|' read -r CASE_DIR HOME_DIR PROJ_DIR WT_DIR FAKEBIN_DIR <<EOF
-$1
-EOF
+  local name=$1 id=$2
+  CASE_DIR="$TMP_ROOT/$name"
+  HOME_DIR="$CASE_DIR/home"
+  PROJ_DIR="$CASE_DIR/project"
+  WT_DIR="$CASE_DIR/wt"
+  FAKEBIN_DIR=$(make_spawn_fakebin "$CASE_DIR/fake")
+  mkdir -p "$HOME_DIR/data/$id" "$HOME_DIR/projects" "$HOME_DIR/state" "$HOME_DIR/config"
+  printf 'brief for agy\n' > "$HOME_DIR/data/$id/brief.md"
+  fm_git_worktree "$PROJ_DIR" "$WT_DIR" "wt-$name"
+  touch "$HOME_DIR/state/.last-watcher-beat"
+  : > "$CASE_DIR/tmux-calls.log"
+  FM_TEST_CLEANUP_DIRS+=("/tmp/fm-$id")
 }
 
 run_spawn() {  # [--via <launcher>] <id> <path> <spawn args...>
@@ -129,7 +129,7 @@ run_spawn() {  # [--via <launcher>] <id> <path> <spawn args...>
     FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
     FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
     FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$WT_DIR" TMUX="fake,1,0" \
-    FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" \
+    FM_FAKE_AGY_CASE="$CASE_DIR" FM_FAKE_SPAWN_ID="$id" \
     FM_FAKE_TMUX_CALL_LOG="$CASE_DIR/tmux-calls.log" \
     FM_AGY_READY_POLLS=3 FM_AGY_POLL_INTERVAL=0 \
     PATH="$path" \
@@ -137,10 +137,9 @@ run_spawn() {  # [--via <launcher>] <id> <path> <spawn args...>
 }
 
 test_agy_launch_carries_autonomy_model_effort_and_session_settings() {
-  local id rec out rc launch state settings gen
+  local id out rc state settings prompt
   id="agy-launch-a1-$$"
-  rec=$(make_spawn_case launch "$id")
-  read_spawn_record "$rec"
+  make_spawn_case launch "$id"
   out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy \
     --mode no-mistakes --yolo off --model gemini-4-neon --effort xhigh)
   rc=$?
@@ -149,47 +148,63 @@ test_agy_launch_carries_autonomy_model_effort_and_session_settings() {
 
   state=$(cd "$HOME_DIR/state" && pwd -P)
   settings="$state/$id.agy-settings.json"
-  launch=$(cat "$CASE_DIR/launch.log")
-  assert_contains "$launch" "exec env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS '$FAKEBIN_DIR/agy' --dangerously-skip-permissions --settings '$settings' --model 'gemini-4-neon' --effort 'xhigh' --prompt-interactive " \
-    "agy launch lost its cleared markers, absolute binary, autonomy, session settings, model, or effort: $launch"
-
-  gen=$(sed -n 's/^busy_gen=//p' "$HOME_DIR/state/$id.meta")
-  [ -n "$gen" ] || fail "agy spawn did not record its armed busy generation"
-  jq -e --arg wt "$WT_DIR" --arg gen "$gen" '
+  prompt=$'\xe2\x81\xa3FIRSTMATE_OP: v1 launch-brief: brief for agy'
+  jq -e --arg settings "$settings" --arg prompt "$prompt" '
+    . == ["--dangerously-skip-permissions", "--settings", $settings,
+          "--model", "gemini-4-neon", "--effort", "xhigh", "--prompt-interactive", $prompt]
+  ' "$CASE_DIR/argv.json" >/dev/null || fail "agy received the wrong flags or fixture brief"
+  assert_present "$CASE_DIR/markers" "agy did not record its inherited identity markers"
+  assert_equals "" "$(cat "$CASE_DIR/markers")" "agy inherited another harness's markers"
+  jq -e --arg wt "$WT_DIR" '
     (.trustedWorkspaces | index($wt)) != null
-    and (.title.command | contains("fm-agy-state.sh") and contains($gen))
     and .showFeedbackSurvey == false
     and .artifactReviewPolicy == "always-proceed"
-  ' "$settings" >/dev/null \
-    || fail "agy session settings lost the worktree trust, the generation-bound bridge, or the unattended settings: $(cat "$settings")"
+  ' "$settings" >/dev/null || fail "agy received incorrect session settings"
   assert_grep "state=busy source=agy-title event=agent-state-working" "$HOME_DIR/state/$id.busy-state" \
     "agy spawn succeeded without the bridge's own turn record"
   pass "fm-spawn: agy launches autonomously with model, effort, and generation-bound session settings"
 }
 
-test_agy_launch_without_a_bridge_turn_fails_and_stops_the_endpoint() {
-  local id rec out rc
-  id="agy-noturn-a2-$$"
-  rec=$(make_spawn_case noturn "$id")
-  read_spawn_record "$rec"
-  out=$(FM_FAKE_AGY_TURN=no run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy \
-    --mode no-mistakes --yolo off)
-  rc=$?
-  [ "$rc" -ne 0 ] || fail "agy spawn reported success although agy never opened a turn: $out"
-  assert_contains "$out" "agy never reported a started turn" "agy gate failure did not name its cause: $out"
-  assert_grep 'failed: agy never reported a started turn' "$HOME_DIR/state/$id.status" \
-    "agy gate failure was not recorded in the task status"
-  assert_grep 'kill-window' "$CASE_DIR/tmux-calls.log" \
-    "agy gate failure left a possibly running agent outside task control"
-  assert_absent "$HOME_DIR/state/$id.agy-settings.json" "agy gate failure left its session settings behind"
-  pass "fm-spawn: an agy launch with no bridge-reported turn fails by name and stops its endpoint"
+test_agy_launch_requires_first_turn_and_proven_stop() {
+  local id out rc turn keep
+  for turn in none error fast; do
+    for keep in 0 1; do
+      if [ "$keep" = 1 ] && [ "$turn" != error ]; then continue; fi
+      id="agy-$turn-$keep-$$"
+      make_spawn_case "$turn-$keep" "$id"
+      out=$(FM_FAKE_AGY_TURN="$turn" FM_FAKE_AGY_KEEP_WINDOW="$keep" \
+        run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy --mode no-mistakes --yolo off)
+      rc=$?
+      if [ "$turn" = fast ]; then
+        expect_code 0 "$rc" "a fast first turn should satisfy the launch gate: $out"
+        assert_grep 'state=idle source=agy-title' "$HOME_DIR/state/$id.busy-state" \
+          "the fast turn was not idle before the spawn gate"
+        continue
+      fi
+      [ "$rc" -ne 0 ] || fail "spawn accepted $turn as first-turn proof: $out"
+      assert_contains "$out" "agy never reported a started turn" "launch failure did not name its cause"
+      assert_grep 'failed: agy never reported a started turn' "$HOME_DIR/state/$id.status" \
+        "launch failure was not recorded in task status"
+      assert_grep 'kill-window' "$CASE_DIR/tmux-calls.log" "launch failure did not attempt to stop its endpoint"
+      if [ "$keep" = 1 ]; then
+        assert_contains "$out" "termination is unconfirmed" "launch failure claimed an unproven stop"
+        assert_grep 'termination is unconfirmed' "$HOME_DIR/state/$id.status" "task status claimed an unproven stop"
+        assert_present "$HOME_DIR/state/$id.meta" "launch failure discarded the live task binding"
+        assert_present "$HOME_DIR/state/$id.agy-settings.json" "launch failure discarded the live settings"
+      else
+        assert_contains "$out" "stopped its endpoint" "launch failure did not report the confirmed stop"
+        assert_absent "$CASE_DIR/window" "launch failure left its endpoint running"
+        assert_absent "$HOME_DIR/state/$id.agy-settings.json" "confirmed cleanup left its settings behind"
+      fi
+    done
+  done
+  pass "fm-spawn: agy requires first-turn proof and preserves bindings after an unconfirmed stop"
 }
 
 test_agy_missing_binary_refuses_before_pane_creation() {
-  local id rec out rc
+  local id out rc
   id="agy-nobin-a3-$$"
-  rec=$(make_spawn_case nobin "$id")
-  read_spawn_record "$rec"
+  make_spawn_case nobin "$id"
   rm -f "$FAKEBIN_DIR/agy"
   out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy \
     --mode no-mistakes --yolo off)
@@ -201,10 +216,9 @@ test_agy_missing_binary_refuses_before_pane_creation() {
 }
 
 test_agy_is_refused_for_secondmates_and_from_an_agy_primary() {
-  local id rec out rc agy_shell
+  local id out rc agy_shell harness
   id="agy-sm-a4-$$"
-  rec=$(make_spawn_case secondmate "$id")
-  read_spawn_record "$rec"
+  make_spawn_case secondmate "$id"
   out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" --harness agy --secondmate)
   rc=$?
   [ "$rc" -ne 0 ] || fail "agy was accepted as a secondmate harness: $out"
@@ -212,19 +226,34 @@ test_agy_is_refused_for_secondmates_and_from_an_agy_primary() {
     "agy secondmate refusal did not name the crew-only boundary: $out"
 
   id="agy-primary-a5-$$"
-  rec=$(make_spawn_case primary "$id")
-  read_spawn_record "$rec"
+  make_spawn_case primary "$id"
   agy_shell="$CASE_DIR/agy-primary/agy"
   mkdir -p "${agy_shell%/*}"
   cp "$(command -v bash)" "$agy_shell"
-  out=$(run_spawn --via "$agy_shell" "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy \
-    --mode no-mistakes --yolo off)
-  rc=$?
-  [ "$rc" -ne 0 ] || fail "an agy primary dispatched an agy crewmate: $out"
-  assert_contains "$out" "agy primary cannot launch agy crewmates" \
-    "agy primary refusal did not name its boundary: $out"
+  for harness in agy claude; do
+    out=$(run_spawn --via "$agy_shell" "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness "$harness" \
+      --mode no-mistakes --yolo off)
+    rc=$?
+    [ "$rc" -ne 0 ] || fail "an agy primary dispatched a $harness crewmate: $out"
+    assert_contains "$out" "agy cannot run firstmate" "agy primary refusal did not name its boundary: $out"
+  done
   assert_no_grep 'new-window' "$CASE_DIR/tmux-calls.log" "agy primary refusal happened after pane creation"
   pass "fm-spawn: agy is refused for secondmates and from an agy primary"
+}
+
+test_agy_refuses_unverified_backends() {
+  local backend id out rc
+  for backend in zellij orca cmux; do
+    id="agy-$backend-$$"
+    make_spawn_case "$backend" "$id"
+    out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy --backend "$backend" \
+      --mode no-mistakes --yolo off)
+    rc=$?
+    [ "$rc" -ne 0 ] || fail "agy accepted backend=$backend: $out"
+    assert_contains "$out" "only on tmux and herdr; backend=$backend is refused" "refusal did not name the backend boundary"
+    assert_absent "$CASE_DIR/argv.json" "an unsupported backend launched agy"
+  done
+  pass "fm-spawn: agy refuses unverified backends"
 }
 
 # The bridge is driven exactly as agy drives its title command: one payload on
@@ -346,7 +375,17 @@ composer_state() {  # <fakebin> <styled-file> <cursor-y> <harness>
   )
 }
 
-test_agy_framed_composer_reads_structurally_on_tmux() {
+herdr_composer_state() {  # <styled-file> <harness>
+  (
+    # shellcheck source=bin/backends/herdr.sh
+    . "$ROOT/bin/backends/herdr.sh"
+    fm_backend_herdr_capture_ansi() { cat "$capture"; }
+    capture=$1
+    fm_backend_herdr_composer_state "fake:w1:p2" "$2"
+  )
+}
+
+test_agy_framed_composer_reads_structurally() {
   local dir fb styled rule
   dir="$TMP_ROOT/composer"
   fb=$(make_composer_fakebin "$dir")
@@ -356,6 +395,14 @@ test_agy_framed_composer_reads_structurally_on_tmux() {
   printf '  DONE\n%s\n\033[94m>\033[39m \033[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\033[39m\n%s\n? for shortcuts\n' \
     "$rule" "$rule" > "$styled"
   assert_equals empty "$(composer_state "$fb" "$styled" 2 agy)" "agy's placeholder-only composer did not read empty"
+  assert_equals empty "$(herdr_composer_state "$styled" agy)" "Herdr did not recognize agy's framed placeholder"
+  printf '  DONE\n%s\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n%s\n' \
+    "$rule" "$rule" > "$styled"
+  assert_equals pending "$(composer_state "$fb" "$styled" 2 agy)" "agy discarded an unstyled draft matching the placeholder text"
+  assert_equals pending "$(herdr_composer_state "$styled" agy)" "Herdr discarded an agy draft matching the placeholder text"
+  printf '❯ Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n' > "$styled"
+  assert_equals pending "$(composer_state "$fb" "$styled" 0 claude)" "tmux discarded another harness's draft"
+  assert_equals pending "$(herdr_composer_state "$styled" claude)" "Herdr discarded another harness's draft"
   printf '  DONE\n%s\n\033[94m>\033[39m\n%s\n? for shortcuts\n' "$rule" "$rule" > "$styled"
   assert_equals empty "$(composer_state "$fb" "$styled" 2 agy)" "agy's framed bare prompt did not read empty"
   assert_equals unknown "$(composer_state "$fb" "$styled" 2 '')" \
@@ -366,13 +413,14 @@ test_agy_framed_composer_reads_structurally_on_tmux() {
   assert_equals pending "$(composer_state "$fb" "$styled" 2 agy)" "agy's wrapped draft continuation did not read pending"
   printf 'Resume with -c (or command below):\nagy --conversation=abc\n> \n' > "$styled"
   assert_equals unknown "$(composer_state "$fb" "$styled" 2 agy)" "an exited agy pane's shell prompt read as an empty composer"
-  pass "fm_tmux_composer_state: agy's rule-framed composer is empty, pending, or unknown structurally"
+  pass "tmux and Herdr recognize only agy's styled placeholder as empty"
 }
 
 test_agy_launch_carries_autonomy_model_effort_and_session_settings
-test_agy_launch_without_a_bridge_turn_fails_and_stops_the_endpoint
+test_agy_launch_requires_first_turn_and_proven_stop
 test_agy_missing_binary_refuses_before_pane_creation
 test_agy_is_refused_for_secondmates_and_from_an_agy_primary
+test_agy_refuses_unverified_backends
 test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown
 test_agy_ancestry_is_detected_by_its_exact_process_name
-test_agy_framed_composer_reads_structurally_on_tmux
+test_agy_framed_composer_reads_structurally

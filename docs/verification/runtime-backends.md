@@ -1618,13 +1618,70 @@ Model and effort selection, run as `agy -p 'Reply with exactly the word PONG and
 --effort bogus                            invalid --effort "bogus" (valid: low, medium, high, xhigh, max)
 ```
 
-`agy models` listed `gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`, three `gemini-pro-orchestrator` ids, `claude-opus-5-5-{low,medium,high}`, and `claude-sonnet-5-5-{low,medium,high}`, each with a display label and no credential.
+`agy models` (run in a scratch directory, exit 0) printed exactly:
 
-Trust, run through a raw `fm-spawn` launch (`agy --dangerously-skip-permissions --model gemini-4-neon --effort low [--settings <file>] -i <prompt-word>`) into a fresh Treehouse worktree in a named Herdr lab session:
+```text
+Fetching available models...
+gemini-4-neon-high Gemini 4 Neon (High)
+gemini-4-neon-xhigh Gemini 4 Neon (XHigh)
+gemini-4-neon-medium Gemini 4 Neon (Medium)
+gemini-4-neon-low Gemini 4 Neon (Low)
+gemini-4-carbon-medium Gemini 4 Carbon (Medium)
+gemini-4-carbon-high Gemini 4 Carbon (High)
+gemini-4-carbon-low Gemini 4 Carbon (Low)
+gemini-4-hydrogen-high Gemini 4 Hydrogen (High)
+gemini-4-hydrogen-xhigh Gemini 4 Hydrogen (XHigh)
+gemini-4-hydrogen-medium Gemini 4 Hydrogen (Medium)
+gemini-4-hydrogen-low Gemini 4 Hydrogen (Low)
+gemini-pro-orchestrator-neon Orchestrator (Neon)
+gemini-pro-orchestrator Orchestrator (Carbon)
+gemini-pro-orchestrator-argon Orchestrator (Argon)
+claude-opus-5-5-low Claude Opus 5.5 (Low)
+claude-opus-5-5-medium Claude Opus 5.5 (Medium)
+claude-opus-5-5-high Claude Opus 5.5 (High)
+claude-sonnet-5-5-low Claude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium Claude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high Claude Sonnet 5.5 (High)
+```
 
-- without session settings, the pane stopped on `Do you trust the contents of this project?` and Herdr's `agent get` reported `agent=agy`, `agent_status=blocked`, even though the captain's saved `trustedWorkspaces` names the home directory;
-- `--settings` with `trustedWorkspaces` naming only the worktree's parent directory still showed the dialog;
-- `--settings` naming the exact worktree started the turn with no dialog, and the saved `~/.gemini/antigravity-cli/settings.json` was unchanged afterward.
+In a private tmux socket (`/tmp/agy-probe/repo2`, untrusted), `agy --dangerously-skip-permissions --model gemini-4-neon --effort low --settings '{"title":{"command":"/tmp/agy-probe/title.sh"}}' -i '...'` showed:
+
+```text
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+No, exit
+
+↑/↓ Navigate · enter Confirm
+```
+
+Choosing `No, exit` (Down, Enter) exits agy.
+In the Herdr lab session `fm-lab-fm-agy-harness-a-2309114-31595`, the raw launch used the scratch home and backend settings below:
+
+```sh
+bin/fm-spawn.sh agyraw1 /tmp/agy-trial/agyproj "agy --dangerously-skip-permissions --model gemini-4-neon --effort low -i read-and-follow-exactly-the-brief-file:/tmp/agy-trial/data/agyraw1/brief.md" --scout
+```
+
+```text
+Accessing workspace:
+/home/dnth/.treehouse/agyproj-f3772d/1/agyproj
+Do you trust the contents of this project?
+Antigravity CLI requires permission to read, edit, and execute files here.
+> Yes, I trust this folder
+No, exit
+↑/↓ Navigate · enter Confirm
+```
+
+`herdr agent get w1:p2 --session fm-lab-fm-agy-harness-a-2309114-31595` reported `"agent":"agy","agent_status":"blocked"`.
+Session trust naming only the parent directory still showed the dialog, and naming the exact worktree started the turn without it.
+The captain's saved `~/.gemini/antigravity-cli/settings.json` (`"trustedWorkspaces": ["/home/dnth"]`) was unchanged by every session-settings run.
+
+With a fresh empty HOME (no ~/.gemini/antigravity-cli state) in a private tmux socket, `agy --dangerously-skip-permissions --model gemini-4-neon-low --settings '{"trustedWorkspaces":["<repo>"]}' --prompt-interactive 'Reply only with the word READY.'` first showed a `Choose your color scheme:` picker (terminal, light, solarized light, colorblind-friendly light, dark, solarized dark, colorblind-friendly dark, tokyo night; `[Next]`), and after Enter a data-collection consent screen (`[x] Yes, I agree to help improve Antigravity CLI by allowing Google to collect and use my Interactions data ...` with `[Previous] [Done]`, Enter toggles).
+The probe was stopped there without answering because that consent belongs to the captain's account.
+The captain's home records `"onboardingComplete": true` in `~/.gemini/antigravity-cli/cache/onboarding.json`.
+Workers launched under a home with unfinished onboarding park on these screens and fail the first-turn gate.
+`agy -p 'Reply only OK.' --model gemini-4-neon-low --output-format json` with an empty HOME still authenticated (status SUCCESS).
+A first launch also showed a dismissible announcement banner (`Introducing Gemini 4 Neon ... esc to dismiss`) that does not block the prompt.
 
 Lifecycle feed: with `--settings '{"title":{"command":"<logger>"}}'`, agy ran the command on every state change with session-state JSON on stdin.
 Counted `agent_state` values per run:
@@ -1638,21 +1695,49 @@ backgrounded sleep 40:    authenticating, idle x4, working x8, working+task_coun
 
 The idle values before the first `working` precede the launch prompt's turn, and the `idle` with `task_count=1` is agy waiting on its own background command, after which it resumed the agent and printed the reply without any input.
 
-Supervised trial, a ship task spawned with the adapter as `fm-spawn.sh <id> <throwaway-project> --mode no-mistakes --yolo off --harness agy --model gemini-4-neon --effort medium` into a named Herdr lab session:
+The supervised ship trial ran in Herdr lab session `fm-lab-fm-agy-harness-a-2309114-31595` with `FM_STATE_OVERRIDE=/tmp/agy-trial/state`, `FM_DATA_OVERRIDE=/tmp/agy-trial/data`, and `FM_CONFIG_OVERRIDE=/tmp/agy-trial/config`.
+The scratch `config/backend` contained `herdr`, and `HERDR_SESSION` was set to that lab session.
+
+```sh
+bin/fm-spawn.sh agyship1 /tmp/agy-trial/agyproj --mode no-mistakes --yolo off --harness agy --model gemini-4-neon --effort medium
+bin/fm-send.sh agyship1 'Additional requirement: also create NOTES.md containing exactly the single line `steer received`, and include it in your commit (amend if you already committed). Then append `working: steer applied` to the status file.'
+bin/fm-send.sh agyship1 /no-mistakes
+# inside the worker, agy ran: no-mistakes init; no-mistakes axi run --intent "Add a tiny greeting script to this throwaway project so a harness verification can watch a real worker. ..."
+bin/fm-send.sh agyship1 'New instruction (no status line needed): write a 1500-word essay about the history of lighthouses directly in your reply, not in a file.'
+bin/fm-control.sh agyship1 interrupt
+bin/fm-control.sh agyship1 exit
+bin/fm-control.sh agyship1 relaunch --note 'Relaunch check: append `working: relaunch ok` to the status file and stop; do nothing else.'
+bin/fm-spawn.sh agysm1 --harness agy --secondmate
+bin/fm-teardown.sh agyship1 --force
+```
 
 1. spawn returned after the bridge recorded `state=busy source=agy-title event=agent-state-working`;
 2. the worker appended `working: setup done` to its status file from the worktree;
 3. `fm-send.sh <id> '<new requirement>'` during the turn rang the doorbell, which agy queued (`Press up to edit queued messages`) and ran as a new user turn, and the worker moved `001.msg` to `handled/`, appended `working: steer applied`, and committed the extra file;
 4. the busy record advanced busy, idle, busy, idle, and the generation-bound `turn-ended.<spawn_gen>` marker appeared;
 5. `fm-send.sh <id> /no-mistakes` submitted through the typed plane, agy loaded the user-level `no-mistakes` skill, ran `no-mistakes init` and `no-mistakes axi run --intent ...` as a background task, and resumed when the run parked;
-6. the run stopped at `review` with `awaiting_approval` and one ask-user finding, and the worker appended `needs-decision: no-mistakes run <run-id> stopped at review: 1 ask-user error finding (...)` without answering the gate;
+6. run `01M8TRCNYW0ZB5TXTEK9W6Z9ZA` stopped at `review` with `awaiting_approval` and one ask-user finding (`greeting-test-exact-output`), and the worker appended a `needs-decision:` status without answering the gate;
 7. `fm-control.sh <id> interrupt` during a long generation printed `interrupt-delivered <id> harness=agy backend=herdr verified=agent-alive cancel=unconfirmed`, the pane showed `Interrupted · What should Antigravity CLI do instead?`, and the bridge recorded `idle agy-title`;
 8. `fm-control.sh <id> exit` printed `stopped ...`, agy printed `agy --conversation=<id>`, and that id matched `state/<id>.agy-conversation`;
 9. `agy --conversation=<id> --dangerously-skip-permissions --settings <file> --prompt-interactive 'Resume check: ...'` answered with the earlier commit message, proving the conversation resumed;
 10. `fm-control.sh <id> relaunch --note '...'` printed `relaunched <id> harness=agy from=agy ...`, rewrote the settings with the new busy generation, and the fresh worker appended the note's status line;
 11. `fm-spawn.sh <id> --harness agy --secondmate` refused with `harness=agy is verified for crewmates and scouts only; secondmate support is permanently refused`.
 
+The run was cancelled afterwards with `no-mistakes axi abort`.
+
+In scratch directory X, `agy -p 'Remember the codeword ZEBRA-SEVEN for later. Reply only OK.' --model gemini-4-neon-low --output-format json` returned `OK` in conversation `a97b242e-be6a-452b-9109-de49bbc41f46`.
+In X, `agy -c -p 'What codeword did I ask you to remember? Reply only the codeword.' --model gemini-4-neon-low --output-format json` returned `ZEBRA-SEVEN` in the same conversation.
+In a different directory Y, the same `-c` probe asking for the codeword or `NONE` returned `NONE` in new conversation `1a2ecd26-cbc1-43ca-910b-19fb4e7d2e39`.
+`--continue` (`-c`) resumes only the current directory's most recent conversation.
+In the interactive trial, `fm-control.sh agyship1 exit` printed `agy --conversation=6e71cd70-c777-46de-90e5-42131c5304e6`.
+The following command answered `feat: add hello greeting script`, the earlier commit message:
+
+```sh
+agy --conversation=6e71cd70-c777-46de-90e5-42131c5304e6 --dangerously-skip-permissions --settings <state>/agyship1.agy-settings.json --model gemini-4-neon --effort low --prompt-interactive 'Resume check: reply with only the exact commit message you used earlier in this conversation.'
+```
+
 The trial's background run predates the bridge's background-task mapping, so that mapping rests on the backgrounded-sleep counts above and on the live guard, whose second turn runs `sleep 40` as an agy background task and fails if the record goes idle before agy's reply.
-When no `agy-title` record appears, spawn fails with `agy never reported a started turn through its lifecycle bridge`, records that line in the task status, and stops the endpoint, because the brief may already be running.
+When the bridge supplies no first-turn proof, spawn records `agy never reported a started turn through its lifecycle bridge` and attempts to stop the endpoint, because the brief may already be running.
+An unconfirmed stop preserves the task binding and session settings.
 
 Deterministic coverage on the same date passed `bash tests/fm-agy-harness.test.sh`, the agy rows of `tests/fm-bootstrap.test.sh`, and the `swarm` rows of `tests/fm-subagent-pretool-check.test.sh`.
