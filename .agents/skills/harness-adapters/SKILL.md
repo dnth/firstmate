@@ -583,3 +583,4 @@ States the trial never exercised, such as `reviewing` and `error`, record unknow
 The session settings also set `artifactReviewPolicy` to `always-proceed` and `showFeedbackSurvey` to false so neither human prompt can park an unattended worker.
 The title command's output becomes the terminal title, `fm-<id>`, which Herdr reports as the pane's `terminal_title`.
 quota-axi does not report the agy subscription yet, so typed dispatch requires an explicit `provider` on every agy profile.
+A signed-in Google account is a precondition, and the unauthenticated path was not exercised: treat an authentication prompt, or a spawn that fails because agy never reported a turn, as a credential or environment blocker to fix outside the pane rather than something to type into it.
