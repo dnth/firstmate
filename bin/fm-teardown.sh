@@ -2980,7 +2980,9 @@ cleanup_firstmate_home_children() {
       "$sub_state/$child_id.omp-doorbell-failed" \
       "$sub_state/$child_id.grok-turnend-token" "$sub_state/$child_id.kimi-turnend-token" \
       "$sub_state/$child_id.hermes-turnend-token" "$sub_state/$child_id.hermes-session" \
-      "$sub_state/$child_id.hermes-started"
+      "$sub_state/$child_id.hermes-started" \
+      "$sub_state/$child_id.agy-settings.json" "$sub_state/$child_id.agy-state" \
+      "$sub_state/$child_id.agy-conversation"
     for _child_turnend in "$sub_state/$child_id".turn-ended.*; do
       [ -e "$_child_turnend" ] || continue
       rm -f -- "$_child_turnend"
@@ -3366,6 +3368,7 @@ rm -f "$STATE/$ID.turn-ended" \
   "$STATE/$ID.omp-doorbell-failed" \
   "$STATE/$ID.grok-turnend-token" "$STATE/$ID.kimi-turnend-token" "$STATE/$ID.devin-turnend-token" \
   "$STATE/$ID.devin-config.json" \
+  "$STATE/$ID.agy-settings.json" "$STATE/$ID.agy-state" "$STATE/$ID.agy-conversation" \
   "$STATE/$ID.hermes-turnend-token" "$STATE/$ID.hermes-session" \
   "$STATE/$ID.hermes-started" \
   "$STATE/.$ID.open-decisions-cursor"

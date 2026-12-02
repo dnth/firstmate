@@ -35,6 +35,8 @@
 #   claude-hook      Claude lifecycle hooks (UserPromptSubmit/Stop/StopFailure/SessionEnd)
 #   hermes-hook      Hermes lifecycle bridge (plugin-forwarded TUI events,
 #                    plus compatible shell-hook events)
+#   agy-title        agy (Antigravity CLI) per-session title-command bridge
+#                    (bin/fm-agy-state.sh maps agy's own .agent_state)
 #   codex-hook, codex-appserver  reserved: Codex, gated by
 #                    fm_busy_codex_semantic_source
 #   kimi-wire, kimi-hook  reserved: standalone Kimi, gated by fm_busy_kimi_verified
@@ -204,6 +206,7 @@ fm_busy_sources_for_harness() {  # <harness>
     pi|pi-signed) adapter=pi-ext ;;
     omp) adapter=omp-ext ;;
     hermes) adapter=hermes-hook ;;
+    agy) adapter=agy-title ;;
     kimi*)
       fm_busy_kimi_verified || { printf ''; return 0; }
       adapter='kimi-wire kimi-hook'

@@ -80,19 +80,19 @@ fm_control_model_switch_supported() {  # <harness> <kind>
 # than guessed at, exactly as a spawn on it would be.
 fm_control_harness_supported() {  # <harness>
   case "${1-}" in
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse) return 0 ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|agy) return 0 ;;
   esac
   return 1
 }
 
 # The harnesses verified for crewmate and scout DISPATCH: AGENTS.md section 4's
-# verified-adapter list plus the crew-only hermes and devin adapters. This is a
-# different set than fm_control_harness_supported (control-plane mechanics):
-# cursor, gemini, and muse are spawn-capable but not dispatch-verified, while
-# hermes and devin dispatch but have no control-plane mechanics. An unverified
-# dispatch harness is refused rather than guessed at.
+# verified-adapter list plus the crew-only hermes, devin, and agy adapters. This
+# is a different set than fm_control_harness_supported (control-plane
+# mechanics): cursor, gemini, and muse are spawn-capable but not
+# dispatch-verified, while hermes and devin dispatch but have no control-plane
+# mechanics. An unverified dispatch harness is refused rather than guessed at.
 fm_dispatch_harnesses() {
-  printf '%s\n' claude codex opencode pi pi-signed omp grok kimi hermes devin
+  printf '%s\n' claude codex opencode pi pi-signed omp grok kimi hermes devin agy
 }
 
 fm_dispatch_harness_supported() {  # <harness>
@@ -116,6 +116,9 @@ fm_control_harness_family() {  # <recorded-harness>
     pi) printf 'pi' ;;
     pi-signed) printf 'pi-signed' ;;
     omp) printf 'omp' ;;
+    # agy is exact for the same reason as omp: a short name whose prefix would
+    # claim unrelated commands.
+    agy) printf 'agy' ;;
     claude*) printf 'claude' ;;
     codex*) printf 'codex' ;;
     opencode*) printf 'opencode' ;;
@@ -128,9 +131,9 @@ fm_control_harness_family() {  # <recorded-harness>
   esac
 }
 
-# Which task kinds an adapter is verified to run. muse and gemini are
-# crewmate/scout adapters only: neither has a primary supervision protocol,
-# and bin/fm-spawn.sh refuses a --secondmate launch on either. The control plane
+# Which task kinds an adapter is verified to run. muse, gemini, and agy are
+# crewmate/scout adapters only: none has a primary supervision protocol here,
+# and bin/fm-spawn.sh refuses a --secondmate launch on each. The control plane
 # asks this BEFORE it stops anything, so an incompatible relaunch target is
 # refused while the current agent is still running rather than after it has
 # been stopped.
@@ -138,7 +141,7 @@ fm_control_harness_supports_kind() {  # <harness> <kind>
   local harness=${1-} kind=${2-}
   fm_control_harness_supported "$harness" || return 1
   case "$harness" in
-    muse|gemini) [ "$kind" != secondmate ] || return 1 ;;
+    muse|gemini|agy) [ "$kind" != secondmate ] || return 1 ;;
   esac
   return 0
 }
@@ -147,9 +150,11 @@ fm_control_harness_supports_kind() {  # <harness> <kind>
 # whose Esc only moves focus to the scrollback; grok cancels on Ctrl+C.
 # gemini names its own key in the running turn's status row
 # (`(esc to cancel, <n>s)`), and a single Escape was verified to cancel it.
+# agy cancels on a single Escape too, printing `Interrupted` and returning its
+# own agent_state to idle (verified live, agy 1.5.21).
 fm_control_interrupt_key() {  # <harness>
   case "${1-}" in
-    claude|codex|opencode|pi|pi-signed|omp|kimi|cursor|gemini|muse) printf 'Escape' ;;
+    claude|codex|opencode|pi|pi-signed|omp|kimi|cursor|gemini|muse|agy) printf 'Escape' ;;
     grok) printf 'C-c' ;;
     *) return 1 ;;
   esac
@@ -160,7 +165,7 @@ fm_control_interrupt_key() {  # <harness>
 fm_control_interrupt_repeat() {  # <harness>
   case "${1-}" in
     opencode) printf '2' ;;
-    claude|codex|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse) printf '1' ;;
+    claude|codex|pi|pi-signed|omp|grok|kimi|cursor|gemini|muse|agy) printf '1' ;;
     *) return 1 ;;
   esac
 }
@@ -175,13 +180,14 @@ fm_control_interrupt_repeat() {  # <harness>
 # follow-up` placeholder, so it needs no clear key. gemini was checked the
 # same way and also does not repollute: after a single Escape it prints
 # `Request cancelled.` and its composer shows only the `Type your message
-# or @path/to/file` placeholder. Prints the key or nothing;
+# or @path/to/file` placeholder. agy does not repollute either: after a single
+# Escape its composer shows a bare `>`. Prints the key or nothing;
 # a harness with no verified mechanics returns nonzero, matching the tables
 # above.
 fm_control_interrupt_clear_key() {  # <harness>
   case "${1-}" in
     muse) printf 'C-u' ;;
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini) ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|agy) ;;
     *) return 1 ;;
   esac
 }
@@ -193,7 +199,7 @@ fm_control_interrupt_ack_source() {  # <harness>
     # after an interrupt was measured as variable - sometimes seconds, sometimes
     # not within 20 - so a cancellation claim built on it would be unreliable.
     # Normal turn completion is prompt, which is what the busy fold depends on.
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini) printf 'none' ;;
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|cursor|gemini|agy) printf 'none' ;;
     *) return 1 ;;
   esac
 }
@@ -201,7 +207,7 @@ fm_control_interrupt_ack_source() {  # <harness>
 # The command that exits the agent from its own composer.
 fm_control_exit_command() {  # <harness>
   case "${1-}" in
-    claude|opencode|grok|kimi|cursor|muse|omp) printf '/exit' ;;
+    claude|opencode|grok|kimi|cursor|muse|omp|agy) printf '/exit' ;;
     codex|pi|pi-signed|gemini) printf '/quit' ;;
     *) return 1 ;;
   esac

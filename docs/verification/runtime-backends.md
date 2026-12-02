@@ -1594,3 +1594,65 @@ The same command with only the former `~/.devin/hooks/fm-turn-end.json` registra
 The corrected adapter was then installed into a scratch worktree and the same direct command returned `PROBE_DONE` between `CAPTURED_MARKER_ABSENT_BEFORE` and `CAPTURED_MARKER_PRESENT_AFTER`.
 The final stat line named the exact generation-bound `captured.turn-ended.captured` marker with size zero.
 Deterministic coverage on the same date passed `FM_GATE_REFUSE_BYPASS=1 bash tests/fm-devin-adapter.test.sh` and `FM_GATE_REFUSE_BYPASS=1 bash tests/fm-busy-state.test.sh`.
+
+## agy crew lifecycle
+
+Verified on 2026-12-02 with Antigravity CLI (`agy --version`: `1.5.21`) on Linux, Herdr 0.9.5, and a private tmux socket.
+The opt-in live guard [`tests/fm-agy-live-e2e.test.sh`](../../tests/fm-agy-live-e2e.test.sh) refreshes the vendor-signal half of this record; run `FM_AGY_LIVE_E2E=1 tests/fm-agy-live-e2e.test.sh` after every agy upgrade.
+It fails naming the agy version, fails when agy is absent, and printed this on 2026-12-02:
+
+```text
+ok - agy 1.5.21: session trust, title-command busy/idle and turn end, background-task busy, framed composer, and /exit with resumable conversation <id>
+```
+
+Model and effort selection, run as `agy -p 'Reply with exactly the word PONG and nothing else.' <flags> --output-format json`:
+
+```text
+--model gemini-4-neon-low                 status SUCCESS
+--model gemini-4-neon --effort low        status SUCCESS
+--model claude-opus-5-5 --effort high     status SUCCESS
+--model claude-opus-5-5 --effort xhigh    invalid model selection: claude-opus-5-5 has no "xhigh" effort (available: low, medium, high)
+--model gemini-4-neon --effort max        invalid model selection: gemini-4-neon has no "max" effort (available: low, medium, high, xhigh)
+--model gemini-4-neon-low --effort high   invalid model selection: --model gemini-4-neon-low conflicts with --effort=high
+--model nonexistent-model-x               invalid model selection: model nonexistent-model-x is not recognized ...
+--effort bogus                            invalid --effort "bogus" (valid: low, medium, high, xhigh, max)
+```
+
+`agy models` listed `gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`, three `gemini-pro-orchestrator` ids, `claude-opus-5-5-{low,medium,high}`, and `claude-sonnet-5-5-{low,medium,high}`, each with a display label and no credential.
+
+Trust, run through a raw `fm-spawn` launch (`agy --dangerously-skip-permissions --model gemini-4-neon --effort low [--settings <file>] -i <prompt-word>`) into a fresh Treehouse worktree in a named Herdr lab session:
+
+- without session settings, the pane stopped on `Do you trust the contents of this project?` and Herdr's `agent get` reported `agent=agy`, `agent_status=blocked`, even though the captain's saved `trustedWorkspaces` names the home directory;
+- `--settings` with `trustedWorkspaces` naming only the worktree's parent directory still showed the dialog;
+- `--settings` naming the exact worktree started the turn with no dialog, and the saved `~/.gemini/antigravity-cli/settings.json` was unchanged afterward.
+
+Lifecycle feed: with `--settings '{"title":{"command":"<logger>"}}'`, agy ran the command on every state change with session-state JSON on stdin.
+Counted `agent_state` values per run:
+
+```text
+one-shot turn:            authenticating, idle x2, working x14, idle
+typed second turn:        idle x2, working x15, idle x2
+Escape during sleep 45:   idle x2, working x6, idle x2   (sleep process gone)
+backgrounded sleep 40:    authenticating, idle x4, working x8, working+task_count=1 x2, idle+task_count=1 x2, working x2, idle
+```
+
+The idle values before the first `working` precede the launch prompt's turn, and the `idle` with `task_count=1` is agy waiting on its own background command, after which it resumed the agent and printed the reply without any input.
+
+Supervised trial, a ship task spawned with the adapter as `fm-spawn.sh <id> <throwaway-project> --mode no-mistakes --yolo off --harness agy --model gemini-4-neon --effort medium` into a named Herdr lab session:
+
+1. spawn returned after the bridge recorded `state=busy source=agy-title event=agent-state-working`;
+2. the worker appended `working: setup done` to its status file from the worktree;
+3. `fm-send.sh <id> '<new requirement>'` during the turn rang the doorbell, which agy queued (`Press up to edit queued messages`) and ran as a new user turn, and the worker moved `001.msg` to `handled/`, appended `working: steer applied`, and committed the extra file;
+4. the busy record advanced busy, idle, busy, idle, and the generation-bound `turn-ended.<spawn_gen>` marker appeared;
+5. `fm-send.sh <id> /no-mistakes` submitted through the typed plane, agy loaded the user-level `no-mistakes` skill, ran `no-mistakes init` and `no-mistakes axi run --intent ...` as a background task, and resumed when the run parked;
+6. the run stopped at `review` with `awaiting_approval` and one ask-user finding, and the worker appended `needs-decision: no-mistakes run <run-id> stopped at review: 1 ask-user error finding (...)` without answering the gate;
+7. `fm-control.sh <id> interrupt` during a long generation printed `interrupt-delivered <id> harness=agy backend=herdr verified=agent-alive cancel=unconfirmed`, the pane showed `Interrupted · What should Antigravity CLI do instead?`, and the bridge recorded `idle agy-title`;
+8. `fm-control.sh <id> exit` printed `stopped ...`, agy printed `agy --conversation=<id>`, and that id matched `state/<id>.agy-conversation`;
+9. `agy --conversation=<id> --dangerously-skip-permissions --settings <file> --prompt-interactive 'Resume check: ...'` answered with the earlier commit message, proving the conversation resumed;
+10. `fm-control.sh <id> relaunch --note '...'` printed `relaunched <id> harness=agy from=agy ...`, rewrote the settings with the new busy generation, and the fresh worker appended the note's status line;
+11. `fm-spawn.sh <id> --harness agy --secondmate` refused with `harness=agy is verified for crewmates and scouts only; secondmate support is permanently refused`.
+
+The trial's background run predates the bridge's background-task mapping, so that mapping rests on the backgrounded-sleep counts above and on the live guard, whose second turn runs `sleep 40` as an agy background task and fails if the record goes idle before agy's reply.
+When no `agy-title` record appears, spawn fails with `agy never reported a started turn through its lifecycle bridge`, records that line in the task status, and stops the endpoint, because the brief may already be running.
+
+Deterministic coverage on the same date passed `bash tests/fm-agy-harness.test.sh`, the agy rows of `tests/fm-bootstrap.test.sh`, and the `swarm` rows of `tests/fm-subagent-pretool-check.test.sh`.

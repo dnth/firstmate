@@ -1232,6 +1232,8 @@ devin profile is accepted^{"rules":[{"when":"cloud-capable crew work","use":{"ha
 devin max effort is accepted^{"rules":[{"when":"deep devin work","use":{"harness":"devin","effort":"max"}}]}^empty^
 devin profile without effort is accepted^{"default":{"harness":"devin","model":"swe"}}^empty^
 unsupported devin effort is flagged^{"rules":[{"when":"devin work","use":{"harness":"devin","effort":"ultra"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - invalid effort: devin:ultra
+agy profile is accepted^{"rules":[{"when":"antigravity crew work","use":{"harness":"agy","model":"gemini-4-neon","effort":"xhigh"}}]}^empty^
+unsupported agy effort is flagged^{"rules":[{"when":"agy work","use":{"harness":"agy","model":"gemini-4-neon","effort":"ultra"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - invalid effort: agy:ultra
 non-omp prewalk target is flagged^{"rules":[{"when":"Claude coding","use":{"harness":"claude","model":"sonnet","effort":"high","prewalk_into":"openai-codex/gpt-5.6-luna:xhigh"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - prewalk_into requires harness=omp, not: claude
 empty prewalk target is flagged^{"rules":[{"when":"OMP coding","use":{"harness":"omp","prewalk_into":""}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - use profile model, effort, and prewalk_into must be non-empty strings when present, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\z when present
 unsupported opencode effort is flagged^{"rules":[{"when":"opencode work","use":{"harness":"opencode","model":"anthropic/claude-sonnet-4-5","effort":"high"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - invalid effort: opencode:high

@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# fm-agy-state.sh - the agy (Antigravity CLI) lifecycle bridge for one crewmate.
+#
+# Usage (invoked by agy, never by hand):
+#   fm-agy-state.sh <state-dir> <task-id> <busy-gen> <spawn-gen>
+#
+# bin/fm-spawn.sh writes state/<id>.agy-settings.json and passes it with
+# `agy --settings`, which applies it for that session only and never saves it.
+# Its `title` command is this script: on every agent state change agy pipes its
+# session-state JSON on stdin and sets the terminal title from stdout.
+# `.agent_state` is agy's own lifecycle field, so this bridge is the agy-title
+# semantic writer under the busy-state contract owned by bin/fm-busy-lib.sh:
+#
+#   working, tool_use          -> busy (and latches the incarnation)
+#   idle with task_count > 0   -> busy: agy moved a long command to a background
+#                                 task and ended the model turn, but resumes the
+#                                 agent by itself when the task finishes
+#                                 (verified live, agy 1.5.21)
+#   idle, after the latch      -> idle, plus the generation-bound turn-end
+#                                 notification (bin/fm-turnend-signal.sh)
+#   idle, before the latch     -> ignored: agy reports idle while it starts,
+#                                 before the launch prompt opens the first turn
+#   authenticating,
+#   initializing, before latch -> ignored: startup, the seeded busy record stands
+#   any other value            -> unknown (reviewing, error, startup states seen
+#                                 after the latch, or a value agy adds later)
+#
+# agy runs the command for many redraws within one state, so the sidecar
+# state/<id>.agy-state ("<busy-gen> <last-state> <latched>") deduplicates
+# writes: only a changed state reaches bin/fm-busy-event.sh, whose --gen check
+# rejects a stale incarnation. The latest conversation id is kept in
+# state/<id>.agy-conversation for `agy --conversation <id>` resume.
+# The script always exits 0 and prints the task id as the window title, so a
+# refused or failed write never disturbs agy itself.
+set -u
+
+STATE=${1:-}
+ID=${2:-}
+GEN=${3:-}
+SPAWN_GEN=${4:-}
+printf 'fm-%s\n' "$ID"
+case "$ID" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+case "$GEN" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+case "$SPAWN_GEN" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+[ -d "$STATE" ] && [ ! -L "$STATE" ] || exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+payload=$(cat 2>/dev/null) || exit 0
+fields=$(printf '%s' "$payload" | jq -r '"\(.agent_state // "")|\(.conversation_id // "")|\(.task_count // 0)"' 2>/dev/null) || exit 0
+IFS='|' read -r agent_state conversation tasks <<EOF
+$fields
+EOF
+case "$tasks" in ''|*[!0-9]*) tasks=0 ;; esac
+[ "$agent_state:$tasks" = idle:0 ] || [ "$agent_state" != idle ] || agent_state=idle-background-tasks
+
+case "$conversation" in
+  ''|*[!A-Za-z0-9._-]*) ;;
+  *)
+    conv_file="$STATE/$ID.agy-conversation"
+    if [ "$(cat "$conv_file" 2>/dev/null)" != "$conversation" ]; then
+      printf '%s\n' "$conversation" > "$conv_file.$$" && mv -f -- "$conv_file.$$" "$conv_file"
+    fi
+    ;;
+esac
+
+sidecar="$STATE/$ID.agy-state"
+side_gen='' last=none latched=0
+if [ -f "$sidecar" ]; then
+  read -r side_gen last latched < "$sidecar" || true
+fi
+if [ "$side_gen" != "$GEN" ]; then
+  last=none
+  latched=0
+fi
+
+case "$agent_state" in
+  working|tool_use|idle-background-tasks)
+    next=busy
+    latched=1
+    ;;
+  idle)
+    [ "$latched" = 1 ] || exit 0
+    next=idle
+    ;;
+  authenticating|initializing)
+    [ "$latched" = 1 ] || exit 0
+    next=unknown
+    ;;
+  *)
+    next=unknown
+    ;;
+esac
+
+[ "$next" != "$last" ] || exit 0
+event=agent-state-${agent_state:-missing}
+case "$event" in *[!A-Za-z0-9._-]*) event=agent-state-other ;; esac
+"$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" "$next" --gen "$GEN" --source agy-title --event "$event" >/dev/null 2>&1 || exit 0
+printf '%s %s %s\n' "$GEN" "$next" "$latched" > "$sidecar.$$" && mv -f -- "$sidecar.$$" "$sidecar"
+if [ "$next" = idle ]; then
+  "$SCRIPT_DIR/fm-turnend-signal.sh" "$STATE" "$ID" "$SPAWN_GEN" >/dev/null 2>&1 || true
+fi
+exit 0

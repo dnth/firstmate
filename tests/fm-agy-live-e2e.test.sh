@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Opt-in live guard for the installed agy (Antigravity CLI) adapter signals.
+#
+# Run: FM_AGY_LIVE_E2E=1 tests/fm-agy-live-e2e.test.sh
+# Optional: FM_AGY_LIVE_MODEL (default gemini-4-neon), FM_AGY_LIVE_EFFORT (default low).
+#
+# It drives the real agy in a private tmux socket with the same session-only
+# settings shape bin/fm-spawn.sh writes, then proves every vendor-emitted fact
+# the adapter depends on: the exact-path --settings trust suppresses the
+# folder-trust dialog without touching the captain's settings.json, agy's title
+# command reports working then idle so bin/fm-agy-state.sh records busy, idle,
+# and the generation-bound turn end, agy's rule-framed composer reads empty to
+# the shared tmux reader, and /exit stops agy and prints the conversation id the
+# bridge kept for resume. It fails naming the agy version, fails when agy is
+# absent, and never passes a run that checked nothing. Spends a few model
+# tokens on the signed-in account.
+set -u
+[ "${FM_AGY_LIVE_E2E:-}" = 1 ] || { echo "SKIP: set FM_AGY_LIVE_E2E=1"; exit 0; }
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+command -v agy >/dev/null 2>&1 || { echo "not ok - agy: the agy CLI is not installed" >&2; exit 1; }
+for tool in tmux jq; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "not ok - agy: $tool is required" >&2; exit 1; }
+done
+VERSION=$(agy --version 2>/dev/null | head -1)
+[ -n "$VERSION" ] || VERSION=unknown
+fail() { echo "not ok - agy $VERSION: $1" >&2; exit 1; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-agy-live.XXXXXX")
+SOCK="fm-agy-live-$$"
+cleanup() {
+  tmux -L "$SOCK" kill-server >/dev/null 2>&1 || true
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+repo="$TMP/repo"
+state="$TMP/state"
+id=agylive
+mkdir -p "$repo" "$state"
+git -C "$repo" init -q
+printf '# agy live guard\n' > "$repo/README.md"
+git -C "$repo" add README.md
+git -C "$repo" -c user.name='Firstmate Live' -c user.email='live@example.invalid' commit -qm initial
+repo=$(cd "$repo" && pwd -P)
+state=$(cd "$state" && pwd -P)
+captain_settings="$HOME/.gemini/antigravity-cli/settings.json"
+
+gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$id") || fail "could not arm the busy-state contract"
+spawn_gen=s-live
+title="bash '$ROOT/bin/fm-agy-state.sh' '$state' '$id' '$gen' '$spawn_gen'"
+settings="$TMP/settings.json"
+jq -n --arg wt "$repo" --arg title "$title" '{
+  trustedWorkspaces: [$wt],
+  title: {command: $title},
+  showFeedbackSurvey: false,
+  artifactReviewPolicy: "always-proceed"
+}' > "$settings"
+
+env -u NO_COLOR -u TMUX TERM=xterm-256color tmux -L "$SOCK" -f /dev/null \
+  new-session -d -s live -x 200 -y 50 -c "$repo" || fail "could not start a private tmux session"
+tmux -L "$SOCK" send-keys -t live "exec env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS agy --dangerously-skip-permissions --settings '$settings' --model '${FM_AGY_LIVE_MODEL:-gemini-4-neon}' --effort '${FM_AGY_LIVE_EFFORT:-low}' --prompt-interactive 'Reply with the two words LIVE and OK joined by a hyphen and nothing else.'" Enter
+
+record() { cat "$state/$id.busy-state" 2>/dev/null; }
+saw_busy=0
+for _ in $(seq 1 180); do
+  rec=$(record)
+  case "$rec" in *"state=busy source=agy-title"*) saw_busy=1 ;; esac
+  case "$rec" in *"state=idle source=agy-title"*) break ;; esac
+  sleep 0.5
+done
+pane=$(tmux -L "$SOCK" capture-pane -p -t live -S -200 2>/dev/null)
+case "$pane" in
+  *'Do you trust the contents of this project?'*) fail "the folder-trust dialog appeared despite the exact-path --settings trust" ;;
+esac
+rec=$(record)
+case "$rec" in
+  *"state=idle source=agy-title"*) ;;
+  *) fail "agy never reported idle through its title command (record: ${rec:-none})" ;;
+esac
+seq=$(printf '%s' "$rec" | sed -n 's/.* seq=\([0-9]*\) .*/\1/p')
+[ "$saw_busy" = 1 ] || [ "${seq:-0}" -ge 3 ] || fail "agy never reported working before idle (record: $rec)"
+[ -f "$state/$id.turn-ended.$spawn_gen" ] || fail "the bridge did not publish the generation-bound turn end"
+case "$pane" in *LIVE-OK*) ;; *) fail "agy did not run the launch prompt as its first turn" ;; esac
+conversation=$(cat "$state/$id.agy-conversation" 2>/dev/null || true)
+[ -n "$conversation" ] || fail "the bridge kept no conversation id"
+
+composer=$(
+  TMUX="/tmp/tmux-$(id -u)/$SOCK,0,0"
+  export TMUX
+  # shellcheck source=bin/fm-tmux-lib.sh
+  . "$ROOT/bin/fm-tmux-lib.sh"
+  fm_tmux_composer_state live:0 agy
+)
+[ "$composer" = empty ] || fail "agy's idle composer read '$composer' instead of empty"
+
+# Second turn: agy runs a long command as a background task and ends the model
+# turn while it runs, then resumes by itself. The record must stay busy until
+# the reply exists; the record is read before the pane, so an idle record with
+# no reply yet on the later capture is a real early idle.
+first_seq=$seq
+tmux -L "$SOCK" send-keys -t live -l 'Run the shell command sleep 40, wait for it to finish, then reply with the two words BACKGROUND and DONE joined by a hyphen and nothing else.'
+sleep 0.5
+tmux -L "$SOCK" send-keys -t live Enter
+saw_tasks=0
+replied=0
+for _ in $(seq 1 240); do
+  rec=$(record)
+  pane=$(tmux -L "$SOCK" capture-pane -p -t live -S -60 2>/dev/null)
+  case "$pane" in *'task(s)'*) saw_tasks=1 ;; esac
+  case "$pane" in *BACKGROUND-DONE*) replied=1; break ;; esac
+  seq=$(printf '%s' "$rec" | sed -n 's/.* seq=\([0-9]*\) .*/\1/p')
+  case "$rec" in
+    *"state=idle source=agy-title"*)
+      [ "${seq:-0}" -le "$first_seq" ] || fail "the record went idle while agy's own background command still ran (record: $rec)"
+      ;;
+  esac
+  sleep 0.5
+done
+[ "$replied" = 1 ] || fail "agy never replied after its background command"
+[ "$saw_tasks" = 1 ] || fail "agy ran sleep 40 without a background task, so the background-task mapping went unexercised"
+for _ in $(seq 1 20); do
+  case "$(record)" in *"state=idle source=agy-title"*) break ;; esac
+  sleep 0.5
+done
+case "$(record)" in
+  *"state=idle source=agy-title"*) ;;
+  *) fail "agy did not settle idle after its background command finished (record: $(record))" ;;
+esac
+
+if [ -f "$captain_settings" ] && jq -e --arg wt "$repo" '(.trustedWorkspaces // []) | index($wt)' "$captain_settings" >/dev/null 2>&1; then
+  fail "the session-only trust was written into $captain_settings"
+fi
+
+tmux -L "$SOCK" send-keys -t live -l '/exit'
+sleep 1
+tmux -L "$SOCK" send-keys -t live Enter
+exited=0
+for _ in $(seq 1 30); do
+  if ! tmux -L "$SOCK" has-session -t live 2>/dev/null; then exited=1; break; fi
+  sleep 0.5
+done
+[ "$exited" = 1 ] || fail "/exit did not stop agy"
+
+echo "ok - agy $VERSION: session trust, title-command busy/idle and turn end, background-task busy, framed composer, and /exit with resumable conversation $conversation"
