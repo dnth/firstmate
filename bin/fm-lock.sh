@@ -12,16 +12,24 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LOCK="$STATE/.lock"
-mkdir -p "$STATE" 2>/dev/null || {
-  echo "error: cannot create session-lock state directory $STATE; operate read-only until resolved" >&2
-  exit 1
-}
-
 # Harness identity (FM_HARNESS_RE, ancestry walk, holder liveness) is owned by
 # the shared session-lock lib so the Claude Stop auto-arm applies the exact
 # same identity contract.
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
+
+ancestry_status=0
+if [ "${1:-}" != status ]; then
+  me=$(fm_harness_ancestry_pid) || ancestry_status=$?
+  if [ "$ancestry_status" -eq 3 ]; then
+    echo "error: agy cannot run firstmate; agy is verified for crewmates and scouts only" >&2
+    exit 3
+  fi
+fi
+mkdir -p "$STATE" 2>/dev/null || {
+  echo "error: cannot create session-lock state directory $STATE; operate read-only until resolved" >&2
+  exit 1
+}
 
 if [ "${1:-}" = "status" ]; then
   if [ ! -f "$LOCK" ]; then echo "lock: free"; exit 0; fi
@@ -33,14 +41,17 @@ if [ "${1:-}" = "status" ]; then
   exit 0
 fi
 
-me=$(fm_harness_ancestry_pid) || {
-  if [ "$?" -eq 2 ]; then
+case "$ancestry_status" in
+  0) ;;
+  2)
     echo "error: cannot locate harness process in ancestry: this command runs under an OMP daemon broker (a bash call with \`name\`), whose ancestry belongs to whichever OMP started that shared broker; rerun it as an ordinary bash call without \`name\`" >&2
-  else
+    exit 1
+    ;;
+  *)
     echo "error: cannot locate harness process in ancestry" >&2
-  fi
-  exit 1
-}
+    exit 1
+    ;;
+esac
 probe=$(mktemp "$STATE/.lock-write.XXXXXX" 2>/dev/null) || {
   echo "error: cannot write session lock; operate read-only until resolved" >&2
   exit 1

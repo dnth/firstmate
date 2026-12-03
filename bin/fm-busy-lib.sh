@@ -35,6 +35,8 @@
 #   claude-hook      Claude lifecycle hooks (UserPromptSubmit/Stop/StopFailure/SessionEnd)
 #   hermes-hook      Hermes lifecycle bridge (plugin-forwarded TUI events,
 #                    plus compatible shell-hook events)
+#   agy-title        agy (Antigravity CLI) per-session title-command bridge
+#                    (bin/fm-agy-state.sh maps agy's own .agent_state)
 #   codex-hook, codex-appserver  reserved: Codex, gated by
 #                    fm_busy_codex_semantic_source
 #   kimi-wire, kimi-hook  reserved: standalone Kimi, gated by fm_busy_kimi_verified
@@ -166,6 +168,14 @@ fm_busy_current_gen() {  # <state-dir> <id>
   printf '%s' "$gen"
 }
 
+fm_busy_require_agy_relaunch_choice() {  # <metadata> <explicit-harness-flag>
+  [ "$2" = 0 ] && [ "$(fm_meta_get "$1" harness)" = agy ] || return 0
+  if [ -z "$(fm_meta_get "$1" busy_gen)" ]; then
+    echo "error: relaunch of a raw agy task requires an explicit --harness to choose its replacement runtime" >&2
+    return 1
+  fi
+}
+
 fm_busy_retire_incarnation() (  # <state-dir> <id> <spawn-gen>
   local state=$1 id=$2 spawn_gen=$3 meta="$1/$2.meta" lock recorded armed tmp=
   lock=$(fm_meta_lock_path "$meta") || return 1
@@ -183,6 +193,7 @@ fm_busy_retire_incarnation() (  # <state-dir> <id> <spawn-gen>
     "${BASH_SOURCE[0]%/*}/fm-busy-event.sh" retire "$state" "$id" --current-gen || return 1
   fi
   [ -n "$recorded" ] || return 0
+  [ "$(fm_meta_get "$meta" harness)" != agy ] || return 0
   tmp=$(mktemp "$state/.$id.meta.retire.XXXXXX") || return 1
   sed '/^busy_gen=/d' "$meta" > "$tmp" && mv -f -- "$tmp" "$meta"
 )
@@ -204,6 +215,7 @@ fm_busy_sources_for_harness() {  # <harness>
     pi|pi-signed) adapter=pi-ext ;;
     omp) adapter=omp-ext ;;
     hermes) adapter=hermes-hook ;;
+    agy) adapter=agy-title ;;
     kimi*)
       fm_busy_kimi_verified || { printf ''; return 0; }
       adapter='kimi-wire kimi-hook'

@@ -356,7 +356,8 @@ The full cmux home label also includes a short hash of the resolved `FM_ROOT` pa
 ## Harness support
 
 claude, codex, opencode, pi, pi-signed, omp, grok, and kimi are empirically verified harness identities for crewmate and secondmate launches on their documented backend combinations.
-Devin and Hermes are empirically verified for crewmate and scout launches only; primary and secondmate launches are refused.
+Devin, Hermes, and agy (Antigravity CLI) are empirically verified for crewmate and scout launches only; primary and secondmate launches are refused.
+Managed agy launches require a signed-in Antigravity CLI on `PATH` and are supported on tmux and Herdr.
 Hermes runs as a persistent TUI; ordinary local text arrives through the durable steering inbox, while slash commands use its composer on the verified tmux and Herdr backends, and Hermes spawns on other backends are refused before endpoint creation.
 Hermes profiles accept the shared `low`, `medium`, `high`, `xhigh`, and `max` effort vocabulary and forward it as native reasoning effort.
 Each Hermes crew spawn surgically registers the guarded profile-global lifecycle bridge: session start binds the task session once, matching pre-LLM records busy before acknowledging the turn, and matching session end records idle.
@@ -387,8 +388,8 @@ When it is absent or contains `default`, crewmates mirror the firstmate's own ha
 The first non-empty, non-comment line is parsed as `<harness> [<model>] [<effort>]`.
 A bare `<harness>` preserves the previous behavior: harness only, with no model or effort launch flag.
 When the harness token is absent or `default`, secondmate launch falls back through `config/crew-harness` and then the primary's own harness, and no model or effort is read from that file.
-A crew-only harness is ineligible for that implicit fallback: when `config/crew-harness` holds `hermes` or `devin` and `config/secondmate-harness` is absent or `default`, the chain skips it and continues to the primary's own harness, so a Hermes or Devin crew fleet still launches secondmates without needing a new setting.
-An explicit `config/secondmate-harness: hermes` or `devin` stays authoritative and is refused at the spawn kind boundary with a precise diagnostic rather than being silently rewritten.
+A crew-only harness is ineligible for that implicit fallback: when `config/crew-harness` holds `hermes`, `devin`, or `agy` and `config/secondmate-harness` is absent or `default`, the chain skips it and continues to the primary's own harness, so a Hermes, Devin, or agy crew fleet still launches secondmates without needing a new setting.
+An explicit `config/secondmate-harness: hermes`, `devin`, or `agy` stays authoritative and is refused at the spawn kind boundary with a precise diagnostic rather than being silently rewritten.
 `fm-harness.sh secondmate-model` and `fm-harness.sh secondmate-effort` expose only the optional tokens from `config/secondmate-harness`; `config/crew-harness` remains a bare adapter-name file.
 An explicit harness argument to `fm-spawn.sh` still overrides either config file for that spawn only.
 An explicit `--model` or `--effort` overrides the matching token from `config/secondmate-harness`; for a local route, an explicit harness starts with clean model and effort defaults unless those flags are also passed.
@@ -408,7 +409,8 @@ For grok, `fm-spawn.sh` installs one firstmate-owned global turn-end hook under 
 For Kimi crews, `fm-spawn.sh` runs `fm-kimi-turnend-hook.sh install`, drops a per-task `.fm-kimi-turnend` pointer in the worktree, and records the matching private registry token for teardown.
 For Devin crews, `fm-spawn.sh` writes one native project-local `.devin/config.local.json` Stop registration, installs its guarded script and registry under `${XDG_CONFIG_HOME:-$HOME/.config}/devin/`, drops a per-task `.fm-devin-turnend` pointer in the worktree, and records the matching private registry token and directory for teardown.
 It also writes a private mode-0600 per-worker config `state/<id>.devin-config.json` through `bin/fm-devin-config.sh` and launches with `--config` pointed at it: the file preserves the operator's Devin settings but forces `read_config_from.claude=false` so the worker cannot inherit the host's Claude hooks and `attribution=false` so its commits carry no agent co-author trailer, a failed write refuses the launch, and teardown removes the file.
-Every task turn-end surface - the Claude Stop hook, the OpenCode, Pi, and OMP extensions, the Codex notify command, the grok, Kimi, and Devin global registries, and Hermes - emits its notification through `bin/fm-turnend-signal.sh`, which writes the per-generation marker `state/<id>.turn-ended.<spawn_gen>` lock-free and unconditionally, and takes no lock and makes no live/stale decision.
+For agy crews, the [session-only title bridge](../bin/fm-agy-state.sh) supplies the turn-end notification.
+Every task turn-end surface - the Claude Stop hook, the OpenCode, Pi, and OMP extensions, the Codex notify command, the grok, Kimi, and Devin global registries, Hermes, and the agy title bridge - emits its notification through `bin/fm-turnend-signal.sh`, which writes the per-generation marker `state/<id>.turn-ended.<spawn_gen>` lock-free and unconditionally, and takes no lock and makes no live/stale decision.
 Because each incarnation writes only its own generation's file, a delayed older-incarnation hook can never clobber a newer live incarnation's marker, and the publisher is both non-blocking (a synchronous Stop/turn-end hook never waits on the metadata lock that teardown holds while stopping the harness) and non-dropping (a live worker's completion is always recorded).
 Incarnation gating is applied on the consumer side by `bin/fm-wake-lib.sh`'s `fm_wake_turnend_marker_is_stale`, which the watcher calls at wake-handling time: it fires only the marker whose generation matches the task's live metadata `spawn_gen`, and ignores every other-generation marker (a superseded relaunch, or any generation once the metadata is gone), so an in-memory hook, a recycled-worktree hook, the Codex notify command, or a persistent global grok/Kimi/Devin registry token can leave a marker yet never re-fire a wake for a torn-down or relaunched task.
 Teardown removes every `state/<id>.turn-ended.<gen>` for the id.
@@ -552,7 +554,7 @@ It is a confidence floor on the model's support for the rule, unrelated to the q
 A rule `floor` names the quota-axi `provider` and `scope` whose `effectivePercentRemaining` must be at least `min_percent` for the rule's profiles to apply.
 A known percentage below it makes the tool resolve among `default` instead; an absent or unknown row or unmeasured provider makes the floor unverifiable and escalates without authorizing default routing.
 A profile `provider` optionally names the quota-axi provider family whose rows apply to that profile; when present, its ID and any rule-floor provider ID must each match the strict whole-string pattern `^[a-z0-9]+(-[a-z0-9]+)*\z`.
-The opted-in resolver has authoritative single-provider mappings for `claude`, `codex`, `grok`, `kimi`, `hermes`, and `devin`; every other dispatch-verified harness must declare `provider` explicitly on each profile: the multi-provider `pi`, `pi-signed`, `omp`, and `opencode`.
+The opted-in resolver has authoritative single-provider mappings for `claude`, `codex`, `grok`, `kimi`, `hermes`, and `devin`; every other dispatch-verified harness must declare `provider` explicitly on each profile: the multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and `agy`, whose subscription quota-axi does not report yet.
 Its single-provider table is owned by `bin/fm-quota-axi-lib.sh` and is separate from the model-prefix resolution in `fm_quota_provider_for_profile`, so typed-resolution additions cannot alter no-key routing.
 The resolver returns an actionable configuration error before any request when such a profile omits `provider`.
 A profile `floor` contains `scope` and `min_percent`, always uses that profile's provider, and makes that one candidate ineligible below `min_percent` on the named scope.
@@ -566,8 +568,10 @@ The adjustment changes only ranking: eligibility floors, exhausted-runway refusa
 An adjusted candidate line shows `offpeak=x<multiplier>` so a higher rank is explainable.
 A malformed `peak_pricing` is an actionable configuration error, never silently ignored.
 The [`fm-dispatch-resolve.sh` header](../bin/fm-dispatch-resolve.sh) owns the exact ranking weight and the test-only clock override.
-The verified `harness` values for crew profiles are `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `omp`, `grok`, `kimi`, `hermes`, and `devin`.
+The verified `harness` values for crew profiles are `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `omp`, `grok`, `kimi`, `hermes`, `devin`, and `agy`.
 An omitted model or effort means the selected harness uses its own default for that axis.
+An agy profile names a model family such as `gemini-4-neon` with a separate `effort`, or one suffixed `agy models` ID such as `gemini-4-neon-low` on its own.
+Managed spawn refuses before opening the worker if agy cannot validate the requested model or effort.
 An omitted `prewalk_into` makes `fm-spawn.sh` add no Prewalk flags and preserves ordinary OMP-configured behavior byte-for-byte.
 `prewalk_into` is opt-in and valid only when the same profile selects `harness: "omp"`.
 Its value is an OMP model spec and may carry an OMP effort suffix such as `:xhigh`.

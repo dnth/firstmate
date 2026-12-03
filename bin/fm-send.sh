@@ -41,6 +41,9 @@
 # Harness-native slash commands, Codex dollar invocations, explicit backend
 # targets, and keys use the typed plane. The line is typed once and Enter is
 # retried without retyping until the backend confirms or stays inconclusive.
+# For a resolved agy task, a typed text submission requires a proven-empty
+# composer. Its typed /exit also requires an owned, live endpoint and
+# confirms that it stopped while the recorded spawn generation still matches.
 # For an OMP or Hermes typed target, a confirmed idle submit must also start a
 # real turn before a bounded deadline. OMP uses the monotonic
 # FM_SEND_TURNSTART_TIMEOUT deadline (default 1 second, maximum 3 seconds),
@@ -1195,7 +1198,13 @@ else
     fi
     case "$ring_rc" in
       0) ;;
-      1) echo "fm-send: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2 ;;
+      1)
+        if [ "$TARGET_HARNESS" = agy ]; then
+          echo "fm-send: doorbell skipped (agy composer was not proven empty); the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2
+        else
+          echo "fm-send: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2
+        fi
+        ;;
       2) echo "fm-send: doorbell did not reach $T; the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2 ;;
       5) echo "fm-send: doorbell skipped (a concurrent Hermes delivery still holds the shared delivery lock); the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2 ;;
       6) echo "fm-send: doorbell not typed because the agent in $T has exited or its endpoint is missing; the steer is durably recorded at $INBOX_RECORD for recovery (stuck-crewmate-recovery), and the watcher will not re-ring a dead pane" >&2 ;;
@@ -1240,6 +1249,17 @@ else
   fi
 
   # Fork-only OMP/Hermes preparation remains a typed-plane backstop.
+  AGY_EXIT_GEN=
+  if [ "$TARGET_HARNESS" = agy ] && [ "$MESSAGE" = /exit ]; then
+    if ! fm_backend_validate_task_endpoint "$TARGET_META" "$TARGET_TASK_ID" \
+       || [ "$FM_BACKEND_VALIDATED_BACKEND" != "$TARGET_BACKEND" ] \
+       || [ "$FM_BACKEND_VALIDATED_TARGET" != "$T" ] \
+       || ! AGY_EXIT_GEN=$(fm_backend_meta_exact_value "$TARGET_META" spawn_gen) \
+       || [ "$(fm_backend_agent_state "$TARGET_BACKEND" "$T" "$TARGET_META")" != alive ]; then
+      echo "error: agy /exit requires an owned, live task endpoint; nothing was typed" >&2
+      exit 1
+    fi
+  fi
   if [ "$TARGET_HARNESS" = omp ] && [ "$TARGET_BACKEND" != remote ]; then
     if [ -z "$TARGET_META" ] \
       || ! fm_backend_agent_record_identity "$TARGET_BACKEND" "$T" "$TARGET_META"; then
@@ -1402,6 +1422,15 @@ else
       verdict=empty
       ;;
   esac
+  if [ -n "$AGY_EXIT_GEN" ] && [ "$verdict" != send-failed ]; then
+    if fm_backend_wait_agent_state "$TARGET_BACKEND" "$T" "$TARGET_META" \
+      "${FM_CONTROL_EXIT_WAIT:-30}" "${FM_CONTROL_POLL:-0.5}" dead missing >/dev/null \
+       && [ "$(fm_backend_meta_exact_value "$TARGET_META" spawn_gen)" = "$AGY_EXIT_GEN" ]; then
+      verdict=empty
+    else
+      verdict=exit-unconfirmed
+    fi
+  fi
   if [ "$verdict" != empty ] && [ "$TARGET_HARNESS" = omp ] \
      && [ "$MESSAGE" = /exit ] \
      && [ -n "$TARGET_META" ] \

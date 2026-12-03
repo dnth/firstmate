@@ -514,27 +514,6 @@ busy_verdict() {
   fm_busy_classify_meta "$META" "$ID" "$STATE"
 }
 
-# wait_agent_state <wanted...> <timeout>: poll until agent_state prints one of
-# the wanted values. Prints the final observed state; returns 0 on a match.
-wait_agent_state() {  # <timeout> <wanted>...
-  local timeout=$1 state want elapsed=0
-  shift
-  while :; do
-    state=$(agent_state)
-    for want in "$@"; do
-      if [ "$state" = "$want" ]; then
-        printf '%s' "$state"
-        return 0
-      fi
-    done
-    awk -v e="$elapsed" -v t="$timeout" 'BEGIN{exit !(e < t)}' || break
-    sleep "$POLL"
-    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
-  done
-  printf '%s' "$state"
-  return 1
-}
-
 require_state_verified_backend() {  # <verb>
   fm_control_backend_state_verified "$BACKEND" && return 0
   die "task $ID runs on the $BACKEND backend, which has no recovery-grade agent-state classifier, so '$1' cannot prove the agent actually stopped; refusing rather than reporting an unproven transition as done"
@@ -640,7 +619,7 @@ retire_busy_incarnation() {
 # do_exit: stop the running agent, preserving its worktree. Prints
 # `already-stopped` or `stopped`.
 do_exit() {
-  local state cmd verdict cancel interrupt_result=not-needed
+  local state cmd verdict cancel submit_harness='' interrupt_result=not-needed
   require_state_verified_backend exit
   state=$(agent_state)
   case "$state" in
@@ -655,6 +634,7 @@ do_exit() {
   # A busy agent is interrupted first before the exit command is submitted.
   case "$(busy_verdict)" in
     busy*)
+      fm_backend_require_agy_empty_composer "$BACKEND" "$T" "$HARNESS" || return 1
       cancel=$(deliver_interrupt) || return $?
       state=$(agent_state)
       case "$state" in
@@ -669,6 +649,7 @@ do_exit() {
       ;;
   esac
   cmd=$(fm_control_exit_command "$HARNESS")
+  if [ "$HARNESS" = agy ]; then submit_harness=agy; fi
   # The submit verdict is NOT the postcondition here: a successful exit command
   # destroys the composer the verdict is read from, so a post-exit read can
   # legitimately report anything. Only a hard transport failure aborts; the
@@ -677,11 +658,11 @@ do_exit() {
   # swallows the first Enter. An endpoint that vanishes under the delivered
   # exit command is stopped too: the endpoint was validated and owned before
   # anything was sent, and nothing can still be running there.
-  verdict=$(fm_backend_send_text_submit "$BACKEND" "$T" "$cmd" "$EXIT_RETRIES" "$POLL" 1.2 "$LABEL") \
+  verdict=$(fm_backend_send_text_submit "$BACKEND" "$T" "$cmd" "$EXIT_RETRIES" "$POLL" 1.2 "$LABEL" "$submit_harness") \
     || die "the exit command could not be sent to task $ID on $BACKEND"
   [ "$verdict" != send-failed ] \
     || die "the exit command could not be sent to task $ID on $BACKEND"
-  state=$(wait_agent_state "$EXIT_WAIT" dead missing) || {
+  state=$(fm_backend_wait_agent_state "$BACKEND" "$T" "$META" "$EXIT_WAIT" "$POLL" dead missing) || {
     die "exit-delivered $ID interrupt=$interrupt_result exit-command=delivered agent-state=$state exit=unconfirmed; the agent did not stop within ${EXIT_WAIT}s"
   }
   printf 'stopped'
@@ -1257,6 +1238,7 @@ relaunch_rollback() {
 }
 
 resolve_relaunch_profile() {
+  fm_busy_require_agy_relaunch_choice "$META" "$HARNESS_SET" || exit 1
   PRIOR_HARNESS=$HARNESS
   PRIOR_RECORDED_HARNESS=$RECORDED_HARNESS
   PRIOR_MODEL=$(fm_meta_get "$META" model)
@@ -1306,6 +1288,11 @@ resolve_relaunch_profile() {
   # transaction, where nothing has changed yet.
   fm_control_harness_supports_kind "$TARGET_HARNESS" "$KIND" \
     || die "'$TARGET_HARNESS' is not verified to run a $KIND task, so relaunching $ID onto it would stop the running agent for a launch that must be refused; choose an adapter verified for this kind"
+  fm_backend_validate_harness_launch "$BACKEND" "$TARGET_HARNESS" || exit 1
+  "$SCRIPT_DIR/fm-harness.sh" refuse-agy-primary || exit 1
+  if [ "$TARGET_HARNESS" = agy ]; then
+    fm_resolve_agy_binary >/dev/null || exit 1
+  fi
   # A model or effort chosen for the previous harness does not transfer to a
   # different one, so an explicit harness change resets both axes unless the
   # caller names them too.
@@ -1574,7 +1561,7 @@ do_relaunch() {
   BACKEND=$FM_BACKEND_VALIDATED_BACKEND
   T=$FM_BACKEND_VALIDATED_TARGET
 
-  state=$(wait_agent_state "$LAUNCH_WAIT" alive) || {
+  state=$(fm_backend_wait_agent_state "$BACKEND" "$T" "$META" "$LAUNCH_WAIT" "$POLL" alive) || {
     die "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
   }
   RELAUNCH_AGENT_CONFIRMED=1

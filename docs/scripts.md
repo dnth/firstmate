@@ -49,6 +49,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
 | `fm-hermes-turnend-hook.sh` | Surgically install or remove Hermes' guarded shell-hook and persistent-TUI lifecycle plugin bridge   |
 | `fm-devin-config.sh`      | Write an isolated mode-600 per-worker Devin config while preserving operator settings |
+| `fm-agy-state.sh`         | agy title-command bridge: turn agy's own agent_state into busy-state records and the crew turn-end marker |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
 | `fm-subagent-pretool-check.sh` | Primary-home delegation-shape PreToolUse guard (docs/subagent-guard.md) |

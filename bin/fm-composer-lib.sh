@@ -59,6 +59,76 @@
 # are retained in this same owner.
 FM_COMPOSER_IDLE_RE=${FM_COMPOSER_IDLE_RE:-'^(Type a message\.\.\.|Ask me anything…|Try "explain this codebase"|Try "write a test for…"|Try "refactor the auth module"|Try "/help" for commands|Try "fix the lint errors"|Try "how does the config loader work\?"|Ctrl\+C to interrupt…|✻)$'}
 
+fm_composer_agy_placeholder() {  # <raw-row of a verified agy composer>
+  local row=$1 placeholder=$'\033[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+  # Herdr serializes the same bright-black foreground as indexed color 8.
+  row=${row//$'\033[38;5;8m'/$'\033[90m'}
+  row="${row%"${row##*[![:space:]]}"}"
+  case "$row" in
+    *"$placeholder"|*"$placeholder"$'\033[39m'|*"$placeholder"$'\033[0m')
+      row=$(printf '%s\n' "${row%"$placeholder"*}" | fm_composer_strip_ansi)
+      [[ "$row" =~ ^[[:space:]]*\>[[:space:]]*$ ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+fm_composer_agy_frame_state() {  # <styled-pane> [one-based-cursor-row]
+  local pane=$1 cursor=${2:-0} frame top lines row plain
+  frame=$(printf '%s\n' "$pane" | fm_composer_strip_ansi | awk -v cursor="$cursor" '
+    {
+      row = $0
+      sub(/^[[:space:]]+/, "", row)
+      sub(/[[:space:]]+$/, "", row)
+      prompt[NR] = row ~ /^>( |$)/
+      width = length(row)
+      if (width && gsub(/─/, "", row) && row == "") {
+        rule[NR] = width
+        closing_width = width
+      }
+    }
+    END {
+      for (i = 1; i <= NR; i++) {
+        if (!(i in rule)) continue
+        if (rule[i] > closing_width) {
+          if (prompt[i + 1]) wider_open[rule[i]] = 1
+          else delete wider_open[rule[i]]
+        }
+        if (rule[i] != closing_width) continue
+        if (opening) {
+          if (closing) exit
+          closing = i
+        }
+        if (prompt[i + 1]) {
+          if (opening) exit
+          opening = i
+        }
+      }
+      for (width in wider_open) exit
+      if (closing && (!cursor || (opening < cursor && cursor < closing)))
+        print opening, closing - opening - 1
+    }
+  ')
+  if [ -z "$frame" ]; then
+    printf 'unknown'
+    return
+  fi
+  read -r top lines <<< "$frame"
+  if [ "$lines" -ne 1 ]; then
+    printf 'pending'
+    return
+  fi
+  row=$(printf '%s\n' "$pane" | sed -n "$((top + 1))p")
+  plain=$(printf '%s\n' "$row" | fm_composer_strip_ansi)
+  plain="${plain#"${plain%%[![:space:]]*}"}"
+  plain="${plain%"${plain##*[![:space:]]}"}"
+  if [ "$plain" = '>' ] || fm_composer_agy_placeholder "$row"; then
+    printf 'empty'
+  else
+    printf 'pending'
+  fi
+}
+
 # FM_COMPOSER_UNICODE_SPACES: the Unicode whitespace a terminal capture can
 # carry that a byte-level ASCII comparison must still treat as space (the
 # pre-Enter payload proof in bin/backends/herdr.sh compares read-back composer

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Detect the agent harness this process tree runs on.
-# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|omp|grok|kimi|devin|unknown
+# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|omp|grok|kimi|devin|agy|unknown
 #        fm-harness.sh crew             print the effective CREWMATE harness,
-#                                        including configured crew-only hermes/devin
+#                                        including configured crew-only hermes/devin/agy
 #                                        (config/crew-harness; "default" resolves to own)
 #        fm-harness.sh secondmate       print the harness the PRIMARY uses to launch
 #                                        SECONDMATE agents: config/secondmate-harness ->
@@ -10,7 +10,7 @@
 #                                        defers to the crew resolution, so an unset
 #                                        secondmate-harness behaves exactly as the crew
 #                                        harness did before this knob existed, except
-#                                        that a crew-only harness (hermes, devin) is skipped
+#                                        that a crew-only harness (hermes, devin, agy) is skipped
 #                                        and resolution continues to own detection.
 #        fm-harness.sh secondmate-model    print the optional MODEL token from
 #                                        config/secondmate-harness, or empty when absent.
@@ -81,7 +81,7 @@ omp_ancestry_matches() {  # <exact|launch-shape>
         args=$(ps -o args= -p "$pid" 2>/dev/null)
         [ "$mode" = launch-shape ] && omp_launch_argv_shape "$args" && return 0
         ;;
-      *claude*|*codex*|*opencode*|*grok*|kimi|devin|pi|pi-signed) return 1 ;;
+      *claude*|*codex*|*opencode*|*grok*|kimi|devin|agy|pi|pi-signed) return 1 ;;
       node*|python*)
         args=$(ps -o args= -p "$pid" 2>/dev/null)
         case "$args" in
@@ -141,7 +141,10 @@ detect_own() {
   # It does NOT set CLAUDECODE despite being Claude-Code-compatible, so this marker
   # is unambiguous when firstmate runs natively on grok.
   [ "${GROK_AGENT:-}" = "1" ] && { echo grok; return; }
-  # Layer 2: walk the parent chain and match the command name.
+  detect_harness_ancestor
+}
+
+detect_harness_ancestor() {
   local pid=$$ comm args
   for _ in 1 2 3 4 5 6 7 8; do
     comm=$(ps -o comm= -p "$pid" 2>/dev/null) || break
@@ -151,6 +154,13 @@ detect_own() {
       *opencode*) echo opencode; return ;;
       *grok*) echo grok; return ;;
       devin) echo devin; return ;;
+      # agy (Antigravity CLI) is one compiled binary whose process name is
+      # exactly agy (verified, agy 1.5.21: comm=agy, Herdr process-info
+      # name=agy). Anchored, never *agy*, so unrelated commands containing the
+      # fragment are not misread. agy sets no identity marker of its own and
+      # passes inherited foreign markers to its tools, which is why its launch
+      # template clears them.
+      agy) echo agy; return ;;
       kimi) echo kimi; return ;;
       pi-signed) echo pi; return ;;
       pi) echo pi; return ;;
@@ -171,6 +181,14 @@ detect_own() {
     fi
   done
   echo unknown
+}
+
+refuse_agy_primary() {
+  omp_ancestry_is_exact && return 0
+  if [ "$(detect_harness_ancestor)" = agy ]; then
+    echo "error: agy cannot run firstmate; agy is verified for crewmates and scouts only" >&2
+    return 1
+  fi
 }
 
 # Resolve the effective crewmate harness: config/crew-harness (a bare adapter
@@ -293,7 +311,7 @@ secondmate_fallback_effort() {
 # diagnostic.
 crew_only_harness() {  # <harness>
   case "$1" in
-    hermes|devin) return 0 ;;
+    hermes|devin|agy) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -327,6 +345,7 @@ resolve_secondmate_effort() {
 }
 
 case "${1:-}" in
+  refuse-agy-primary) refuse_agy_primary ;;
   crew) resolve_crew ;;
   secondmate) resolve_secondmate ;;
   secondmate-model) resolve_secondmate_model ;;

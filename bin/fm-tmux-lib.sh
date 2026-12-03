@@ -351,11 +351,15 @@ fm_tmux_composer_state() {  # <target> [harness] [runtime] [omp] -> empty|pendin
   cy=$(tmux display-message -p -t "$target" '#{cursor_y}' 2>/dev/null) || { printf 'unknown'; return 0; }
   case "$cy" in ''|*[!0-9]*) printf 'unknown'; return 0 ;; esac
   pane=$(tmux capture-pane -e -p -t "$target" -S 0 -E - 2>/dev/null) || { printf 'unknown'; return 0; }
+  if [ "$harness" = agy ]; then
+    fm_composer_agy_frame_state "$pane" "$((cy + 1))"
+    return 0
+  fi
   plain=$(printf '%s\n' "$pane" | fm_composer_strip_ansi)
-  # The OMP structural contract applies only to a pane whose harness identity is
-  # OMP. Tmux has no native agent identity, so the caller-supplied harness is the
-  # gate; another harness that happens to render an OMP-shaped row keeps the
-  # generic reader it was verified against.
+  # The OMP and agy structural contracts apply only to a pane whose harness
+  # identity is that harness. Tmux has no native agent identity, so the
+  # caller-supplied harness is the gate; another harness that happens to render
+  # the same shape keeps the generic reader it was verified against.
   if [ "$harness" = omp ] && omp_state=$(fm_tmux_omp_composer_state "$cy" "$plain" "$bun" "$omp"); then
     printf '%s' "$omp_state"
     return 0

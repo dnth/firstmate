@@ -140,7 +140,7 @@ family_for_basename() {
     fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
     fm-pane-autoclose.test.sh|\
     fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-grok-harness.test.sh|\
-    fm-hermes-harness.test.sh|fm-hermes-sandbox.test.sh|fm-kimi-harness.test.sh|fm-herdr-lab.test.sh|fm-lint.test.sh|\
+    fm-hermes-harness.test.sh|fm-hermes-sandbox.test.sh|fm-kimi-harness.test.sh|fm-agy-harness.test.sh|fm-herdr-lab.test.sh|fm-lint.test.sh|\
     fm-omp-fleet-hooks.test.sh|fm-omp-harness.test.sh|fm-omp-task-model-switch.test.sh|fm-control-switch-model.test.sh|\
     fm-operational-input.test.sh|\
     fm-pi-compatible-family.test.sh|fm-pi-primary-types.test.sh|fm-reflect-skill.test.sh|\
@@ -192,7 +192,7 @@ family_for_basename() {
       ;;
     fm-afk-pi-herdr-return-e2e.test.sh|\
     fm-codex-continuity-live-e2e.test.sh|fm-grok-continuity-live-e2e.test.sh|\
-    fm-devin-herdr-live-e2e.test.sh|fm-hermes-live-e2e.test.sh|\
+    fm-devin-herdr-live-e2e.test.sh|fm-hermes-live-e2e.test.sh|fm-agy-live-e2e.test.sh|\
     fm-grok-stop-live-e2e.test.sh|fm-omp-herdr-exit-live-e2e.test.sh|fm-omp-herdr-live-e2e.test.sh|\
     fm-omp-secondmate-live-e2e.test.sh|fm-omp-worker-tmux-live-e2e.test.sh|\
     fm-omp-busy-live-e2e.test.sh|\

@@ -299,6 +299,26 @@ fm_backend_validate_spawn() {  # <name>
   return 1
 }
 
+fm_backend_validate_harness_launch() {  # <backend> <harness>
+  case "$2:$1" in
+    agy:tmux|agy:herdr) ;;
+    agy:*)
+      echo "error: harness=agy supports persistent TUI launches only on tmux and herdr; backend=$1 is refused" >&2
+      return 1
+      ;;
+  esac
+}
+
+fm_resolve_agy_binary() {
+  local binary
+  binary=$(command -v agy 2>/dev/null) || binary=
+  case "$binary" in
+    /*) if [ -f "$binary" ] && [ -x "$binary" ]; then printf '%s\n' "$binary"; return 0; fi ;;
+  esac
+  echo "error: agy executable not found on PATH; install Antigravity CLI or select a different verified harness" >&2
+  return 1
+}
+
 # fm_backend_required_tools: the backend-SPECIFIC CLI tools a firstmate home on
 # <backend> genuinely requires, beyond firstmate's universal toolchain (owned by
 # docs/configuration.md "Toolchain" and bootstrap's COMMON list). This is the
@@ -732,6 +752,7 @@ fm_backend_send_key() {  # <backend> <target> <key> [expected-label]
 fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sleep> <settle> [expected-label] [harness] [runtime] [omp] [turnstart-setup]
   local backend=$1
   shift
+  fm_backend_require_agy_empty_composer "$backend" "$1" "${7:-}" || return 1
   fm_backend_source "$backend" || return 1
   case "$backend" in
     tmux) fm_backend_tmux_send_text_submit "$@" ;;
@@ -741,6 +762,16 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
     cmux) fm_backend_cmux_send_text_submit "$@" ;;
     *) echo "error: no send-text implementation for backend '$backend'" >&2; return 1 ;;
   esac
+}
+
+fm_backend_require_agy_empty_composer() {  # <backend> <target> <harness>
+  [ "$3" = agy ] || return 0
+  local composer
+  composer=$(fm_backend_composer_state "$1" "$2" agy) || composer=unknown
+  if [ "$composer" != empty ]; then
+    echo "error: agy composer is not proven empty; nothing was typed" >&2
+    return 1
+  fi
 }
 
 # Ring an OMP worker extension through its task-bound process signal. Return 1
@@ -986,6 +1017,25 @@ fm_backend_agent_state() {  # <backend> <target> [task-meta]
     *) base_state=unverified ;;
   esac
   printf '%s' "$base_state"
+}
+
+fm_backend_wait_agent_state() {  # <backend> <target> <meta> <timeout> <poll> <wanted>...
+  local backend=$1 target=$2 meta=$3 timeout=$4 poll=$5 state want elapsed=0
+  shift 5
+  while :; do
+    state=$(fm_backend_agent_state "$backend" "$target" "$meta")
+    for want in "$@"; do
+      if [ "$state" = "$want" ]; then
+        printf '%s' "$state"
+        return 0
+      fi
+    done
+    awk -v e="$elapsed" -v t="$timeout" 'BEGIN{exit !(e < t)}' || break
+    sleep "$poll"
+    elapsed=$(awk -v e="$elapsed" -v p="$poll" 'BEGIN{printf "%.3f", e + p}')
+  done
+  printf '%s' "$state"
+  return 1
 }
 
 # Backward-compatible three-state view for existing callers. An

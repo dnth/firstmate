@@ -80,7 +80,8 @@ The session-lock ancestry walk stops at a confirmed shared OMP daemon broker, so
 
 Agent liveness and composer safety are separate checks.
 For a bordered composer, the tmux reader locates the complete box structurally and classifies every content row through the shared ANSI and ghost handling in `bin/fm-composer-lib.sh`.
-The OMP two-row reader is tried only when the caller-supplied harness identity is OMP, because tmux exposes no native agent identity and another harness that happens to render an OMP-shaped row keeps the generic reader it was verified against.
+Tmux tries the special OMP and agy readers only for their respective caller-supplied harness identities, since tmux exposes no native agent identity.
+See the [agy adapter](../.agents/skills/harness-adapters/SKILL.md#agy-crewmatescout-only-verified-2026-12-02-antigravity-cli-1521) for its framed composer and delivery requirements.
 OMP's independent two-row composer additionally requires exact top/bottom terminal-cell width equality, measured with the canonical runtime and entrypoint identities from validated task metadata through the dispatcher and every submit retry; legacy scripts use `Bun.stringWidth`, while standalone executables use a locale-independent Node fallback guarded by fixed compiled OMP 17.3.8 / Bun 1.3.14 compatibility fixtures.
 A fresh `PATH` lookup, a missing binding, a non-executable path, or a runtime/process mismatch cannot authorize geometry and yields `unknown`.
 Real text on any content row is pending, while only an unambiguous box with every row empty is proven empty.

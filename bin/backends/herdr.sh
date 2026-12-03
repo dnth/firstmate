@@ -2948,6 +2948,12 @@ EOF
     esac
     return 0
   fi
+  if [ "$harness" = agy ]; then
+    cap=$(fm_backend_herdr_capture_ansi "$target" 200 2>/dev/null \
+      || fm_backend_herdr_capture "$target" 200) || { printf 'unknown'; return 0; }
+    fm_composer_agy_frame_state "$cap"
+    return 0
+  fi
   cap=$(fm_backend_herdr_capture_ansi "$target" "$FM_BACKEND_HERDR_COMPOSER_LINES" 2>/dev/null \
     || fm_backend_herdr_capture "$target" "$FM_BACKEND_HERDR_COMPOSER_LINES") || { printf 'unknown'; return 0; }
 

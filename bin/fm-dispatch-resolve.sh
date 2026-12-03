@@ -234,7 +234,7 @@ rules_err=$(jq -r --argjson verified_harnesses "$VERIFIED_HARNESSES" --arg provi
     elif $h == "claude" then (["low","medium","high","xhigh","max"] | index($e)) != null
     elif $h == "codex" then (["low","medium","high","xhigh"] | index($e)) != null
     elif $h == "grok" then (["low","medium","high"] | index($e)) != null
-    elif $h == "pi" or $h == "pi-signed" or $h == "omp" or $h == "hermes" or $h == "devin" then (["low","medium","high","xhigh","max"] | index($e)) != null
+    elif $h == "pi" or $h == "pi-signed" or $h == "omp" or $h == "hermes" or $h == "devin" or $h == "agy" then (["low","medium","high","xhigh","max"] | index($e)) != null
     elif $h == "opencode" or $h == "kimi" then false
     else true end;
   def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;

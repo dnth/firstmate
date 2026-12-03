@@ -850,7 +850,7 @@ test_hermes_refuses_nonresumable_backends() {
 test_hermes_help_states_kind_scope() {
   local out
   out=$($SPAWN --help)
-  assert_contains "$out" "Hermes and Devin override only a crewmate or scout spawn" \
+  assert_contains "$out" "Hermes, Devin, and agy override only a crewmate or scout spawn" \
     "fm-spawn help did not state crew-only kind scope"
   assert_contains "$out" "refused for secondmates" "fm-spawn help did not state the secondmate refusal"
   assert_contains "$out" "Secondmates refuse every raw launch command" \

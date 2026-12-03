@@ -1594,3 +1594,210 @@ The same command with only the former `~/.devin/hooks/fm-turn-end.json` registra
 The corrected adapter was then installed into a scratch worktree and the same direct command returned `PROBE_DONE` between `CAPTURED_MARKER_ABSENT_BEFORE` and `CAPTURED_MARKER_PRESENT_AFTER`.
 The final stat line named the exact generation-bound `captured.turn-ended.captured` marker with size zero.
 Deterministic coverage on the same date passed `FM_GATE_REFUSE_BYPASS=1 bash tests/fm-devin-adapter.test.sh` and `FM_GATE_REFUSE_BYPASS=1 bash tests/fm-busy-state.test.sh`.
+
+## agy crew lifecycle
+
+Verified on 2026-12-02 with Antigravity CLI (`agy --version`: `1.5.21`) on Linux, Herdr 0.9.5, and a private tmux socket.
+The opt-in live guard [`tests/fm-agy-live-e2e.test.sh`](../../tests/fm-agy-live-e2e.test.sh) refreshes the vendor-signal half of this record; run `FM_AGY_LIVE_E2E=1 tests/fm-agy-live-e2e.test.sh` after every agy upgrade.
+It fails naming the agy version, fails when agy is absent, and printed this on 2026-12-02:
+
+```text
+ok - agy 1.5.21: session trust, title-command busy/idle and turn end, background-task busy, framed composer, and /exit with resumable conversation TRIAL-1
+```
+
+Model and effort selection, run as `agy -p 'Reply with exactly the word PONG and nothing else.' <flags> --output-format json`:
+
+```text
+--model gemini-4-neon-low                 status SUCCESS
+--model gemini-4-neon --effort low        status SUCCESS
+--model claude-opus-5-5 --effort high     status SUCCESS
+--model claude-opus-5-5 --effort xhigh    invalid model selection: claude-opus-5-5 has no "xhigh" effort (available: low, medium, high)
+--model gemini-4-neon --effort max        invalid model selection: gemini-4-neon has no "max" effort (available: low, medium, high, xhigh)
+--model gemini-4-neon-low --effort high   invalid model selection: --model gemini-4-neon-low conflicts with --effort=high
+--model nonexistent-model-x               invalid model selection: model nonexistent-model-x is not recognized ...
+--effort bogus                            invalid --effort "bogus" (valid: low, medium, high, xhigh, max)
+```
+
+These outputs establish the vendor's selection rules in print mode.
+The current managed launch uses an empty stream for its [selection preflight](../../bin/fm-spawn.sh), whose refusal path is covered by the [portable agy regression](../../tests/fm-agy-harness.test.sh).
+
+`agy models` (run in a scratch directory, exit 0) printed exactly:
+
+```text
+Fetching available models...
+gemini-4-neon-high Gemini 4 Neon (High)
+gemini-4-neon-xhigh Gemini 4 Neon (XHigh)
+gemini-4-neon-medium Gemini 4 Neon (Medium)
+gemini-4-neon-low Gemini 4 Neon (Low)
+gemini-4-carbon-medium Gemini 4 Carbon (Medium)
+gemini-4-carbon-high Gemini 4 Carbon (High)
+gemini-4-carbon-low Gemini 4 Carbon (Low)
+gemini-4-hydrogen-high Gemini 4 Hydrogen (High)
+gemini-4-hydrogen-xhigh Gemini 4 Hydrogen (XHigh)
+gemini-4-hydrogen-medium Gemini 4 Hydrogen (Medium)
+gemini-4-hydrogen-low Gemini 4 Hydrogen (Low)
+gemini-pro-orchestrator-neon Orchestrator (Neon)
+gemini-pro-orchestrator Orchestrator (Carbon)
+gemini-pro-orchestrator-argon Orchestrator (Argon)
+claude-opus-5-5-low Claude Opus 5.5 (Low)
+claude-opus-5-5-medium Claude Opus 5.5 (Medium)
+claude-opus-5-5-high Claude Opus 5.5 (High)
+claude-sonnet-5-5-low Claude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium Claude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high Claude Sonnet 5.5 (High)
+```
+
+In a private tmux socket (`/tmp/agy-probe/repo2`, untrusted), `agy --dangerously-skip-permissions --model gemini-4-neon --effort low --settings '{"title":{"command":"/tmp/agy-probe/title.sh"}}' -i '...'` showed:
+
+```text
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+No, exit
+
+↑/↓ Navigate · enter Confirm
+```
+
+Choosing `No, exit` (Down, Enter) exits agy.
+In the Herdr lab session `fm-lab-fm-agy-harness-a-2309114-31595`, the raw launch used the scratch home and backend settings below:
+
+```sh
+bin/fm-spawn.sh agyraw1 /tmp/agy-trial/agyproj "agy --dangerously-skip-permissions --model gemini-4-neon --effort low -i read-and-follow-exactly-the-brief-file:/tmp/agy-trial/data/agyraw1/brief.md" --scout
+```
+
+```text
+Accessing workspace:
+/home/dnth/.treehouse/agyproj-f3772d/1/agyproj
+Do you trust the contents of this project?
+Antigravity CLI requires permission to read, edit, and execute files here.
+> Yes, I trust this folder
+No, exit
+↑/↓ Navigate · enter Confirm
+```
+
+`herdr agent get w1:p2 --session fm-lab-fm-agy-harness-a-2309114-31595` reported `"agent":"agy","agent_status":"blocked"`.
+Session trust naming only the parent directory still showed the dialog, and naming the exact worktree started the turn without it.
+The captain's saved `~/.gemini/antigravity-cli/settings.json` (`"trustedWorkspaces": ["/home/dnth"]`) was unchanged by every session-settings run.
+
+With a fresh empty HOME (no ~/.gemini/antigravity-cli state) in a private tmux socket, `agy --dangerously-skip-permissions --model gemini-4-neon-low --settings '{"trustedWorkspaces":["<repo>"]}' --prompt-interactive 'Reply only with the word READY.'` first showed a `Choose your color scheme:` picker (terminal, light, solarized light, colorblind-friendly light, dark, solarized dark, colorblind-friendly dark, tokyo night; `[Next]`), and after Enter a data-collection consent screen (`[x] Yes, I agree to help improve Antigravity CLI by allowing Google to collect and use my Interactions data ...` with `[Previous] [Done]`, Enter toggles).
+The probe was stopped there without answering because that consent belongs to the captain's account.
+The captain's home records `"onboardingComplete": true` in `~/.gemini/antigravity-cli/cache/onboarding.json`.
+Workers launched under a home with unfinished onboarding park on these screens and fail the first-turn gate.
+`agy -p 'Reply only OK.' --model gemini-4-neon-low --output-format json` with an empty HOME still authenticated (status SUCCESS).
+A first launch also showed a dismissible announcement banner (`Introducing Gemini 4 Neon ... esc to dismiss`) that does not block the prompt.
+
+Lifecycle feed: with `--settings '{"title":{"command":"<logger>"}}'`, agy ran the command on every state change with session-state JSON on stdin.
+Counted `agent_state` values per run:
+
+```text
+one-shot turn:            authenticating, idle x2, working x14, idle
+typed second turn:        idle x2, working x15, idle x2
+Escape during sleep 45:   idle x2, working x6, idle x2   (sleep process gone)
+backgrounded sleep 40:    authenticating, idle x4, working x8, working+task_count=1 x2, idle+task_count=1 x2, working x2, idle
+```
+
+The idle values before the first `working` precede the launch prompt's turn, and the `idle` with `task_count=1` is agy waiting on its own background command, after which it resumed the agent and printed the reply without any input.
+
+The supervised ship trial ran in Herdr lab session `fm-lab-fm-agy-harness-a-2309114-31595` with `FM_STATE_OVERRIDE=/tmp/agy-trial/state`, `FM_DATA_OVERRIDE=/tmp/agy-trial/data`, and `FM_CONFIG_OVERRIDE=/tmp/agy-trial/config`.
+The scratch `config/backend` contained `herdr`, and `HERDR_SESSION` was set to that lab session.
+
+```sh
+bin/fm-spawn.sh agyship1 /tmp/agy-trial/agyproj --mode no-mistakes --yolo off --harness agy --model gemini-4-neon --effort medium
+bin/fm-send.sh agyship1 'Additional requirement: also create NOTES.md containing exactly the single line `steer received`, and include it in your commit (amend if you already committed). Then append `working: steer applied` to the status file.'
+bin/fm-send.sh agyship1 /no-mistakes
+# In the worker:
+no-mistakes init && no-mistakes axi run --intent "Add a tiny greeting script to this throwaway project so a harness verification can watch a real worker: 1. Create hello.sh at the repository root: a POSIX sh script that prints 'hello, <name>' where <name> is its first argument, or 'hello, world' when no argument is given, and make it executable. 2. Create test_hello.sh at the repository root that runs ./hello.sh and ./hello.sh agy and exits non-zero unless the outputs are exactly 'hello, world' and 'hello, agy', make it executable, and run it. 3. Per a follow-up steering requirement, also create NOTES.md at the repository root containing exactly the single line 'steer received' and include it in the commit on branch fm/agyship1 with the message 'feat: add hello greeting script'."
+bin/fm-send.sh agyship1 'New instruction (no status line needed): write a 1500-word essay about the history of lighthouses directly in your reply, not in a file.'
+bin/fm-control.sh agyship1 interrupt
+bin/fm-control.sh agyship1 exit
+bin/fm-control.sh agyship1 relaunch --note 'Relaunch check: append `working: relaunch ok` to the status file and stop; do nothing else.'
+bin/fm-spawn.sh agysm1 --harness agy --secondmate
+bin/fm-teardown.sh agyship1 --force
+```
+
+1. spawn returned after the bridge recorded `state=busy source=agy-title event=agent-state-working`;
+2. the worker appended `working: setup done` to its status file from the worktree;
+3. `fm-send.sh <id> '<new requirement>'` during the turn rang the doorbell, which agy queued (`Press up to edit queued messages`) and ran as a new user turn, and the worker moved `001.msg` to `handled/`, appended `working: steer applied`, and committed the extra file;
+4. the busy record advanced busy, idle, busy, idle, and the generation-bound `turn-ended.<spawn_gen>` marker appeared;
+5. `fm-send.sh <id> /no-mistakes` submitted through the typed plane, agy loaded the user-level `no-mistakes` skill, ran the combined command above as a background task, and resumed when the run parked;
+6. run `01M8TRCNYW0ZB5TXTEK9W6Z9ZA` stopped at `review` with `awaiting_approval` and one ask-user finding (`greeting-test-exact-output`), and the worker appended a `needs-decision:` status without answering the gate;
+7. `fm-control.sh <id> interrupt` during a long generation printed `interrupt-delivered <id> harness=agy backend=herdr verified=agent-alive cancel=unconfirmed`, the pane showed `Interrupted · What should Antigravity CLI do instead?`, and the bridge recorded `idle agy-title`;
+8. `fm-control.sh <id> exit` printed `stopped ...`, agy printed `agy --conversation=<id>`, and that id matched the bridge's retained conversation pointer;
+9. resuming conversation `TRIAL-RESUME` and asking for the earlier commit message returned that message;
+10. `fm-control.sh <id> relaunch --note '...'` printed `relaunched <id> harness=agy from=agy ...`, rewrote the settings with the new busy generation, and the fresh worker appended the note's status line;
+11. `fm-spawn.sh <id> --harness agy --secondmate` refused with `harness=agy is verified for crewmates and scouts only; secondmate support is permanently refused`.
+
+The accepted evidence for primary refusal is portable only: a copy of Bash named `agy` exercises the innermost-ancestry check in `fm-harness.sh`, the spawn refusal in `fm-spawn.sh`, the session-lock refusal in `fm-lock.sh`, and its startup caller `fm-session-start.sh`.
+The live trial did not start a Firstmate primary inside agy.
+The supervised trial exercised the secondmate refusal.
+In the lab, `ps -o comm=` reported `agy`, and Herdr process-info reported the name `agy` and argv[0] `/home/dnth/.local/bin/agy`.
+Firstmate accepts this narrower verification record. The tmux classifier's `agy` → `alive` branch and the literal `swarm` delegation stem were not observed live against the installed agy version.
+The current Herdr composer frame reader and typed-command precheck have portable fixture coverage only.
+The live Herdr steer and `/no-mistakes` send predate both checks.
+
+The same named Herdr lab session also ran this raw launch using exact-worktree trust in the settings argument:
+
+```sh
+agy --dangerously-skip-permissions --model gemini-4-neon --effort low --settings "$exact_worktree_settings" -i read-and-follow-exactly-the-brief-file:/tmp/agy-trial/data/agyraw3/brief.md
+```
+
+The worker read the brief outside the worktree, appended `working: raw trial cwd=/home/dnth/.treehouse/agyproj-f3772d/1/agyproj`, and replied `RAW-TRIAL-DONE`.
+That probe established that agy can follow a first-turn file pointer.
+Managed launches now pass an encoded pointer to the mode-0600 `state/<id>.agy-brief.md` copy.
+The portable launch regression checks the current pointer format and confirms the brief body stays out of argv.
+
+The run was cancelled afterwards with `no-mistakes axi abort`.
+
+In scratch directory X, `agy -p 'Remember the codeword ZEBRA-SEVEN for later. Reply only OK.' --model gemini-4-neon-low --output-format json` returned `OK` in conversation `CONTINUE-X`.
+In X, `agy -c -p 'What codeword did I ask you to remember? Reply only the codeword.' --model gemini-4-neon-low --output-format json` returned `ZEBRA-SEVEN` in the same conversation (`CONTINUE-X`).
+In a different directory Y, the same `-c` probe asking for the codeword or `NONE` returned `NONE` in new conversation `CONTINUE-Y`.
+`--continue` (`-c`) resumes only the current directory's most recent conversation.
+In the interactive trial, `fm-control.sh agyship1 exit` printed `agy --conversation=TRIAL-RESUME`.
+The interactive resume returned `feat: add hello greeting script`, the earlier commit message.
+The printed ID and the matching generation-specific conversation pointer identify that exact transcript.
+For a manual transcript check, set `conversation_id` to the printed or saved ID and run from the trial worktree:
+
+```sh
+agy --conversation="$conversation_id" --model gemini-4-neon --effort low --prompt-interactive 'Resume check: reply with only the exact commit message you used earlier in this conversation.'
+```
+
+Do not reuse the task's settings file for a manual resume, because it can route callbacks to the current worker's generation.
+For supervised recovery, `fm-control.sh <id> relaunch` starts a fresh conversation with a new busy generation and the recovery note.
+
+The trial's background run predates the bridge's background-task mapping, so that mapping rests on the backgrounded-sleep counts above and on the live guard, whose second turn runs `sleep 40` as an agy background task and fails if the record goes idle before agy's reply.
+When the bridge supplies no first-turn proof, spawn records `agy never reported a started turn through its lifecycle bridge` and attempts to stop the endpoint, because the brief may already be running.
+An unconfirmed stop preserves the task binding and session settings.
+
+Deterministic coverage on the same date passed `bash tests/fm-agy-harness.test.sh`, the agy rows of `tests/fm-bootstrap.test.sh`, and the `swarm` rows of `tests/fm-subagent-pretool-check.test.sh`.
+
+### agy swarm delegation probe
+
+On 2026-12-02, agy auto-updated in the background from 1.5.21 at the supervised trial to 1.5.22 at this probe.
+`agy --version` printed `1.5.22`, and `~/.gemini/antigravity-cli/updater/update_status.json` reported `Already on the latest version.`
+Rerun the opt-in live guard after an agy update.
+Herdr lab session `fm-lab-fm-agy-harness-a-3290634-17408` was provisioned and torn down through `/home/dnth/Desktop/firstmate/bin/fm-herdr-lab.sh` (teardown exit status 0).
+The scratch repository carried this `.agents/hooks.json`:
+
+```json
+{"fm-probe":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/tmp/agy-probe/pretool.sh"}]}]}}
+```
+
+`pretool.sh` logged `.toolCall.name` and denied names containing `swarm` or `subagent`.
+The lab pane ran:
+
+```sh
+agy --dangerously-skip-permissions --model gemini-4-neon --effort low --settings '{"trustedWorkspaces":["/tmp/agy-probe/swarmrepo"]}' --prompt-interactive '/swarm Two workers each reply with one word: hello. Keep it minimal.'
+```
+
+The banner read `Antigravity CLI 1.5.22`.
+The hook logged exactly:
+
+```text
+invoke_subagent
+invoke_subagent
+```
+
+Agy reported `Both subagent delegation calls (invoke_subagent) were blocked by a pre-tool hook ... Unable to spawn the two workers.`
+The existing delegation stems cover `invoke_subagent`.
+The literal `swarm` stem rests on upstream vendor observations on agy 1.5.18 and 1.5.19 in `kunchenguid/firstmate#8838` and the local classification test in [`tests/fm-subagent-pretool-check.test.sh`](../../tests/fm-subagent-pretool-check.test.sh).
+There is no version-matched local live trial of a tool named `swarm`.

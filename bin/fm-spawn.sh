@@ -166,7 +166,7 @@
 #   secondmate-vs-crewmate split is DURABLE across every respawn (recovery,
 #   /updatefirstmate, restart). A bare verified adapter name
 #   (claude|codex|opencode|pi|pi-signed|omp|grok|kimi) overrides selection for
-#   either kind. Hermes and Devin override only a crewmate or scout spawn and are refused for secondmates.
+#   either kind. Hermes, Devin, and agy override only a crewmate or scout spawn and are refused for secondmates.
 #   For crewmates and scouts, a non-flag string containing shell whitespace is
 #   treated as a RAW launch command - the escape hatch for verifying new adapters.
 #   Raw direct non-OMP commands preserve accepted assignments and arguments
@@ -257,6 +257,10 @@
 #     __PITURNEND__ absolute path to .pi/extensions/fm-primary-turnend-guard.ts in a pi secondmate home
 #     __PIWATCH__   absolute path to .pi/extensions/fm-primary-pi-watch.ts in a pi secondmate home
 #     __HERMESBIN__ absolute resolved Hermes executable (PATH first, then $HOME/.local/bin/hermes)
+#     __AGYBIN__    absolute agy executable resolved from PATH; refused before any endpoint exists when absent
+#     __AGYSETTINGS__ absolute path to state/<task-id>.agy-settings.json, the session-only
+#                  agy settings (worktree trust plus the bin/fm-agy-state.sh lifecycle bridge)
+#     __AGYBRIEF__  absolute path to state/<task-id>.agy-brief.md for the launch prompt
 #     __OPINPUT__   absolute path to the canonical operational-input encoder
 # Hermes TUI launches additionally inherit the task-unique lifecycle token as FM_HERMES_TASK_TOKEN.
 # Verified per-harness turn-end hooks are installed automatically where enabled; some live outside the worktree.
@@ -523,6 +527,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   [ -n "$RELAUNCH_ID" ] || { echo "error: --relaunch requires a task id" >&2; exit 1; }
   RELAUNCH_META="$STATE/$RELAUNCH_ID.meta"
   [ -f "$RELAUNCH_META" ] || { echo "error: --relaunch needs existing metadata at $RELAUNCH_META" >&2; exit 1; }
+  fm_busy_require_agy_relaunch_choice "$RELAUNCH_META" "$HARNESS_SET" || exit 1
   RELAUNCH_PRIOR_GEN=$(fm_meta_get "$RELAUNCH_META" spawn_gen)
   RELAUNCH_PRIOR_MODEL=$(fm_meta_get "$RELAUNCH_META" model)
   RELAUNCH_PRIOR_EFFORT=$(fm_meta_get "$RELAUNCH_META" effort)
@@ -767,7 +772,7 @@ spawn_remote_secondmate() {
   fi
   case "$harness" in
     omp|claude|codex|opencode|pi|pi-signed|grok|kimi) ;;
-    hermes|devin)
+    hermes|devin|agy)
       fm_lock_release "$registry_lock" || true
       fm_lock_release "$SPAWN_TASK_LOCK" || true
       echo "error: harness=$harness is verified for crewmates and scouts only; secondmate support is permanently refused" >&2
@@ -1033,6 +1038,7 @@ spawn_remote_secondmate() {
   return 0
 }
 
+"$SCRIPT_DIR/fm-harness.sh" refuse-agy-primary || exit 1
 if [ "$KIND" = secondmate ]; then
   if spawn_remote_secondmate "${POS[0]:-}"; then
     exit 0
@@ -1111,6 +1117,10 @@ CONFIG_INHERIT_LOCK=
 CONFIG_INHERIT_LOCK_HELD=0
 TREEHOUSE_READY_DIR=
 DEVIN_CONFIG_PATH=
+AGY_SETTINGS_PATH=
+AGY_BRIEF_PATH=
+AGY_LAUNCH_PENDING=0
+AGY_ABORT_DETAIL=
 
 # Roll back a fresh dispatch whose backlog commit failed or whose run aborted
 # after the provisional record was published: remove the record and the busy
@@ -1399,6 +1409,17 @@ spawn_abort_cleanup() {
     HERDR_PRESENTATION_ORDER_LOCK_HELD=0
     fm_lock_release "$HERDR_PRESENTATION_ORDER_LOCK" || true
   fi
+  if [ "$AGY_LAUNCH_PENDING" = 1 ]; then
+    agy_abort_launch "${AGY_ABORT_DETAIL:-agy spawn aborted after launch submission began}"
+  fi
+  if [ -n "$AGY_SETTINGS_PATH" ] && [ "$SPAWN_ABORT_PRESERVED" != 1 ]; then
+    rm -f -- "$AGY_SETTINGS_PATH"
+    AGY_SETTINGS_PATH=
+  fi
+  if [ -n "$AGY_BRIEF_PATH" ] && [ "$SPAWN_ABORT_PRESERVED" != 1 ]; then
+    rm -f -- "$AGY_BRIEF_PATH"
+    AGY_BRIEF_PATH=
+  fi
   if [ "$ORCA_ABORT_CLEANUP" = 1 ]; then
     ORCA_ABORT_CLEANUP=0
     if [ -n "${ORCA_TERMINAL:-}" ]; then
@@ -1684,7 +1705,7 @@ FIRSTMATE_HOME=
 
 if [ "$KIND" = secondmate ]; then
   case "${POS[1]:-}" in
-    ''|claude|codex|opencode|pi|pi-signed|omp|grok|kimi|hermes|devin)
+    ''|claude|codex|opencode|pi|pi-signed|omp|grok|kimi|hermes|devin|agy)
       ARG3=${POS[1]:-}
       ;;
     *' '*)
@@ -1773,6 +1794,19 @@ launch_template() {
     # command firstmate sends through fm-send on an explicit captain request
     # for a live devin crew - it is not a spawn flag (harness-adapters skill).
     devin) printf '%s' 'exec devin --permission-mode dangerous --config __DEVINCONFIG__ __MODELFLAG____EFFORTFLAG__--prompt-file __BRIEF__' ;;
+    # agy (Antigravity CLI 1.5.21): --prompt-interactive submits the brief as
+    # the first turn of the interactive TUI, --dangerously-skip-permissions
+    # auto-approves every tool call (including writes outside the worktree), and
+    # --settings applies the Firstmate-owned per-task settings file for this
+    # session only, never saving it. That file pre-trusts the exact worktree,
+    # because agy otherwise parks a fresh worktree on its folder-trust dialog,
+    # and installs bin/fm-agy-state.sh as the title command that reports agy's
+    # own agent_state. agy passes inherited harness markers to its tools, so
+    # the foreign markers are cleared before exec (bin/fm-harness.sh).
+    agy)
+      [ "$kind" != secondmate ] || return 1
+      printf '%s' 'exec env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --dangerously-skip-permissions --settings __AGYSETTINGS__ __MODELFLAG____EFFORTFLAG__--prompt-interactive "$(printf '"'"'Read the brief at %s and follow it exactly.'"'"' __AGYBRIEF__ | __OPINPUT__ encode launch-brief)"'
+      ;;
     # Hermes v0.20.0's modern TUI is launched bare and receives the brief only
     # after its structural composer-ready gate below. The CLI --reasoning flag
     # is retained for forward compatibility, while the same launch gate also
@@ -1793,18 +1827,11 @@ launch_template() {
 # of the generic "unknown harness" / "no verified launch template" fallback.
 refuse_crew_only_secondmate() {  # <harness>
   case "$1" in
-    hermes|devin)
+    hermes|devin|agy)
       echo "error: harness=$1 is verified for crewmates and scouts only; secondmate support is permanently refused" >&2
       exit 1
       ;;
   esac
-}
-
-refuse_devin_primary() {  # <harness>
-  if [ "$PRIMARY_HARNESS" = devin ] && [ "$1" = devin ]; then
-    echo "error: Devin primary cannot launch Devin crewmates or secondmates; primary support is permanently refused" >&2
-    exit 1
-  fi
 }
 
 raw_launch_omp_word_has_shell_grammar() {  # <word>
@@ -2126,7 +2153,7 @@ case "$ARG3" in
       fi
       if [ -n "$CREW_FALLBACK_HARNESS" ]; then
         case "$CREW_FALLBACK_HARNESS" in
-          claude|codex|opencode|pi|pi-signed|omp|grok|kimi|hermes|devin) ;;
+          claude|codex|opencode|pi|pi-signed|omp|grok|kimi|hermes|devin|agy) ;;
           *) echo "error: config/crew-harness-fallback names an unverified harness: $CREW_FALLBACK_HARNESS" >&2; exit 1 ;;
         esac
         CREW_MODEL_SOURCE=primary
@@ -2180,7 +2207,10 @@ case "$ARG3" in
     ;;
 esac
 
-refuse_devin_primary "$HARNESS"
+if [ "$PRIMARY_HARNESS:$HARNESS" = devin:devin ]; then
+  echo "error: Devin primary cannot launch Devin crewmates or secondmates; primary support is permanently refused" >&2
+  exit 1
+fi
 
 # config/secondmate-harness may carry optional model/effort tokens alongside the
 # harness ("<harness> [<model>] [<effort>]"). They apply only when this is a
@@ -2257,6 +2287,9 @@ if [ "$HARNESS" = hermes ]; then
       exit 1
       ;;
   esac
+fi
+if [ "$RAW_LAUNCH" -eq 0 ]; then
+  fm_backend_validate_harness_launch "$BACKEND" "$HARNESS" || exit 1
 fi
 
 if [ "$KIND" = secondmate ] && [ "$PREWALK_INTO_SET" -eq 0 ]; then
@@ -2803,7 +2836,7 @@ model_flag_for_harness() {
   local harness=$1 model=$2 effort=${3:-}
   [ -n "$model" ] && [ "$model" != default ] || return 0
   case "$harness" in
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|hermes)
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|hermes|agy)
       printf -- '--model %s ' "$(shell_quote "$model")"
       ;;
     devin)
@@ -2856,6 +2889,13 @@ effort_flag_for_harness() {
         low|medium|high|xhigh|max) printf -- '--reasoning %s ' "$(shell_quote "$effort")" ;;
       esac
       ;;
+    agy)
+      # agy accepts the full shared vocabulary, but each model supports only
+      # its own subset. The managed selection is checked before launch.
+      case "$effort" in
+        low|medium|high|xhigh|max) printf -- '--effort %s ' "$(shell_quote "$effort")" ;;
+      esac
+      ;;
     # opencode's interactive `opencode --prompt` launch has a verified --model
     # flag but no verified effort flag. Its `opencode run --variant` flag belongs
     # to a different, non-interactive launch mode, so fm-spawn does not pass it.
@@ -2887,6 +2927,24 @@ case "$LAUNCH" in
     fi
     ;;
 esac
+
+if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  AGY_BIN=$(fm_resolve_agy_binary) || exit 1
+  agy_selection=()
+  case "$MODEL" in ''|default) ;; *) agy_selection+=(--model "$MODEL") ;; esac
+  case "$EFFORT" in low|medium|high|xhigh|max) agy_selection+=(--effort "$EFFORT") ;; esac
+  if [ "${#agy_selection[@]}" -gt 0 ]; then
+    # Interactive agy can silently fall back. Print mode validates the same
+    # flags before reading the stream; EOF supplies no prompt and opens no turn.
+    # shellcheck source=bin/fm-timeout-lib.sh
+    . "$SCRIPT_DIR/fm-timeout-lib.sh"
+    if ! fm_run_timed 30 "$AGY_BIN" --print '' --input-format stream-json --output-format stream-json \
+      "${agy_selection[@]}" </dev/null >/dev/null; then
+      echo "error: agy could not verify the requested selection (model=${MODEL:-default} effort=${EFFORT:-default}); refusing launch" >&2
+      exit 1
+    fi
+  fi
+fi
 
 HERMES_BIN=
 HERMES_HOME_DIR=
@@ -4503,6 +4561,63 @@ kimi_spawn_fail() {  # <detail>
   echo "error: $1; inspect window $T" >&2
 }
 
+# agy carries its brief on the launch command, so the gate only needs proof
+# that agy itself opened the first turn: a record written by the agy-title
+# bridge (bin/fm-agy-state.sh), or its first-turn latch for a fast turn.
+# Neither the seeded fm-spawn record nor a pre-turn unknown proves a start.
+# A trust dialog that renders anyway or a missing sign-in leaves no such
+# record and fails the spawn by name. The brief may already be running
+# unsupervised by then, so the failure stops the endpoint rather than leave
+# an autonomous agent outside task control.
+agy_wait_for_lifecycle() {
+  local out side_gen latched i=0 max=${FM_AGY_READY_POLLS:-120} interval=${FM_AGY_POLL_INTERVAL:-0.5}
+  while [ "$i" -lt "$max" ]; do
+    out=$(fm_busy_record_read "$STATE_REAL" "$ID") || out=
+    case "$out" in 'busy agy-title '*) return 0 ;; esac
+    if { read -r side_gen _ latched < "$STATE_REAL/$ID.agy-state"; } 2>/dev/null \
+       && [ "$side_gen" = "$BUSY_GEN" ] && [ "$latched" = 1 ]; then
+      return 0
+    fi
+    i=$((i + 1))
+    [ "$i" -ge "$max" ] || sleep "$interval"
+  done
+  return 1
+}
+
+agy_launch_failure_detail() {
+  local pane detail='agy never reported a started turn through its lifecycle bridge'
+  pane=$(fm_backend_capture "$BACKEND" "$T" 80 "$W" 2>/dev/null || true)
+  case "$pane" in
+    *'Do you trust the contents of this project?'*)
+      detail="agy stopped on its folder-trust dialog despite the session trust for $WT"
+      ;;
+    *'invalid model selection'*)
+      detail="agy refused the requested model or effort (model=${MODEL:-default} effort=${EFFORT:-default})"
+      ;;
+  esac
+  printf '%s\n' "$detail"
+}
+
+agy_abort_launch() {
+  local detail=$1 outcome
+  if [ "$(fm_backend_agent_state "$BACKEND" "$T" 2>/dev/null)" != missing ]; then
+    fm_backend_kill "$BACKEND" "$T" 2>/dev/null || true
+  fi
+  if [ "$(fm_backend_agent_state "$BACKEND" "$T" 2>/dev/null)" = missing ]; then
+    outcome="stopped its endpoint $T"
+    if ! rm -f -- "$STATE_REAL/$ID.agy-state" "$STATE_REAL/$ID.agy-conversation.$BUSY_GEN" \
+       "$STATE_REAL/$ID.turn-ended.$SPAWN_GEN"; then
+      SPAWN_ABORT_PRESERVED=1
+      outcome="$outcome, but could not retire its bridge records; preserving its task binding"
+    fi
+  else
+    SPAWN_ABORT_PRESERVED=1
+    outcome="endpoint $T termination is unconfirmed, preserving its task binding and settings"
+  fi
+  printf 'failed: %s; %s\n' "$detail" "$outcome" >> "$STATE/$ID.status" || true
+  echo "error: $detail; $outcome" >&2
+}
+
 hermes_capture() {
   fm_backend_capture "$BACKEND" "$T" 80 "$W" 2>/dev/null || true
 }
@@ -4843,6 +4958,16 @@ if [ "$KIND" != secondmate ]; then
         }
       fi
       ;;
+    agy)
+      # Only the verified template carries the --settings file whose title
+      # command clears this seed; a raw agy launch stays unarmed and unknown.
+      if [ "$RAW_LAUNCH" -eq 0 ]; then
+        BUSY_GEN=$("$FM_ROOT/bin/fm-busy-event.sh" arm "$STATE_REAL" "$ID") || {
+          echo "error: failed to arm the busy-state contract for $ID" >&2
+          exit 1
+        }
+      fi
+      ;;
     kimi*)
       # Standalone Kimi stays unknown until fm_busy_kimi_verified opens on a
       # live-verified installed version (bin/fm-busy-lib.sh owns the gate and
@@ -5143,6 +5268,44 @@ EOF
       printf '%s\n' "${auth_file##*/}" > "$STATE/$ID.devin-turnend-token"
       printf 'token=%s\n' "${auth_file##*/}" > "$WT/.fm-devin-turnend"
       exclude_path '.fm-devin-turnend'
+      ;;
+    agy)
+      # Session-only agy settings (bin/fm-agy-state.sh owns the bridge
+      # contract). trustedWorkspaces names the exact worktree in its logical
+      # and resolved forms: agy 1.5.21 trusts exact paths only, so a parent
+      # entry still shows the folder-trust dialog, and an entry passed through
+      # --settings is never written to the captain's own settings.json. The
+      # title command is the agy-title busy writer and turn-end publisher.
+      # The feedback survey and artifact-review waits are turned off because
+      # either would park an unattended worker on a human prompt.
+      if [ "$RAW_LAUNCH" -eq 0 ]; then
+        wt_resolved=$(cd "$WT" && pwd -P) || wt_resolved=$WT
+        agy_title_cmd="bash $(shell_quote "$FM_ROOT/bin/fm-agy-state.sh") $(shell_quote "$STATE_REAL") $(shell_quote "$ID") $(shell_quote "$BUSY_GEN") $(shell_quote "$SPAWN_GEN")"
+        AGY_SETTINGS_PATH="$STATE_REAL/$ID.agy-settings.json"
+        old_umask=$(umask); umask 077
+        jq -n --arg wt "$WT" --arg wt_resolved "$wt_resolved" --arg title "$agy_title_cmd" '{
+          trustedWorkspaces: ([$wt, $wt_resolved] | unique),
+          title: {command: $title},
+          showFeedbackSurvey: false,
+          artifactReviewPolicy: "always-proceed"
+        }' > "$STATE_REAL/$ID.agy-settings.json" || {
+          umask "$old_umask"
+          echo "error: refusing agy spawn because its session settings could not be written" >&2
+          exit 1
+        }
+        umask "$old_umask"
+        agy_brief_path="$STATE_REAL/$ID.agy-brief.md"
+        if [ -d "$agy_brief_path" ] || ! agy_brief_tmp=$(umask 077; mktemp "$agy_brief_path.XXXXXX"); then
+          echo "error: refusing agy spawn because its private brief could not be staged" >&2
+          exit 1
+        fi
+        if ! cat -- "$BRIEF_REAL" > "$agy_brief_tmp" || ! mv -f -- "$agy_brief_tmp" "$agy_brief_path"; then
+          rm -f -- "$agy_brief_tmp"
+          echo "error: refusing agy spawn because its private brief could not be published" >&2
+          exit 1
+        fi
+        AGY_BRIEF_PATH=$agy_brief_path
+      fi
       ;;
     kimi*)
       # Kimi's Stop hook is global, but it is inert unless cwd contains this
@@ -5469,6 +5632,11 @@ LAUNCH=${LAUNCH//__PITURNEND__/$sq_piturnend}
 LAUNCH=${LAUNCH//__PIWATCH__/$sq_piwatch}
 LAUNCH=${LAUNCH//__OPINPUT__/$sq_opinput}
 LAUNCH=${LAUNCH//__DEVINCONFIG__/"$(shell_quote "$STATE_REAL/$ID.devin-config.json")"}
+if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  LAUNCH=${LAUNCH//__AGYSETTINGS__/"$(shell_quote "$AGY_SETTINGS_PATH")"}
+  LAUNCH=${LAUNCH//__AGYBRIEF__/"$(shell_quote "$AGY_BRIEF_PATH")"}
+  LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"}
+fi
 LAUNCH=${LAUNCH//__HERMESWORKTREE__/$sq_hermes_worktree}
 LAUNCH=${LAUNCH//__HERMESRESUMEFLAG__/$HERMESRESUMEFLAG}
 # Crewmate panes are created by a long-lived tmux/herdr daemon that does not
@@ -5717,6 +5885,9 @@ spawn_write_launch_script() {  # <command> -> prints typed line
   printf '%s' "$typed"
 }
 LAUNCH_TYPED=$(spawn_write_launch_script "$LAUNCH") || exit 1
+if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  AGY_LAUNCH_PENDING=1
+fi
 if [ "$BACKEND" = herdr ]; then
   spawn_send_text_line "$T" "$LAUNCH_TYPED" || {
     echo "error: Herdr launch pane did not reach a proven idle shell; refusing to submit $HARNESS" >&2
@@ -5943,6 +6114,12 @@ if [ "$HARNESS" = kimi ]; then
     exit 1
   fi
 fi
+if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  if ! agy_wait_for_lifecycle; then
+    AGY_ABORT_DETAIL=$(agy_launch_failure_detail)
+    exit 1
+  fi
+fi
 if [ "$KIND" = secondmate ] && [ "${FM_SKIP_SECONDMATE_INHERIT:-0}" != 1 ]; then
   if ! fm_config_reread_discard_pending "$PROJ_ABS" "$ID" "$FM_HOME"; then
     if fm_config_reread_quarantine_pending "$PROJ_ABS" "$ID" "$FM_HOME"; then
@@ -6033,9 +6210,14 @@ if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -eq 0 ]; then
   # The provisional record is now committed: the abort path must not roll it
   # back, and teardown owns it from here.
   SPAWN_FRESH_COMMIT_PENDING=0
+  AGY_LAUNCH_PENDING=0
+  AGY_SETTINGS_PATH=
+  AGY_BRIEF_PATH=
 fi
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
-  if [ "$RELAUNCH" -eq 0 ]; then
+  if [ "$AGY_LAUNCH_PENDING" = 1 ]; then
+    AGY_ABORT_DETAIL="task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR)"
+  elif [ "$RELAUNCH" -eq 0 ]; then
     if spawn_fresh_commit_rollback; then
       echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed so no worker is left that the backlog does not own - close out endpoint $T and local copy $WT by hand, then re-run the spawn" >&2
     else
