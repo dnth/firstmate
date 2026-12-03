@@ -560,7 +560,7 @@ The supervised Herdr trial used agy 1.5.21 and verified the lifecycle and sessio
 The later 1.5.22 `/swarm` probe called `invoke_subagent`, which the existing delegation guard blocks.
 The literal `swarm` stem rests on upstream evidence from agy 1.5.18 and 1.5.19 and the local classification test.
 The accepted verification record has no live observation of the literal `swarm` tool or tmux's `agy` → `alive` verdict against the installed agy version.
-The primary refusal was exercised only with a portable stand-in.
+The primary refusal has accepted portable-only coverage through the innermost ancestry check, spawn, session lock, and session startup, using a copy of Bash named `agy`.
 Agy can update itself in the background, so rerun the opt-in live guard after an update.
 [Runtime verification](../../../docs/verification/runtime-backends.md#agy-crew-lifecycle) records the commands and observed output.
 

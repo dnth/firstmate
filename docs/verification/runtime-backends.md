@@ -1724,7 +1724,8 @@ bin/fm-teardown.sh agyship1 --force
 10. `fm-control.sh <id> relaunch --note '...'` printed `relaunched <id> harness=agy from=agy ...`, rewrote the settings with the new busy generation, and the fresh worker appended the note's status line;
 11. `fm-spawn.sh <id> --harness agy --secondmate` refused with `harness=agy is verified for crewmates and scouts only; secondmate support is permanently refused`.
 
-The primary refusal was exercised by the portable test running `fm-spawn.sh` under a copy of Bash named `agy`.
+The accepted evidence for primary refusal is portable only: a copy of Bash named `agy` exercises the innermost-ancestry check in `fm-harness.sh`, the spawn refusal in `fm-spawn.sh`, the session-lock refusal in `fm-lock.sh`, and its startup caller `fm-session-start.sh`.
+The live trial did not start a Firstmate primary inside agy.
 The supervised trial exercised the secondmate refusal.
 In the lab, `ps -o comm=` reported `agy`, and Herdr process-info reported the name `agy` and argv[0] `/home/dnth/.local/bin/agy`.
 Firstmate accepts this narrower verification record. The tmux classifier's `agy` → `alive` branch and the literal `swarm` delegation stem were not observed live against the installed agy version.

@@ -82,12 +82,17 @@ fm_composer_agy_frame_state() {  # <styled-pane> [one-based-cursor-row]
       width = length(row)
       if (width && gsub(/─/, "", row) && row == "") {
         rule[NR] = width
-        if (width > widest) widest = width
+        closing_width = width
       }
     }
     END {
       for (i = 1; i <= NR; i++) {
-        if (!(i in rule) || rule[i] != widest) continue
+        if (!(i in rule)) continue
+        if (rule[i] > closing_width) {
+          if (prompt[i + 1]) wider_open[rule[i]] = 1
+          else delete wider_open[rule[i]]
+        }
+        if (rule[i] != closing_width) continue
         if (opening) {
           if (closing) exit
           closing = i
@@ -97,6 +102,7 @@ fm_composer_agy_frame_state() {  # <styled-pane> [one-based-cursor-row]
           opening = i
         }
       }
+      for (width in wider_open) exit
       if (closing && (!cursor || (opening < cursor && cursor < closing)))
         print opening, closing - opening - 1
     }

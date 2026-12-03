@@ -21,8 +21,7 @@ command -v agy >/dev/null 2>&1 || { echo "not ok - agy: the agy CLI is not insta
 for tool in tmux jq; do
   command -v "$tool" >/dev/null 2>&1 || { echo "not ok - agy: $tool is required" >&2; exit 1; }
 done
-VERSION=$(agy --version 2>/dev/null | head -1)
-[ -n "$VERSION" ] || VERSION=unknown
+VERSION=unknown
 fail() { echo "not ok - agy $VERSION: $1" >&2; exit 1; }
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-agy-live.XXXXXX") || fail "could not create a scratch directory"
@@ -45,6 +44,13 @@ git -C "$repo" -c user.name='Firstmate Live' -c user.email='live@example.invalid
 repo=$(cd "$repo" && pwd -P)
 state=$(cd "$state" && pwd -P)
 captain_settings="$HOME/.gemini/antigravity-cli/settings.json"
+settings_snapshot="$TMP/captain-settings.before"
+if [ -e "$captain_settings" ] || [ -L "$captain_settings" ]; then
+  [ -f "$captain_settings" ] && cp -- "$captain_settings" "$settings_snapshot" \
+    || fail "could not snapshot the captain's agy settings"
+fi
+VERSION=$(agy --version 2>/dev/null | head -1)
+[ -n "$VERSION" ] || VERSION=unknown
 
 gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$id") || fail "could not arm the busy-state contract"
 spawn_gen=s-live
@@ -179,10 +185,6 @@ jq -es --argjson first "$first_payloads" '
   .[$first:] | last | .turn_end and .payload.agent_state == "idle" and (.payload.task_count // 0) == 0
 ' "$payload_log" >/dev/null || fail "agy did not publish a turn end on the final settled idle callback"
 
-if [ -f "$captain_settings" ] && jq -e --arg wt "$repo" '(.trustedWorkspaces // []) | index($wt)' "$captain_settings" >/dev/null 2>&1; then
-  fail "the session-only trust was written into $captain_settings"
-fi
-
 tmux -L "$SOCK" set-option -w -t live remain-on-exit on || fail "could not retain agy's exit output"
 tmux -L "$SOCK" send-keys -t live -l '/exit'
 sleep 1
@@ -193,6 +195,12 @@ for _ in $(seq 1 30); do
   sleep 0.5
 done
 [ "$exited" = 1 ] || fail "/exit did not stop agy"
+if [ -f "$settings_snapshot" ]; then
+  [ -f "$captain_settings" ] && cmp -s "$settings_snapshot" "$captain_settings" \
+    || fail "the captain's agy settings changed or disappeared"
+elif [ -e "$captain_settings" ] || [ -L "$captain_settings" ]; then
+  fail "agy created a settings file that was absent before launch"
+fi
 conversation=$(cat "$state/$id.agy-conversation.$gen" 2>/dev/null) || fail "the bridge kept no conversation id for generation $gen"
 [ -n "$conversation" ] || fail "the bridge kept an empty conversation id"
 pane=$(tmux -L "$SOCK" capture-pane -p -t live -S -60) || fail "could not read agy's exit output"

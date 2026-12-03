@@ -686,10 +686,18 @@ test_agy_framed_composer_reads_structurally() {
 }
 
 test_agy_outer_frame_keeps_multiline_drafts_pending() {
-  local dir fb styled rule draft cursor
+  local dir fb styled rule draft cursor scrollback
   dir="$TMP_ROOT/outer-frame"
   fb=$(make_composer_fakebin "$dir")
   styled="$dir/styled.txt"
+  scrollback=$(printf '─%.0s' {1..100})
+  rule=$(printf '─%.0s' {1..80})
+  printf '%s\nEarlier output\n%s\n>\n%s\n? for shortcuts\n' "$scrollback" "$rule" "$rule" > "$styled"
+  assert_equals empty "$(composer_state "$fb" "$styled" 3 agy)" "tmux used an earlier transcript rule as the composer width"
+  assert_equals empty "$(herdr_composer_state "$styled" agy)" "Herdr used an earlier transcript rule as the composer width"
+  printf '%s\n> first line\n%s\n>\n%s\n' "$scrollback" "$rule" "$rule" > "$styled"
+  assert_equals unknown "$(composer_state "$fb" "$styled" 3 agy)" "tmux trusted a narrower frame inside an unfinished wider frame"
+  assert_equals unknown "$(herdr_composer_state "$styled" agy)" "Herdr trusted a narrower frame inside an unfinished wider frame"
   rule='────────────────────────────────────────'
   for draft in $'> first line\n| task |' $'> first line\n──\n>\n──' $'> first line\n2\n3\n4\n5\n6\n7\n8\n9\n10'; do
     printf '%s\n%s\n%s\n? for shortcuts\n' "$rule" "$draft" "$rule" > "$styled"
