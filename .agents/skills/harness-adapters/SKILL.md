@@ -46,10 +46,7 @@ OMP primary detection and lock liveness follow the distinct launch-bound identit
 That probe stops at the innermost harness ancestor, so an agent of another harness started from OMP's bash tool keeps its own identity instead of inheriting the OMP primary's.
 Within the Pi family, only the exact launch-boundary marker `FM_PI_HARNESS=pi-signed` alongside `PI_CODING_AGENT=true` selects the signed identity; unmarked shared launcher ancestry remains `pi`.
 `bin/fm-harness.sh crew` resolves the effective crewmate harness from `config/crew-harness` (absent or `default` -> own).
-The configured crew-only `hermes`, `devin`, and `agy` identities resolve through that same path, but none is a verified primary or secondmate identity.
-`bin/fm-harness.sh secondmate` resolves the secondmate-launch harness through the chain `config/secondmate-harness` -> `config/crew-harness` -> own, so an unset `config/secondmate-harness` matches the crew harness.
-The one exception is a crew-only harness: `config/crew-harness: hermes`, `devin`, or `agy` is filtered out of that implicit chain and resolution continues to own-harness detection, because no verified secondmate launch template serves it.
-An explicit `config/secondmate-harness: hermes`, `devin`, or `agy` still resolves verbatim and is refused at the spawn kind boundary.
+[Harness support in the configuration guide](../../../docs/configuration.md#harness-support) owns the crew-only limits and secondmate fallback.
 `bin/fm-spawn.sh` uses `crew` mode for a crewmate/scout launch and `secondmate` mode for a `--secondmate` launch, re-resolving on every spawn so the split is durable across respawns; an explicit per-spawn harness arg overrides either.
 On `unknown`, ask the captain instead of guessing.
 A captain override always beats detection.
@@ -140,7 +137,7 @@ The supported launch-profile flags below are verified locally; each row records 
 | opencode | `--model <provider/model>` | none for firstmate's interactive launch | Verified on opencode 1.17.6. `opencode run` has `--variant`, but firstmate launches the interactive `opencode --prompt` path, which has no verified effort flag. |
 | kimi | `--model <model>` | none | Verified 2026-07-25 on Kimi Code CLI 0.29.1. |
 | hermes | `--model <model>` | `--reasoning <low\|medium\|high\|xhigh\|max>` plus session-scoped `/reasoning` | Verified 2026-08-25 on Hermes Agent v0.20.0; the TUI launcher drops the CLI value, so spawn applies the session command too. Hermes additionally accepts none/minimal/ultra, but those are outside Firstmate's shared effort vocabulary. |
-| agy | `--model <family>` such as `gemini-4-neon` | `--effort <low\|medium\|high\|xhigh\|max>` | Verified 2026-12-02 on agy 1.5.21. `agy models` lists one suffixed id per supported level (`gemini-4-neon-low` through `-xhigh`; Claude and Carbon families stop at `high`; no family lists `max`). A family id plus `--effort` and a suffixed id alone both work; agy refuses an unsupported level (`has no "xhigh" effort`) or a suffix that conflicts with `--effort` at launch, so spawn passes the value through and the lifecycle gate fails the spawn by name. |
+| agy | `--model <id>` | `--effort <low\|medium\|high\|xhigh\|max>` | Check the current catalog and [agy profile rules](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson). |
 
 The concrete `harness` field owns adapter identity independently of the model provider: `harness=pi` with `model=xai/grok-*` is Pi using xAI, not `harness=grok`, and does not require Grok CLI login; `harness=grok` remains the standalone Grok Build CLI adapter.
 Ordinary dispatch does not resolve that split in shell: establish which credential store a tuple reads from the discovery surfaces below plus `quota-axi auth --json`'s per-provider sources, and show that reasoning rather than inferring it from a harness, model, or source name.
@@ -556,17 +553,12 @@ A spawn that finds `state/<id>.hermes-session` present but carrying no usable re
 ## agy (CREWMATE/SCOUT ONLY; VERIFIED 2026-12-02, Antigravity CLI 1.5.21)
 
 This adapter ports upstream `kunchenguid/firstmate#4200` (the agy worker and scout adapter) and `kunchenguid/firstmate#8838` (the `swarm` delegation stem); upstream's later primary and secondmate promotion is not part of this fork.
-The supervised Herdr trial used agy 1.5.21 and verified the lifecycle and session-only trust mechanisms below.
-The later 1.5.22 `/swarm` probe called `invoke_subagent`, which the existing delegation guard blocks.
-The literal `swarm` stem rests on upstream evidence from agy 1.5.18 and 1.5.19 and the local classification test.
-The accepted verification record has no live observation of the literal `swarm` tool or tmux's `agy` → `alive` verdict against the installed agy version.
-The primary refusal has accepted portable-only coverage through the innermost ancestry check, spawn, session lock, and session startup, using a copy of Bash named `agy`.
 Agy can update itself in the background, so rerun the opt-in live guard after an update.
-[Runtime verification](../../../docs/verification/runtime-backends.md#agy-crew-lifecycle) records the commands and observed output.
+[Runtime verification](../../../docs/verification/runtime-backends.md#agy-crew-lifecycle) records the supervised Herdr trial, the opt-in tmux guard, and their coverage limits.
 
 | Fact | Value |
 |---|---|
-| Binary | Absolute `agy` resolved from `PATH`; spawn refuses before any endpoint exists when it is absent. The live process name is exactly `agy`. The runtime verification record distinguishes this observation from the tmux liveness branch and the portable primary refusal. |
+| Prerequisites | See [harness support](../../../docs/configuration.md#harness-support) for the supported backends and sign-in requirement. |
 | Launch | `agy --dangerously-skip-permissions --settings state/<id>.agy-settings.json [--model <id>] [--effort <level>] --prompt-interactive "<encoded brief pointer>"` with inherited `CLAUDECODE`, `PI_CODING_AGENT`, `GROK_AGENT`, and `FM_PI_HARNESS` cleared. The first turn reads a private copy at `state/<id>.agy-brief.md`. |
 | Autonomy | `--dangerously-skip-permissions`; tool calls, network commands, and writes outside the worktree such as the status file run without a prompt. |
 | Trust dialog | A fresh worktree stops on `Do you trust the contents of this project?`. agy trusts exact paths only, so neither the captain's home-directory entry nor a parent directory covers a worktree. The session settings name the exact worktree in `trustedWorkspaces`, which removes the dialog and is never saved to `~/.gemini/antigravity-cli/settings.json`. |
@@ -576,7 +568,7 @@ Agy can update itself in the background, so rerun the opt-in live guard after an
 | Composer | A `>` row framed by full-width `─` rules, showing `Auto mode: edits & safe commands auto-approved (shift+tab to cycle)` until the first typed input. The tmux and Herdr readers recognize the styled placeholder inside agy's frame. Firstmate requires a proven-empty composer before typing a command. Herdr also uses its native `agy` status to confirm typed submits. |
 | Steering | Firstmate rings the inbox doorbell only when the composer is proven empty. If agy is busy when the doorbell arrives, it can queue the input (`Press up to edit queued messages`) for a new turn. |
 | Interrupt | Single Escape; agy prints `Interrupted · What should Antigravity CLI do instead?`, the bridge records idle, and the composer stays empty. |
-| Exit | `/exit`; one Enter selects it from the slash popup, agy returns the pane to its shell, and prints `agy --conversation=<id>`. |
+| Exit | Submit `/exit` with one Enter. Agy returns the pane to its shell and prints `agy --conversation=<id>`. See the [typed exit verification](../../../bin/fm-send.sh) when sending through Firstmate. |
 | Resume | Use the conversation ID printed on exit with `agy --conversation=<id>`, or use the ID from the saved `state/<id>.agy-conversation.<busy-gen>` pointer for that session. For a manual transcript check, run without `--settings` or supply a fresh trust-only settings object. Reusing the task's settings can route callbacks to its live worker. For supervised recovery, run `fm-control.sh <id> relaunch` to start a fresh conversation carrying the recovery note. Relaunching a raw agy probe requires an explicit `--harness` choice. `--continue` (`-c`) resumes the most recent conversation in the current working directory. |
 | Skill invocation | `/<skill>`, for example `/no-mistakes`; skills under `~/.agents/skills` are discovered. |
 | Env marker | None. Tool processes inherit the launcher's `AGENT=1` and get `~/.gemini/antigravity-cli/bin` prepended to `PATH`, and neither is an identity, so detection is the anchored ancestry name `agy`. |
@@ -587,7 +579,6 @@ The bridge keeps that state busy and publishes no turn end, so supervision does 
 States the trial never exercised, such as `reviewing` and `error`, record unknown rather than idle.
 The session settings also set `artifactReviewPolicy` to `always-proceed` and `showFeedbackSurvey` to false so neither human prompt can park an unattended worker.
 The title command's output becomes the terminal title, `fm-<id>`, which Herdr reports as the pane's `terminal_title`.
-quota-axi does not report the agy subscription yet, so typed dispatch requires an explicit `provider` on every agy profile.
-A signed-in Google account is a precondition, and the 1.5.21 headless probe still authenticated with an empty HOME.
+See [dispatch profile requirements](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson) for the explicit agy provider field.
 Color-scheme and data-collection consent screens appear when the selected home has unfinished onboarding.
 Resolve credential or onboarding blockers outside the worker pane.

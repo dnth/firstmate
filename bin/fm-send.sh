@@ -41,6 +41,9 @@
 # Harness-native slash commands, Codex dollar invocations, explicit backend
 # targets, and keys use the typed plane. The line is typed once and Enter is
 # retried without retyping until the backend confirms or stays inconclusive.
+# For a resolved agy task, a typed text submission requires a proven-empty
+# composer. Its typed /exit also requires an owned, live endpoint and
+# confirms that it stopped while the recorded spawn generation still matches.
 # For an OMP or Hermes typed target, a confirmed idle submit must also start a
 # real turn before a bounded deadline. OMP uses the monotonic
 # FM_SEND_TURNSTART_TIMEOUT deadline (default 1 second, maximum 3 seconds),

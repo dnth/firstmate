@@ -1618,6 +1618,9 @@ Model and effort selection, run as `agy -p 'Reply with exactly the word PONG and
 --effort bogus                            invalid --effort "bogus" (valid: low, medium, high, xhigh, max)
 ```
 
+These outputs establish the vendor's selection rules in print mode.
+The current managed launch uses an empty stream for its [selection preflight](../../bin/fm-spawn.sh), whose refusal path is covered by the [portable agy regression](../../tests/fm-agy-harness.test.sh).
+
 `agy models` (run in a scratch directory, exit 0) printed exactly:
 
 ```text

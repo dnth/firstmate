@@ -54,10 +54,8 @@ set -u
 
 # Lowercase substrings that mark a tool name as delegation-shaped: it creates
 # work, an agent, a schedule, or an isolated workspace that firstmate would not
-# know about. The `swarm` stem comes from upstream kunchenguid/firstmate#8838
-# (agy 1.5.18 and 1.5.19) and is covered by the local classification test.
-# The local 1.5.22 /swarm probe invoked `invoke_subagent`, already covered by
-# the existing stems. The accepted record has no live observation of the\n# literal `swarm` tool against the installed agy version.
+# know about. The `swarm` stem comes from upstream kunchenguid/firstmate#8838.
+# See docs/verification/runtime-backends.md for the agy probe and its limits.
 # This list is the single owner of the shipped classification.
 DELEGATION_STEMS='agent subagent task workflow cron schedul worktree delegate spawn dispatch handoff remote sendmessage monitor swarm'
 
