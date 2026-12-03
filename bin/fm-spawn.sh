@@ -1038,7 +1038,7 @@ spawn_remote_secondmate() {
   return 0
 }
 
-"$FM_ROOT/bin/fm-harness.sh" refuse-agy-primary || exit 1
+"$SCRIPT_DIR/fm-harness.sh" refuse-agy-primary || exit 1
 if [ "$KIND" = secondmate ]; then
   if spawn_remote_secondmate "${POS[0]:-}"; then
     exit 0

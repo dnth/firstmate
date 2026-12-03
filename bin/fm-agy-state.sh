@@ -49,7 +49,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
 payload=$(cat 2>/dev/null) || exit 0
-fields=$(jq -cs '
+state_json=$(jq -cs '
   if length == 1 and (.[0] | type == "object") then .[0] else {} end |
   {
     state: (.agent_state |
@@ -63,10 +63,10 @@ fields=$(jq -cs '
       elif . < 0 or floor != . then "invalid"
       elif . == 0 then "zero" else "positive" end)
   }
-' <<< "$payload" 2>/dev/null) || fields='{}'
-agent_state=$(jq -r '.state // "unverified"' <<< "$fields")
-conversation=$(jq -r '.conversation // ""' <<< "$fields")
-tasks=$(jq -r '.tasks // "invalid"' <<< "$fields")
+' <<< "$payload" 2>/dev/null) || state_json='{}'
+agent_state=$(jq -r '.state // "unverified"' <<< "$state_json")
+conversation=$(jq -r '.conversation // ""' <<< "$state_json")
+tasks=$(jq -r '.tasks // "invalid"' <<< "$state_json")
 [ "$(fm_busy_current_gen "$STATE" "$ID")" = "$GEN" ] || exit 0
 umask 077
 
