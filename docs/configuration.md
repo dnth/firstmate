@@ -546,7 +546,7 @@ Per rule, `when` and `use` are required.
 Both `use` and the optional top-level `default` accept either one profile object or a non-empty array of profile objects.
 The single-object form stays fully backward-compatible, and every profile needs `harness`.
 Profile `model`, `effort`, `prewalk_into`, `quota_scope`, and `peak_pricing` fields and rule `why` are optional.
-Rule `approval`, `min_confidence`, and `floor`, and profile `provider`, `quota_scope`, `floor`, and `peak_pricing` are optional declarations that only [typed dispatch resolution](#typed-dispatch-resolution-env-typesafe_api_key) applies in code; without that opt-in they are inert, and firstmate's own intake reads them as ordinary hints.
+Rule `approval`, `min_confidence`, and `floor`, and profile `provider`, `floor`, and `peak_pricing` are optional declarations that only [typed dispatch resolution](#typed-dispatch-resolution-env-typesafe_api_key) applies in code; without that opt-in they are inert, and firstmate's own intake reads them as ordinary hints.
 The resolver supplies the fixed neutral Choice option `No listed rule applies to this task.` for work that matches no listed rule.
 `approval` accepts only `"captain"` and means a task the rule matches is never dispatched from the tool's answer alone.
 `min_confidence` is a number from 0 through 1 that the rule's own probability in the answer must reach, in place of the resolver's global 0.6 floor on the answer's confidence; set it high on a rule whose wrong pick is costly and low on a rule that is a safe runner-up.
@@ -557,10 +557,10 @@ A profile `provider` optionally names the quota-axi provider family whose rows a
 The opted-in resolver has authoritative single-provider mappings for `claude`, `codex`, `grok`, `kimi`, `hermes`, and `devin`; every other dispatch-verified harness must declare `provider` explicitly on each profile: the multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and `agy`, whose subscription quota-axi reports under provider `agy` with its own pool scopes such as `gemini` and `claude_gpt`.
 Its single-provider table is owned by `bin/fm-quota-axi-lib.sh` and is separate from the model-prefix resolution in `fm_quota_provider_for_profile`, so typed-resolution additions cannot alter no-key routing.
 The resolver returns an actionable configuration error before any request when such a profile omits `provider`.
-A profile `quota_scope` names one quota-axi scope that profile spends, for a provider whose headroom is reported only under a pool name rather than `all_models`, a model, or a product, such as agy's `gemini` pool.
+A profile `quota_scope` tells typed dispatch resolution which quota-axi pool the profile spends, such as agy's `gemini` pool.
 When present, rows for that profile's provider with exactly that scope join the rows the resolver already applies, and the candidate is ranked on all of them exactly like any other applicable row, including floors, `spendPriority`, runway, and evidence bounds.
 The declaration is explicit: nothing is inferred from a harness or model name, and a profile without the field applies only `all_models`, `all_products`, `model:<model>`, and `product:<model>` rows as before.
-A malformed `quota_scope`, meaning anything other than a non-empty string, is an actionable configuration error.
+Bootstrap validates `quota_scope` as a non-empty string whenever it is present, regardless of whether typed resolution is active.
 A profile `floor` contains `scope` and `min_percent`, always uses that profile's provider, and makes that one candidate ineligible below `min_percent` on the named scope.
 An absent or unknown named row also makes the candidate unrankable and is reported as an unverifiable floor, not as a known shortfall.
 A profile `peak_pricing` declares when that provider costs more and how much more, and only typed dispatch resolution applies it.
@@ -601,7 +601,8 @@ See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a star
 When the file exists, bootstrap validates it with `jq`.
 Valid files stay silent by default; with `FM_BOOTSTRAP_VERBOSE_FACTS=1`, bootstrap emits `BOOTSTRAP_INFO: crew dispatch active config/crew-dispatch.json`, one `BOOTSTRAP_INFO:` fact per rule, and one fact for the optional default profile set.
 Malformed JSON, an empty or malformed rule/default array, an unverified harness, an effort value unsupported by that harness, or `prewalk_into` on a non-OMP profile is reported as `CREW_DISPATCH: invalid config/crew-dispatch.json - ...`; missing `jq` is reported through the normal `MISSING: jq` install-consent flow.
-While typed resolution is active, malformed `approval`, `min_confidence`, `floor`, `peak_pricing`, `quota_scope`, and present `provider` declarations receive the same diagnostic; without the key those inert declarations preserve the pre-existing bootstrap behavior.
+Malformed `quota_scope` declarations receive the same diagnostic with or without the typed key.
+While typed resolution is active, malformed `approval`, `min_confidence`, `floor`, `peak_pricing`, and present `provider` declarations receive the same diagnostic; without the key those inert declarations preserve the pre-existing bootstrap behavior.
 While the file remains present, no crewmate or scout spawn may proceed without an explicit resolved harness; malformed configuration must be reported and corrected rather than selected around.
 Secondmate homes inherit this file from the primary, so a secondmate's own crewmates apply the same dispatch profile behavior.
 

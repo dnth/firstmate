@@ -1179,7 +1179,7 @@ crew_dispatch_validate() {
     elif $typed and ([(.rules // [])[]? | select(has("floor") and floor_bad(.floor; true))] | length > 0) then "rule floor needs scope, min_percent 0..100, and provider matching ^[a-z0-9]+(-[a-z0-9]+)*\\z"
     elif $typed and (pricing_problems([(.rules // [])[]? | profiles(.use?)[]?]) | length > 0) then
       (pricing_problems([(.rules // [])[]? | profiles(.use?)[]?]) | first)
-    elif $typed and ([(.rules // [])[]? | profiles(.use?)[]? | select(has("quota_scope") and ((.quota_scope | type) != "string" or (.quota_scope | length) == 0))] | length > 0) then "use profile quota_scope must be a non-empty string when present"
+    elif any((.rules // [])[]? | profiles(.use?)[]?; has("quota_scope") and ((.quota_scope | type) != "string" or (.quota_scope | length) == 0)) then "use profile quota_scope must be a non-empty string when present"
     elif [(.rules // [])[]? | select(has("select") and ((.select? | type) != "string" or (.select | length) == 0))] | length > 0 then "select must be a non-empty string"
     elif [(.rules // [])[]? | .select? // empty | select(. != "quota-balanced")] | length > 0 then
       "unknown select: " + ([ (.rules // [])[]? | .select? // empty | select(. != "quota-balanced") ] | unique | join(", "))
@@ -1194,7 +1194,7 @@ crew_dispatch_validate() {
     elif $typed and has("default") and malformed_profile_floors([profiles(.default)[]?]) then "default profile floor needs scope and min_percent 0..100"
     elif $typed and has("default") and (pricing_problems([profiles(.default)[]?]) | length > 0) then
       (pricing_problems([profiles(.default)[]?]) | first)
-    elif $typed and has("default") and ([profiles(.default)[]? | select(has("quota_scope") and ((.quota_scope | type) != "string" or (.quota_scope | length) == 0))] | length > 0) then "default profile quota_scope must be a non-empty string when present"
+    elif has("default") and any(profiles(.default)[]?; has("quota_scope") and ((.quota_scope | type) != "string" or (.quota_scope | length) == 0)) then "default profile quota_scope must be a non-empty string when present"
     else
       (configured_profiles
         | map(.harness)

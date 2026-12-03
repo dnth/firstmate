@@ -648,7 +648,9 @@ cat > "$SCOPED_RULES" <<'JSON'
 JSON
 cp "$SCOPED_RULES" "$RULES"
 reset_log
-write_response "$RESPONSE" rule_1 0.95
+cat > "$RESPONSE" <<'JSON'
+{"model":"jev-1.13.0","answers":{"rule":{"type":"choice","choice":"rule_1","confidence":0.95,"probabilities":{"rule_1":0.95,"default":0.05}}},"usage":{"input_tokens":100,"output_tokens":60}}
+JSON
 TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$SCOPED_QUOTA" run code out err "$BRIEF"
 assert_contains "$out" '  status: clear' "a scoped agy candidate can win a mixed array"
 assert_contains "$out" 'candidate: agy:gemini-4-neon  provider=agy  scope=gemini  remaining=93%  spendPriority=0.98  runway=projected_exhaustion  -> eligible' "the declared scope is the agy candidate's ranking evidence"

@@ -69,14 +69,7 @@
 #   override is test-only, malformed values exit 2, and unset means the system
 #   UTC clock.
 #
-# Quota scopes: docs/configuration.md "Crew dispatch profiles" owns the optional
-#   profile `quota_scope`. A profile that declares it also applies every row for
-#   its provider with exactly that scope, beside all_models, all_products, and
-#   its exact model or product row; those rows feed the same floors,
-#   spendPriority, runway, and evidence bounds as any other applicable row.
-#   Nothing is inferred from a harness or model name: without the field the
-#   applicable set is unchanged. A non-string or empty value is malformed
-#   configuration (exit 2).
+# Quota scopes: see `quota_scope` in docs/configuration.md "Crew dispatch profiles".
 #
 # Quota snapshot versions: quota-axi --json schemaVersion 5 and 6 are accepted
 #   (fm_quota_json_valid owns the check); any other version is refused as an
