@@ -774,10 +774,20 @@ Run from the repository root with OMP 19.4.1.
 ```sh
 (
 set -e
+OMP=$(command -v omp)
 LAB=$(mktemp -d)
 P="$LAB/project"
-mkdir -p "$P/.omp/extensions/lib" "$P/sessions"
+mkdir -p "$LAB/home" "$P/.omp/extensions/lib" "$P/sessions"
 cp -R .omp/extensions/lib/compact-adviser "$P/.omp/extensions/lib/"
+cat > "$LAB/config.yml" <<'YAML'
+startup:
+  checkUpdate: false
+  setupWizard: false
+update:
+  auto: false
+marketplace:
+  autoUpdate: 'off'
+YAML
 cat > "$P/.omp/extensions/lab-card.ts" <<'TS'
 import { writeFileSync } from "node:fs";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
@@ -799,12 +809,12 @@ export default function (omp: ExtensionAPI): void {
   });
 }
 TS
-SOCK=card-lab-$$
-tmux -L "$SOCK" new-session -d -s lab -x 200 -y 45 -c "$P" \
-  env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" \
+HOME="$LAB/home" tmux -f /dev/null -S "$LAB/t" new-session -d -s lab -x 200 -y 45 -c "$P" \
+  env -i HOME="$LAB/home" TMPDIR="$LAB" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" \
   TERM=xterm-256color LANG="$LANG" SHELL=/bin/bash CARD_LAB="$LAB" \
-  omp --no-extensions -e "$P/.omp/extensions/lab-card.ts" --session-dir "$P/sessions"
-trap 'tmux -L "$SOCK" kill-server 2>/dev/null || true' EXIT
+  "$OMP" --config "$LAB/config.yml" --offline --no-extensions --no-skills \
+  --no-rules --no-context-files -e "$P/.omp/extensions/lab-card.ts" --session-dir "$P/sessions"
+trap 'tmux -S "$LAB/t" kill-server 2>/dev/null || true' EXIT
 for i in $(seq 1 40); do [ -s "$LAB/rows.txt" ] && break; sleep 0.5; done
 rows=$(cat "$LAB/rows.txt")
 printf '%s\n' "$rows"
