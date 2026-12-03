@@ -16,8 +16,10 @@
 //     deliverAs variant enters model context (captain-resolved contract).
 //   - Automatic compaction is not ported: mode "auto" is rejected by config
 //     validation and no code path calls ctx.compact().
-//   - The Pi >=0.82 version gate is dropped; the adapter targets the verified
-//     OMP 18.2.6 extension API.
+//   - The Pi >=0.82 version gate is dropped. The adapter was verified against
+//     OMP 18.2.6 and its settled-event timing against 18.10.1; theme glyphs use
+//     the OMP 19.4.1 `theme.symbols` symbol table and degrade to plain fallbacks
+//     when a glyph is absent, so this optional hint can never crash the render.
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -55,13 +57,26 @@ const LABEL = "compact-adviser";
 interface HintTheme {
   fg(color: string, text: string): string;
   bold(text: string): string;
-  symbol(key: string): string;
-  format: { bracketLeft: string; bracketRight: string };
-  sep: { dot: string };
+  /** OMP 19.4.1's symbol table; absent on an unexpected or older theme shape. */
+  symbols?: { symbol(key: string): string };
 }
 interface HintUsage {
   tokens: number;
   contextWindow: number;
+}
+/**
+ * A theme glyph by symbol key, or `fallback` when the theme has no symbol table
+ * or no glyph for the key. OMP 19.4.1 exposes these through
+ * `theme.symbols.symbol(...)`; older shapes hung `sep`/`format` objects off the
+ * theme instead. A missing glyph must degrade here, never throw, because this
+ * hint renders inside the host's widget and would otherwise crash the session.
+ */
+function glyph(theme: HintTheme, key: string, fallback: string): string {
+  try {
+    return theme.symbols?.symbol(key) || fallback;
+  } catch {
+    return fallback;
+  }
 }
 const compactCount = (n: number) =>
   n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : `${n}`;
@@ -91,13 +106,13 @@ export function hintCard(theme: HintTheme, usage: HintUsage | undefined, finishe
   const tone = "borderAccent";
   const meta =
     usage && usage.contextWindow > 0 && Number.isFinite(usage.tokens)
-      ? `${compactCount(usage.tokens)} / ${compactCount(usage.contextWindow)}${theme.sep.dot}${Math.round(
+      ? `${compactCount(usage.tokens)} / ${compactCount(usage.contextWindow)}${glyph(theme, "sep.dot", " · ")}${Math.round(
           (usage.tokens / usage.contextWindow) * 100,
         )}% context`
       : "";
-  const label = `${theme.symbol("status.running")} Compact`;
-  const railGlyph = theme.symbol("context.compaction");
-  const badge = `${theme.format.bracketLeft}ready${theme.format.bracketRight}`;
+  const label = `${glyph(theme, "status.running", "⟳")} Compact`;
+  const railGlyph = glyph(theme, "context.compaction", "┃");
+  const badge = `${glyph(theme, "format.bracketLeft", "[")}ready${glyph(theme, "format.bracketRight", "]")}`;
   const body = `Work looks finished (${Math.round(finished * 100)}% sure). /compact now to start lighter.`;
   const actions = "/compact-adviser snooze · dismiss";
   return {

@@ -93,14 +93,24 @@ function fakePi(appendedEntries = []) {
   };
 }
 
-// Tag-based theme: each styled span is wrapped as <color:text> so assertions read the rendered output.
+// Tag-based theme, shaped like OMP 19.4.1's: each styled span is wrapped as
+// <color:text> so assertions read the rendered output. Glyphs are reachable
+// only through `symbols.symbol`; the old `sep`/`format` objects are
+// deliberately absent because reading them crashed the host render.
 function fakeTheme() {
   return {
     fg: (c, t) => (t ? `<${c}:${t}>` : t),
     bold: (t) => `<bold:${t}>`,
-    symbol: (k) => ({ "status.running": "⟳", "context.compaction": "┃" })[k],
-    format: { bracketLeft: "[", bracketRight: "]" },
-    sep: { dot: " · " },
+    symbols: {
+      symbol: (k) =>
+        ({
+          "status.running": "⟳",
+          "context.compaction": "┃",
+          "sep.dot": " · ",
+          "format.bracketLeft": "[",
+          "format.bracketRight": "]",
+        })[k] ?? "",
+    },
   };
 }
 let widgetCalls = [];
@@ -387,11 +397,32 @@ console.log("AC1 inert-by-default gates: ok");
     // Unknown usage omits the context segment.
     const noUsage = hintCard(fakeTheme(), undefined, 0.99).render(100);
     assert.doesNotMatch(noUsage[0], /context/, "no guessed usage when unknown");
+    // AC3: missing theme symbols degrade to plain glyphs, never a throw.
+    const bareTheme = {
+      ...fakeTheme(),
+      symbols: { symbol: () => "" },
+    };
+    const bare = hintCard(bareTheme, { tokens: 100_000, contextWindow: 200_000 }, 0.99).render(100);
+    assert.ok(bare[0].includes(" · "), "missing sep.dot degrades to the plain separator");
+    assert.ok(bare[1].includes("[ready]"), "missing brackets degrade to the plain [ready] badge");
+    const themeWithoutSymbols = { fg: fakeTheme().fg, bold: fakeTheme().bold };
+    assert.doesNotThrow(
+      () => hintCard(themeWithoutSymbols, { tokens: 1, contextWindow: 2 }, 0.99).render(80),
+      "a theme without a symbols table must not crash the card",
+    );
     // Every line fits at narrow and wide widths.
     const longTheme = {
       ...fakeTheme(),
-      symbol: (k) => ({ "status.running": "running", "context.compaction": "|||" })[k],
-      format: { bracketLeft: "[[", bracketRight: "]]" },
+      symbols: {
+        symbol: (k) =>
+          ({
+            "status.running": "running",
+            "context.compaction": "|||",
+            "sep.dot": " -- ",
+            "format.bracketLeft": "[[",
+            "format.bracketRight": "]]",
+          })[k] ?? "",
+      },
     };
     const hints = [
       card,

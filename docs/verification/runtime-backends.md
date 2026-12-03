@@ -763,6 +763,9 @@ FM_OMP_COMPACT_ADVISER_LIVE_E2E=1 bash tests/fm-omp-compact-adviser-live-e2e.tes
 The bounded live-guard output on OMP 18.10.1 was `ok - compact-adviser live: omp/18.10.1 defers the settled check to idle and renders the Compact sibling card`.
 The 2026-10-14 run rendered the card through the active theme's symbols and colour tokens, including that theme's own bracket characters, so the guard matches the badge text rather than a fixed bracket glyph.
 
+The theme glyph surface moved in OMP 19.4.1: `sep.dot` and `format.bracket*` are symbol-table keys read through `theme.symbols.symbol(...)`, and the `sep`/`format` objects the card previously read are gone. Reading them threw `TypeError: undefined is not an object (evaluating 'theme.sep.dot')` inside OMP's widget render and crashed the session. `hintCard` now resolves every glyph through the symbol table and falls back to plain ` · `, `[`, and `]` when a key is absent, so a theme mismatch cannot take the host down.
+`tests/fm-omp-compact-adviser.test.sh` pins both a 19.4.1-shaped theme and the missing-glyph fallback. A live OMP 19.4.1 lab handed the real theme to `hintCard` and rendered `⟳ Compact 100K / 200K · 50% context` and `┃ ⟦ready⟧ …`; that run also showed `agent_end` reporting `idle:true` on 19.4.1, which the ordering assertions in the opt-in live guard still reject, so re-verifying the deferral premise is a separate task.
+
 #### OMP main-fallback re-entry
 
 The live OMP 18.0.10 observation on 2026-08-31 found the supervision branch unavailable while fallback notifications were handled by MAIN.
