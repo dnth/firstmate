@@ -46,12 +46,11 @@ Layering is optional and independent.
 
    ```gitignore
    !/<modules-root>/*/lib/
-   !/<modules-root>/*/lib/**
    /<modules-root>/*/lib/**/__pycache__/
    /<modules-root>/*/lib/**/*.py[cod]
    ```
 
-   Verify with `git check-ignore` that Git can track the example source files and still ignores Python cache directories and bytecode.
+   Verify with `git check-ignore` that Git can track the example source files and still ignores Python cache directories, bytecode, and paths covered by existing exclusions within `lib/`.
    Ensure pytest testpaths discovers co-located tests under the modules root and coverage omits `*/tests/*`.
 6. Run the verification matrix below. Fix the setup until every expected outcome is observed; remove temporary mutations and run the clean checks and test suite again.
 7. Document the module layout, four rules, entry-point imports, no giant barrels, and exact check commands in a README at the modules root. Add a short pointer in the existing AGENTS.md or CLAUDE.md (create AGENTS.md if neither exists).
