@@ -640,7 +640,7 @@ retire_busy_incarnation() {
 # do_exit: stop the running agent, preserving its worktree. Prints
 # `already-stopped` or `stopped`.
 do_exit() {
-  local state cmd verdict cancel interrupt_result=not-needed
+  local state cmd verdict cancel submit_harness= interrupt_result=not-needed
   require_state_verified_backend exit
   state=$(agent_state)
   case "$state" in
@@ -655,6 +655,7 @@ do_exit() {
   # A busy agent is interrupted first before the exit command is submitted.
   case "$(busy_verdict)" in
     busy*)
+      fm_backend_require_agy_empty_composer "$BACKEND" "$T" "$HARNESS" || return 1
       cancel=$(deliver_interrupt) || return $?
       state=$(agent_state)
       case "$state" in
@@ -669,6 +670,7 @@ do_exit() {
       ;;
   esac
   cmd=$(fm_control_exit_command "$HARNESS")
+  if [ "$HARNESS" = agy ]; then submit_harness=agy; fi
   # The submit verdict is NOT the postcondition here: a successful exit command
   # destroys the composer the verdict is read from, so a post-exit read can
   # legitimately report anything. Only a hard transport failure aborts; the
@@ -677,7 +679,7 @@ do_exit() {
   # swallows the first Enter. An endpoint that vanishes under the delivered
   # exit command is stopped too: the endpoint was validated and owned before
   # anything was sent, and nothing can still be running there.
-  verdict=$(fm_backend_send_text_submit "$BACKEND" "$T" "$cmd" "$EXIT_RETRIES" "$POLL" 1.2 "$LABEL") \
+  verdict=$(fm_backend_send_text_submit "$BACKEND" "$T" "$cmd" "$EXIT_RETRIES" "$POLL" 1.2 "$LABEL" "$submit_harness") \
     || die "the exit command could not be sent to task $ID on $BACKEND"
   [ "$verdict" != send-failed ] \
     || die "the exit command could not be sent to task $ID on $BACKEND"
@@ -1257,6 +1259,7 @@ relaunch_rollback() {
 }
 
 resolve_relaunch_profile() {
+  fm_busy_require_agy_relaunch_choice "$META" "$HARNESS_SET" || exit 1
   PRIOR_HARNESS=$HARNESS
   PRIOR_RECORDED_HARNESS=$RECORDED_HARNESS
   PRIOR_MODEL=$(fm_meta_get "$META" model)

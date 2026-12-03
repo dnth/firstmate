@@ -559,7 +559,8 @@ This adapter ports upstream `kunchenguid/firstmate#4200` (the agy worker and sco
 The supervised Herdr trial used agy 1.5.21 and verified the lifecycle and session-only trust mechanisms below.
 The later 1.5.22 `/swarm` probe called `invoke_subagent`, which the existing delegation guard blocks.
 The literal `swarm` stem rests on upstream evidence from agy 1.5.18 and 1.5.19 and the local classification test.
-There is no version-matched local live trial of that tool name.
+The accepted verification record has no live observation of the literal `swarm` tool or tmux's `agy` → `alive` verdict against the installed agy version.
+The primary refusal was exercised only with a portable stand-in.
 Agy can update itself in the background, so rerun the opt-in live guard after an update.
 [Runtime verification](../../../docs/verification/runtime-backends.md#agy-crew-lifecycle) records the commands and observed output.
 
@@ -572,11 +573,11 @@ Agy can update itself in the background, so rerun the opt-in live guard after an
 | Busy state | `agy-title`: the settings install `bin/fm-agy-state.sh` as agy's `title` command, which agy runs with its session-state JSON on every state change; the bridge header owns the `agent_state` mapping. |
 | Turn end | The bridge publishes the generation-bound marker when `agent_state` returns to `idle` with no background task running. |
 | Spawn gate | Success requires first-turn proof from the lifecycle bridge. On failure, spawn attempts to stop the endpoint and preserves its binding and settings if termination remains unconfirmed. |
-| Composer | A `>` row framed by full-width `─` rules, showing `Auto mode: edits & safe commands auto-approved (shift+tab to cycle)` until the first typed input. The tmux and Herdr readers recognize the styled placeholder inside agy's frame. Herdr also uses its native `agy` status for typed submits. |
+| Composer | A `>` row framed by full-width `─` rules, showing `Auto mode: edits & safe commands auto-approved (shift+tab to cycle)` until the first typed input. The tmux and Herdr readers recognize the styled placeholder inside agy's frame. Firstmate requires a proven-empty composer before typing a command. Herdr also uses its native `agy` status to confirm typed submits. |
 | Steering | Firstmate rings the inbox doorbell only when the composer is proven empty. If agy is busy when the doorbell arrives, it can queue the input (`Press up to edit queued messages`) for a new turn. |
 | Interrupt | Single Escape; agy prints `Interrupted · What should Antigravity CLI do instead?`, the bridge records idle, and the composer stays empty. |
 | Exit | `/exit`; one Enter selects it from the slash popup, agy returns the pane to its shell, and prints `agy --conversation=<id>`. |
-| Resume | Use the conversation ID printed on exit with `agy --conversation=<id>`, or use the ID from the saved `state/<id>.agy-conversation.<busy-gen>` pointer for that session. For a manual transcript check, run without `--settings` or supply a fresh trust-only settings object. Reusing the task's settings can route callbacks to its live worker. For supervised recovery, run `fm-control.sh <id> relaunch` to start a fresh conversation carrying the recovery note. `--continue` (`-c`) resumes the most recent conversation in the current working directory. |
+| Resume | Use the conversation ID printed on exit with `agy --conversation=<id>`, or use the ID from the saved `state/<id>.agy-conversation.<busy-gen>` pointer for that session. For a manual transcript check, run without `--settings` or supply a fresh trust-only settings object. Reusing the task's settings can route callbacks to its live worker. For supervised recovery, run `fm-control.sh <id> relaunch` to start a fresh conversation carrying the recovery note. Relaunching a raw agy probe requires an explicit `--harness` choice. `--continue` (`-c`) resumes the most recent conversation in the current working directory. |
 | Skill invocation | `/<skill>`, for example `/no-mistakes`; skills under `~/.agents/skills` are discovered. |
 | Env marker | None. Tool processes inherit the launcher's `AGENT=1` and get `~/.gemini/antigravity-cli/bin` prepended to `PATH`, and neither is an identity, so detection is the anchored ancestry name `agy`. |
 | Herdr identity | Native agent `agy`; `agent_status` is `blocked` on the trust dialog and `working` during turns. |

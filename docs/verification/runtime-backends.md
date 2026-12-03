@@ -1727,7 +1727,7 @@ bin/fm-teardown.sh agyship1 --force
 The primary refusal was exercised by the portable test running `fm-spawn.sh` under a copy of Bash named `agy`.
 The supervised trial exercised the secondmate refusal.
 In the lab, `ps -o comm=` reported `agy`, and Herdr process-info reported the name `agy` and argv[0] `/home/dnth/.local/bin/agy`.
-The tmux classifier's `agy` → `alive` verdict was outside the live observations.
+Firstmate accepts this narrower verification record. The tmux classifier's `agy` → `alive` branch and the literal `swarm` delegation stem were not observed live against the installed agy version.
 
 The same named Herdr lab session also ran this raw launch using exact-worktree trust in the settings argument:
 

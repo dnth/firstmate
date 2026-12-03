@@ -527,6 +527,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   [ -n "$RELAUNCH_ID" ] || { echo "error: --relaunch requires a task id" >&2; exit 1; }
   RELAUNCH_META="$STATE/$RELAUNCH_ID.meta"
   [ -f "$RELAUNCH_META" ] || { echo "error: --relaunch needs existing metadata at $RELAUNCH_META" >&2; exit 1; }
+  fm_busy_require_agy_relaunch_choice "$RELAUNCH_META" "$HARNESS_SET" || exit 1
   RELAUNCH_PRIOR_GEN=$(fm_meta_get "$RELAUNCH_META" spawn_gen)
   RELAUNCH_PRIOR_MODEL=$(fm_meta_get "$RELAUNCH_META" model)
   RELAUNCH_PRIOR_EFFORT=$(fm_meta_get "$RELAUNCH_META" effort)
@@ -2287,7 +2288,9 @@ if [ "$HARNESS" = hermes ]; then
       ;;
   esac
 fi
-fm_backend_validate_harness_launch "$BACKEND" "$HARNESS" || exit 1
+if [ "$RAW_LAUNCH" -eq 0 ]; then
+  fm_backend_validate_harness_launch "$BACKEND" "$HARNESS" || exit 1
+fi
 
 if [ "$KIND" = secondmate ] && [ "$PREWALK_INTO_SET" -eq 0 ]; then
   PRIOR_PREWALK_META="$STATE/$ID.meta"
@@ -4591,7 +4594,8 @@ agy_abort_launch() {
   fi
   if [ "$(fm_backend_agent_state "$BACKEND" "$T" 2>/dev/null)" = missing ]; then
     outcome="stopped its endpoint $T"
-    if ! rm -f -- "$STATE_REAL/$ID.agy-state" "$STATE_REAL/$ID.agy-conversation.$BUSY_GEN" +       "$STATE_REAL/$ID.turn-ended.$SPAWN_GEN"; then
+    if ! rm -f -- "$STATE_REAL/$ID.agy-state" "$STATE_REAL/$ID.agy-conversation.$BUSY_GEN" \
+       "$STATE_REAL/$ID.turn-ended.$SPAWN_GEN"; then
       SPAWN_ABORT_PRESERVED=1
       outcome="$outcome, but could not retire its bridge records; preserving its task binding"
     fi

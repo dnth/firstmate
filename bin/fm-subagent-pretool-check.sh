@@ -57,7 +57,7 @@ set -u
 # know about. The `swarm` stem comes from upstream kunchenguid/firstmate#8838
 # (agy 1.5.18 and 1.5.19) and is covered by the local classification test.
 # The local 1.5.22 /swarm probe invoked `invoke_subagent`, already covered by
-# the existing stems. No version-matched local trial saw a tool named `swarm`.
+# the existing stems. The accepted record has no live observation of the\n# literal `swarm` tool against the installed agy version.
 # This list is the single owner of the shipped classification.
 DELEGATION_STEMS='agent subagent task workflow cron schedul worktree delegate spawn dispatch handoff remote sendmessage monitor swarm'
 

@@ -26,8 +26,11 @@ set -u
 printf '%s\n' "$*" >> "$FM_FAKE_TMUX_CALL_LOG"
 case "$*" in
   *"#{pane_current_path}"*) printf '%s\n' "$FM_FAKE_PANE_PATH"; exit 0 ;;
-  *"#{pane_current_command}"*) printf 'agy\n'; exit 0 ;;
-  *"#{cursor_y}"*) printf '0\n'; exit 0 ;;
+  *"#{pane_current_command}"*)
+    if [ -f "$FM_FAKE_AGY_CASE/exited" ]; then printf 'bash\n'; else printf '%s\n' "${FM_FAKE_PANE_COMMAND:-agy}"; fi
+    exit 0
+    ;;
+  *"#{cursor_y}"*) printf '%s\n' "${FM_FAKE_CY:-0}"; exit 0 ;;
 esac
 case "${1:-}" in
   display-message) printf 'firstmate\n'; exit 0 ;;
@@ -41,7 +44,8 @@ case "${1:-}" in
     [ "${FM_FAKE_AGY_KEEP_WINDOW:-0}" = 1 ] || rm -f "$FM_FAKE_AGY_CASE/window"
     exit 0
     ;;
-  has-session|new-session|capture-pane) exit 0 ;;
+  has-session|new-session) exit 0 ;;
+  capture-pane) if [ -n "${FM_FAKE_COMPOSER:-}" ]; then cat "$FM_FAKE_COMPOSER"; fi; exit 0 ;;
   send-keys)
     for a in "$@"; do
       case "$a" in
@@ -60,6 +64,7 @@ case "${1:-}" in
     done
     case "$literal" in
       *.fm-launch-*) printf '%s\n' "$literal" > "$FM_FAKE_AGY_CASE/typed-launch" ;;
+      /exit) if [ "${FM_FAKE_STOP_ON_EXIT:-0}" = 1 ]; then touch "$FM_FAKE_AGY_CASE/exited"; fi ;;
     esac
     if [ "${!#}" = Enter ] && [ -f "$FM_FAKE_AGY_CASE/typed-launch" ]; then
       literal=$(cat "$FM_FAKE_AGY_CASE/typed-launch")
@@ -269,6 +274,60 @@ test_agy_relaunch_missing_binary_preserves_current_worker() {
   pass "fm-control: missing agy refuses before stopping the current worker"
 }
 
+test_agy_typed_paths_preserve_drafts() {
+  local id="agy-typed-$$" out state frame rule verb script gen
+  local -a args
+  make_spawn_case typed "$id"
+  out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy --scout) || fail "scout launch failed: $out"
+  state="$HOME_DIR/state"
+  gen=$(cat "$state/$id.busy-gen")
+  frame="$CASE_DIR/composer"
+  rule='────────────────────────────────────────'
+  printf '%s\n> unsent draft\n%s\n' "$rule" "$rule" > "$frame"
+  : > "$CASE_DIR/tmux-calls.log"
+  for verb in exit relaunch /no-mistakes; do
+    args=("$verb")
+    case "$verb" in
+      /no-mistakes)
+        script=fm-send.sh
+        printf '%s\n> unsent draft\n%s\n>\n%s\n' "$rule" "$rule" "$rule" > "$frame"
+        ;;
+      relaunch)
+        script=fm-control.sh
+        args+=(--note 'continue')
+        bridge_send "$state" "$id" "$gen" "$(sed -n 's/^spawn_gen=//p' "$state/$id.meta")" idle
+        ;;
+      *) script=fm-control.sh ;;
+    esac
+    if out=$(FM_FAKE_COMPOSER="$frame" FM_FAKE_CY=1 AGY_TEST_COMMAND="$ROOT/bin/$script" \
+      run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "${args[@]}"); then
+      fail "$script $verb accepted an agy draft: $out"
+    fi
+    assert_contains "$out" "agy composer is not proven empty" "$script $verb failed before exercising the composer: $out"
+    assert_no_grep 'send-keys' "$CASE_DIR/tmux-calls.log" "$script $verb sent a keystroke into a draft"
+  done
+  printf '%s\n>\n%s\n' "$rule" "$rule" > "$frame"
+  out=$(FM_FAKE_COMPOSER="$frame" FM_FAKE_CY=1 FM_FAKE_STOP_ON_EXIT=1 AGY_TEST_COMMAND="$ROOT/bin/fm-control.sh" \
+    run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" exit) || fail "empty agy exit failed: $out"
+  assert_absent "$state/$id.busy-gen" "managed exit left the agy generation armed"
+  assert_grep "busy_gen=$gen" "$state/$id.meta" "managed exit lost relaunch provenance"
+  rm -f "$FAKEBIN_DIR/agy"
+  out=$(AGY_TEST_COMMAND="$ROOT/bin/fm-control.sh" run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" \
+    relaunch --note 'continue') || true
+  assert_contains "$out" "agy executable not found on PATH" "stopped managed agy was mistaken for a raw probe: $out"
+
+  sed 's/^harness=agy$/harness=claude/' "$state/$id.meta" > "$state/$id.fixture"
+  mv "$state/$id.fixture" "$state/$id.meta"
+  rm -f "$CASE_DIR/exited"
+  printf '❯ unsent draft\n' > "$frame"
+  : > "$CASE_DIR/tmux-calls.log"
+  FM_FAKE_PANE_COMMAND=claude FM_FAKE_COMPOSER="$frame" FM_FAKE_CY=0 AGY_TEST_COMMAND="$ROOT/bin/fm-send.sh" \
+    run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" /no-mistakes >/dev/null || true
+  assert_grep '/no-mistakes' "$CASE_DIR/tmux-calls.log" "agy-only guard changed typed sends to Claude"
+  assert_grep 'Enter' "$CASE_DIR/tmux-calls.log" "Claude no longer submits typed commands"
+  pass "agy exit, relaunch and typed sends protect drafts"
+}
+
 test_agy_backlog_commit_failure_cleans_up_only_after_stop() {
   local id keep out file gen
   for keep in 0 1; do
@@ -293,10 +352,12 @@ case "$1" in
 esac
 SH
     chmod +x "$FAKEBIN_DIR/tasks-axi"
-    if out=$(FM_FAKE_AGY_KEEP_WINDOW="$keep" run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" \
+    printf 'unrelated caller data\n' > "$CASE_DIR/+"
+    if out=$(cd "$CASE_DIR" && FM_FAKE_AGY_KEEP_WINDOW="$keep" run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" \
       --harness agy --mode no-mistakes --yolo off); then
       fail "spawn succeeded despite backlog commit failures: $out"
     fi
+    assert_equals 'unrelated caller data' "$(cat "$CASE_DIR/+")" "rollback deleted the caller's + file"
     assert_present "$CASE_DIR/argv.json" "the backlog failure did not follow an actual agy launch: $out"
     assert_equals $'start\nstart' "$(cat "$CASE_DIR/backlog-calls")" "the two backlog writes were not attempted"
     assert_contains "$out" "backlog item could not be moved to In flight" "spawn lost the backlog failure"
@@ -374,7 +435,34 @@ test_agy_refuses_unverified_backends() {
     assert_contains "$out" "only on tmux and herdr; backend=$backend is refused" "refusal did not name the backend boundary"
     assert_absent "$CASE_DIR/argv.json" "an unsupported backend launched agy"
   done
-  pass "fm-spawn: agy refuses unverified backends"
+  id="agy-raw-zellij-$$"
+  make_spawn_case raw-zellij "$id"
+  cp /usr/bin/printf "$FAKEBIN_DIR/agy"
+  cat > "$FAKEBIN_DIR/zellij" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_FAKE_AGY_CASE/zellij-calls"
+exit 1
+SH
+  chmod +x "$FAKEBIN_DIR/zellij"
+  out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" 'agy %s raw-probe' --backend zellij --scout) || true
+  assert_grep '--version' "$CASE_DIR/zellij-calls" "raw agy never reached the zellij preflight: $out"
+  pass "fm-spawn: only managed agy launches require tmux or Herdr"
+}
+
+test_raw_agy_relaunch_requires_explicit_harness() {
+  local id="agy-raw-relaunch-$$" out
+  make_spawn_case raw-relaunch "$id"
+  cp /usr/bin/printf "$FAKEBIN_DIR/agy"
+  out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" 'agy %s raw-probe' --scout) || fail "raw agy launch failed: $out"
+  assert_absent "$HOME_DIR/state/$id.busy-gen" "raw agy unexpectedly armed a managed bridge"
+  : > "$CASE_DIR/tmux-calls.log"
+  if out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" --relaunch); then fail "raw agy was implicitly relaunched"; fi
+  assert_contains "$out" "requires an explicit --harness" "fm-spawn lost the raw relaunch refusal: $out"
+  if out=$(AGY_TEST_COMMAND="$ROOT/bin/fm-control.sh" run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" \
+    relaunch --note 'continue'); then fail "fm-control implicitly relaunched raw agy"; fi
+  assert_contains "$out" "requires an explicit --harness" "fm-control lost the raw relaunch refusal: $out"
+  assert_no_grep 'send-keys' "$CASE_DIR/tmux-calls.log" "raw agy relaunch typed into the pane before refusal"
+  pass "both relaunch entry points require an explicit harness for raw agy"
 }
 
 # The bridge is driven exactly as agy drives its title command: one payload on
@@ -620,10 +708,12 @@ test_agy_teardown_preserves_dotted_sibling
 test_agy_launch_requires_first_turn_and_proven_stop
 test_agy_missing_binary_refuses_before_pane_creation
 test_agy_relaunch_missing_binary_preserves_current_worker
+test_agy_typed_paths_preserve_drafts
 test_agy_backlog_commit_failure_cleans_up_only_after_stop
 test_agy_is_refused_for_secondmates_and_from_an_agy_primary
 test_agy_cannot_claim_outer_primary_lock
 test_agy_refuses_unverified_backends
+test_raw_agy_relaunch_requires_explicit_harness
 test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown
 test_agy_ancestry_is_detected_by_its_exact_process_name
 test_agy_framed_composer_reads_structurally

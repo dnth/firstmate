@@ -752,6 +752,7 @@ fm_backend_send_key() {  # <backend> <target> <key> [expected-label]
 fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sleep> <settle> [expected-label] [harness] [runtime] [omp] [turnstart-setup]
   local backend=$1
   shift
+  fm_backend_require_agy_empty_composer "$backend" "$1" "${7:-}" || return 1
   fm_backend_source "$backend" || return 1
   case "$backend" in
     tmux) fm_backend_tmux_send_text_submit "$@" ;;
@@ -761,6 +762,16 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
     cmux) fm_backend_cmux_send_text_submit "$@" ;;
     *) echo "error: no send-text implementation for backend '$backend'" >&2; return 1 ;;
   esac
+}
+
+fm_backend_require_agy_empty_composer() {  # <backend> <target> <harness>
+  [ "$3" = agy ] || return 0
+  local composer
+  composer=$(fm_backend_composer_state "$1" "$2" agy) || composer=unknown
+  if [ "$composer" != empty ]; then
+    echo "error: agy composer is not proven empty; nothing was typed" >&2
+    return 1
+  fi
 }
 
 # Ring an OMP worker extension through its task-bound process signal. Return 1

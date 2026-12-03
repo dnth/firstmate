@@ -168,6 +168,14 @@ fm_busy_current_gen() {  # <state-dir> <id>
   printf '%s' "$gen"
 }
 
+fm_busy_require_agy_relaunch_choice() {  # <metadata> <explicit-harness-flag>
+  [ "$2" = 0 ] && [ "$(fm_meta_get "$1" harness)" = agy ] || return 0
+  if [ -z "$(fm_meta_get "$1" busy_gen)" ]; then
+    echo "error: relaunch of a raw agy task requires an explicit --harness to choose its replacement runtime" >&2
+    return 1
+  fi
+}
+
 fm_busy_retire_incarnation() (  # <state-dir> <id> <spawn-gen>
   local state=$1 id=$2 spawn_gen=$3 meta="$1/$2.meta" lock recorded armed tmp=
   lock=$(fm_meta_lock_path "$meta") || return 1
@@ -185,6 +193,7 @@ fm_busy_retire_incarnation() (  # <state-dir> <id> <spawn-gen>
     "${BASH_SOURCE[0]%/*}/fm-busy-event.sh" retire "$state" "$id" --current-gen || return 1
   fi
   [ -n "$recorded" ] || return 0
+  [ "$(fm_meta_get "$meta" harness)" != agy ] || return 0
   tmp=$(mktemp "$state/.$id.meta.retire.XXXXXX") || return 1
   sed '/^busy_gen=/d' "$meta" > "$tmp" && mv -f -- "$tmp" "$meta"
 )
