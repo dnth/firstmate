@@ -6,9 +6,15 @@ disable-model-invocation: true
 
 # Setup Python Deep Modules
 
-**Modified by Firstmate.** The Git ignore recipe was updated for this distribution.
+**Modified by Firstmate.** This distribution updates the Git ignore recipe and documents invocation limits.
 
 Adapted from [Matt Pocock's setup-ts-deep-modules](https://github.com/mattpocock/skills/tree/main/skills/in-progress/setup-ts-deep-modules). See [LICENSE.md](./LICENSE.md) for licensing and attribution. Use the codebase-design skill's vocabulary if available.
+
+## Invocation
+
+Claude Code and Codex enforce explicit-only invocation for this skill.
+Gemini CLI and Antigravity CLI (`agy`) have no equivalent switch.
+On those clients, the restriction depends on the skill description asking for an explicit request and on Firstmate never naming the skill in a brief; the client can still select it on its own.
 
 ## Convention
 

@@ -1,10 +1,10 @@
 # License
 
-**Modified by Firstmate.** The license link was updated to point to the bundled Apache-2.0 text.
+**Modified by Firstmate.** The license link was corrected and a copy of the Apache-2.0 text is bundled.
 
 Python adaptation: Copyright (c) 2026 Dickson Neoh.
 
-The adaptation is licensed under [Apache-2.0](./LICENSE).
+The adaptation is licensed under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0); a [copy of the license](./LICENSE) is included.
 The original TypeScript skill by Matt Pocock is licensed under MIT.
 Its original notice and license follow.
 
