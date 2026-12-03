@@ -1242,6 +1242,9 @@ families_for_changed_path() {
     tests/*)
       printf '%s\n' "__unmapped__:$path"
       ;;
+    skills/*)
+      printf '%s\n' "__script__:fm-documentation-audiences.test.sh"
+      ;;
     README.md|LICENSE|assets/*|docs/*|.gitignore)
       ;;
     *)
