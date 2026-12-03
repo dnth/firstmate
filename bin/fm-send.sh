@@ -1195,7 +1195,13 @@ else
     fi
     case "$ring_rc" in
       0) ;;
-      1) echo "fm-send: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2 ;;
+      1)
+        if [ "$TARGET_HARNESS" = agy ]; then
+          echo "fm-send: doorbell skipped (agy composer was not proven empty); the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2
+        else
+          echo "fm-send: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2
+        fi
+        ;;
       2) echo "fm-send: doorbell did not reach $T; the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2 ;;
       5) echo "fm-send: doorbell skipped (a concurrent Hermes delivery still holds the shared delivery lock); the steer is durably recorded at $INBOX_RECORD and the watcher will re-ring" >&2 ;;
       6) echo "fm-send: doorbell not typed because the agent in $T has exited or its endpoint is missing; the steer is durably recorded at $INBOX_RECORD for recovery (stuck-crewmate-recovery), and the watcher will not re-ring a dead pane" >&2 ;;

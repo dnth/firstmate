@@ -15,8 +15,8 @@
 # the terminal is not a receipt mechanism for a session that may already be
 # streaming, so an unavailable adapter returns 3 and an unacknowledged request
 # returns 4 rather than typing anything. Both verdicts leave the named inbox
-# record intact. Every other harness keeps the advisory composer pre-check and
-# backend submit fallback. A claimed programmatic request that may already have
+# record intact. Agy requires a proven empty composer. Other harnesses keep
+# the advisory composer pre-check and backend submit fallback. A claimed programmatic request that may already have
 # sent is anchored as ambiguous and is never sent again, and a request whose
 # delivery receipt was proven leaves a durable acked tombstone so no later ring
 # for that record can send the doorbell a second time; session recovery
@@ -315,9 +315,9 @@ fm_task_inbox_ring_deliver() {  # <backend> <target> <record-path> [expected-lab
     esac
   fi
   cstate=$(fm_backend_composer_state "$backend" "$target" "$harness" "$omp_runtime" "$omp_bin" 2>/dev/null) || cstate=unknown
-  case "$cstate" in
-    pending) return 1 ;;
-  esac
+  if [ "$cstate" = pending ] || { [ "$harness" = agy ] && [ "$cstate" != empty ]; }; then
+    return 1
+  fi
   if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 1 0.4 0.3 "$label" \
     "$harness" "$omp_runtime" "$omp_bin" 2>/dev/null); then
     return 2
@@ -331,9 +331,9 @@ fm_task_inbox_ring_deliver() {  # <backend> <target> <record-path> [expected-lab
 # Ring the doorbell, best-effort. OMP asks its task-bound extension to deliver
 # the line as a programmatic steer with triggerTurn, and stops there: an
 # unavailable adapter returns 3 and an unacknowledged request returns 4, neither
-# of which touches the composer. Every non-OMP harness keeps the advisory
-# composer pre-check and backend submit machinery as its transport.
-# Returns 0 rang, 1 skipped because the composer PROVENLY holds pending text,
+# of which touches the composer. Non-OMP harnesses use a composer pre-check
+# and backend submit machinery as their transport.
+# Returns 0 rang, 1 skipped on pending text or an agy composer not proven empty,
 # 2 the backend send failed, 3 the OMP native adapter refused or was
 # unavailable, 4 the OMP native request is queued without an acknowledgement,
 # 5 skipped because a concurrent Hermes delivery still holds the shared

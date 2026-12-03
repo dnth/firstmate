@@ -1724,6 +1724,22 @@ bin/fm-teardown.sh agyship1 --force
 10. `fm-control.sh <id> relaunch --note '...'` printed `relaunched <id> harness=agy from=agy ...`, rewrote the settings with the new busy generation, and the fresh worker appended the note's status line;
 11. `fm-spawn.sh <id> --harness agy --secondmate` refused with `harness=agy is verified for crewmates and scouts only; secondmate support is permanently refused`.
 
+The primary refusal was exercised by the portable test running `fm-spawn.sh` under a copy of Bash named `agy`.
+The supervised trial exercised the secondmate refusal.
+In the lab, `ps -o comm=` reported `agy`, and Herdr process-info reported the name `agy` and argv[0] `/home/dnth/.local/bin/agy`.
+The tmux classifier's `agy` → `alive` verdict was outside the live observations.
+
+The same named Herdr lab session also ran this raw launch using exact-worktree trust in the settings argument:
+
+```sh
+agy --dangerously-skip-permissions --model gemini-4-neon --effort low --settings "$exact_worktree_settings" -i read-and-follow-exactly-the-brief-file:/tmp/agy-trial/data/agyraw3/brief.md
+```
+
+The worker read the brief outside the worktree, appended `working: raw trial cwd=/home/dnth/.treehouse/agyproj-f3772d/1/agyproj`, and replied `RAW-TRIAL-DONE`.
+That probe established that agy can follow a first-turn file pointer.
+Managed launches now pass an encoded pointer to the mode-0600 `state/<id>.agy-brief.md` copy.
+The portable launch regression checks the current pointer format and confirms the brief body stays out of argv.
+
 The run was cancelled afterwards with `no-mistakes axi abort`.
 
 In scratch directory X, `agy -p 'Remember the codeword ZEBRA-SEVEN for later. Reply only OK.' --model gemini-4-neon-low --output-format json` returned `OK` in conversation `CONTINUE-X`.

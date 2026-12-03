@@ -260,6 +260,7 @@
 #     __AGYBIN__    absolute agy executable resolved from PATH; refused before any endpoint exists when absent
 #     __AGYSETTINGS__ absolute path to state/<task-id>.agy-settings.json, the session-only
 #                  agy settings (worktree trust plus the bin/fm-agy-state.sh lifecycle bridge)
+#     __AGYBRIEF__  absolute path to state/<task-id>.agy-brief.md for the launch prompt
 #     __OPINPUT__   absolute path to the canonical operational-input encoder
 # Hermes TUI launches additionally inherit the task-unique lifecycle token as FM_HERMES_TASK_TOKEN.
 # Verified per-harness turn-end hooks are installed automatically where enabled; some live outside the worktree.
@@ -1116,6 +1117,7 @@ CONFIG_INHERIT_LOCK_HELD=0
 TREEHOUSE_READY_DIR=
 DEVIN_CONFIG_PATH=
 AGY_SETTINGS_PATH=
+AGY_BRIEF_PATH=
 AGY_LAUNCH_PENDING=0
 AGY_ABORT_DETAIL=
 
@@ -1412,6 +1414,10 @@ spawn_abort_cleanup() {
   if [ -n "$AGY_SETTINGS_PATH" ] && [ "$SPAWN_ABORT_PRESERVED" != 1 ]; then
     rm -f -- "$AGY_SETTINGS_PATH"
     AGY_SETTINGS_PATH=
+  fi
+  if [ -n "$AGY_BRIEF_PATH" ] && [ "$SPAWN_ABORT_PRESERVED" != 1 ]; then
+    rm -f -- "$AGY_BRIEF_PATH"
+    AGY_BRIEF_PATH=
   fi
   if [ "$ORCA_ABORT_CLEANUP" = 1 ]; then
     ORCA_ABORT_CLEANUP=0
@@ -1798,7 +1804,7 @@ launch_template() {
     # the foreign markers are cleared before exec (bin/fm-harness.sh).
     agy)
       [ "$kind" != secondmate ] || return 1
-      printf '%s' 'exec env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --dangerously-skip-permissions --settings __AGYSETTINGS__ __MODELFLAG____EFFORTFLAG__--prompt-interactive "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' 'exec env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --dangerously-skip-permissions --settings __AGYSETTINGS__ __MODELFLAG____EFFORTFLAG__--prompt-interactive "$(printf '"'"'Read the brief at %s and follow it exactly.'"'"' __AGYBRIEF__ | __OPINPUT__ encode launch-brief)"'
       ;;
     # Hermes v0.20.0's modern TUI is launched bare and receives the brief only
     # after its structural composer-ready gate below. The CLI --reasoning flag
@@ -4585,6 +4591,10 @@ agy_abort_launch() {
   fi
   if [ "$(fm_backend_agent_state "$BACKEND" "$T" 2>/dev/null)" = missing ]; then
     outcome="stopped its endpoint $T"
+    if ! rm -f -- "$STATE_REAL/$ID.agy-state" "$STATE_REAL/$ID.agy-conversation.$BUSY_GEN" +       "$STATE_REAL/$ID.turn-ended.$SPAWN_GEN"; then
+      SPAWN_ABORT_PRESERVED=1
+      outcome="$outcome, but could not retire its bridge records; preserving its task binding"
+    fi
   else
     SPAWN_ABORT_PRESERVED=1
     outcome="endpoint $T termination is unconfirmed, preserving its task binding and settings"
@@ -5269,6 +5279,17 @@ EOF
           exit 1
         }
         umask "$old_umask"
+        agy_brief_path="$STATE_REAL/$ID.agy-brief.md"
+        if [ -d "$agy_brief_path" ] || ! agy_brief_tmp=$(umask 077; mktemp "$agy_brief_path.XXXXXX"); then
+          echo "error: refusing agy spawn because its private brief could not be staged" >&2
+          exit 1
+        fi
+        if ! cat -- "$BRIEF_REAL" > "$agy_brief_tmp" || ! mv -f -- "$agy_brief_tmp" "$agy_brief_path"; then
+          rm -f -- "$agy_brief_tmp"
+          echo "error: refusing agy spawn because its private brief could not be published" >&2
+          exit 1
+        fi
+        AGY_BRIEF_PATH=$agy_brief_path
       fi
       ;;
     kimi*)
@@ -5598,6 +5619,7 @@ LAUNCH=${LAUNCH//__OPINPUT__/$sq_opinput}
 LAUNCH=${LAUNCH//__DEVINCONFIG__/"$(shell_quote "$STATE_REAL/$ID.devin-config.json")"}
 if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   LAUNCH=${LAUNCH//__AGYSETTINGS__/"$(shell_quote "$AGY_SETTINGS_PATH")"}
+  LAUNCH=${LAUNCH//__AGYBRIEF__/"$(shell_quote "$AGY_BRIEF_PATH")"}
   LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"}
 fi
 LAUNCH=${LAUNCH//__HERMESWORKTREE__/$sq_hermes_worktree}
@@ -6175,6 +6197,7 @@ if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -eq 0 ]; then
   SPAWN_FRESH_COMMIT_PENDING=0
   AGY_LAUNCH_PENDING=0
   AGY_SETTINGS_PATH=
+  AGY_BRIEF_PATH=
 fi
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   if [ "$AGY_LAUNCH_PENDING" = 1 ]; then

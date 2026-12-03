@@ -137,7 +137,7 @@ run_spawn() {  # [--via <launcher>] <id> <path> <spawn args...>
 }
 
 test_agy_launch_carries_autonomy_model_effort_and_session_settings() {
-  local id out rc state settings prompt
+  local id out rc state settings prompt brief
   id="agy-launch-a1-$$"
   make_spawn_case launch "$id"
   out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy \
@@ -148,11 +148,15 @@ test_agy_launch_carries_autonomy_model_effort_and_session_settings() {
 
   state=$(cd "$HOME_DIR/state" && pwd -P)
   settings="$state/$id.agy-settings.json"
-  prompt=$'\xe2\x81\xa3FIRSTMATE_OP: v1 launch-brief: brief for agy'
+  brief="$state/$id.agy-brief.md"
+  prompt=$'\xe2\x81\xa3FIRSTMATE_OP: v1 launch-brief: '"Read the brief at $brief and follow it exactly."
   jq -e --arg settings "$settings" --arg prompt "$prompt" '
     . == ["--dangerously-skip-permissions", "--settings", $settings,
           "--model", "gemini-4-neon", "--effort", "xhigh", "--prompt-interactive", $prompt]
   ' "$CASE_DIR/argv.json" >/dev/null || fail "agy received the wrong flags or fixture brief"
+  assert_no_grep 'brief for agy' "$CASE_DIR/argv.json" "agy received the private brief body in its arguments"
+  cmp -s "$HOME_DIR/data/$id/brief.md" "$brief" || fail "agy's private brief differs from the task brief"
+  assert_equals '-rw-------' "$(LC_ALL=C ls -ld "$brief" | cut -c1-10)" "agy's brief copy was not private"
   assert_present "$CASE_DIR/markers" "agy did not record its inherited identity markers"
   assert_equals "" "$(cat "$CASE_DIR/markers")" "agy inherited another harness's markers"
   jq -e --arg wt "$WT_DIR" '
@@ -189,6 +193,7 @@ test_agy_teardown_preserves_dotted_sibling() {
   out=$(FM_TEARDOWN_GUARD_DONE=1 AGY_TEST_COMMAND="$ROOT/bin/fm-teardown.sh" \
     run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" --force) || fail "scout teardown failed: $out"
   assert_absent "$state/$id.agy-conversation.$gen" "teardown left the scout's conversation pointer"
+  assert_absent "$state/$id.agy-brief.md" "teardown left the scout's private brief"
   for suffix in meta status busy-gen; do
     assert_equals "sibling $suffix" "$(cat "$state/$sibling.$suffix")" "teardown removed or changed a dotted sibling record"
   done
@@ -265,7 +270,7 @@ test_agy_relaunch_missing_binary_preserves_current_worker() {
 }
 
 test_agy_backlog_commit_failure_cleans_up_only_after_stop() {
-  local id keep out file
+  local id keep out file gen
   for keep in 0 1; do
     id="agy-backlog-$keep-$$"
     make_spawn_case "backlog-$keep" "$id"
@@ -280,6 +285,7 @@ case "$1" in
   show) printf '  state: queued\n  held: no\n  blocked: no\n' ;;
   start)
     printf '%s\n' start >> "$FM_FAKE_AGY_CASE/backlog-calls"
+    cat "$FM_STATE_OVERRIDE/$FM_FAKE_SPAWN_ID.busy-gen" > "$FM_FAKE_AGY_CASE/failed-gen"
     echo 'error: backlog is unwritable' >&2
     exit 1
     ;;
@@ -295,8 +301,11 @@ SH
     assert_equals $'start\nstart' "$(cat "$CASE_DIR/backlog-calls")" "the two backlog writes were not attempted"
     assert_contains "$out" "backlog item could not be moved to In flight" "spawn lost the backlog failure"
     assert_grep 'kill-window' "$CASE_DIR/tmux-calls.log" "spawn did not try to stop agy after backlog failure"
+    gen=$(cat "$CASE_DIR/failed-gen")
+    [ -n "$gen" ] || fail "backlog attempt did not observe an armed generation"
     for file in "$CASE_DIR/window" "$HOME_DIR/state/$id.meta" "$HOME_DIR/state/$id.busy-state" \
-      "$HOME_DIR/state/$id.agy-settings.json"; do
+      "$HOME_DIR/state/$id.agy-settings.json" "$HOME_DIR/state/$id.agy-brief.md" \
+      "$HOME_DIR/state/$id.agy-state" "$HOME_DIR/state/$id.agy-conversation.$gen"; do
       if [ "$keep" = 1 ]; then
         assert_present "$file" "spawn removed live worker state after an unconfirmed stop"
       else
@@ -566,6 +575,45 @@ test_agy_outer_frame_keeps_multiline_drafts_pending() {
   pass "agy's outer frame protects multiline drafts on tmux and Herdr"
 }
 
+test_agy_doorbell_requires_empty_composer() (
+  local dir fb capture rule backend target rc rec draft
+  dir="$TMP_ROOT/agy-doorbell"
+  fb=$(make_composer_fakebin "$dir")
+  capture="$dir/composer"
+  rule='────────────────────────────────────────'
+  # shellcheck source=bin/fm-backend.sh
+  . "$ROOT/bin/fm-backend.sh"
+  # shellcheck source=bin/fm-task-inbox-lib.sh
+  . "$ROOT/bin/fm-task-inbox-lib.sh"
+  export PATH="$fb:$PATH" FM_FAKE_STYLED="$capture"
+  fm_backend_source tmux && fm_backend_source herdr || fail "could not load composer adapters"
+  fm_backend_herdr_capture_ansi() { cat "$capture"; }
+  fm_backend_agent_state() { printf alive; }
+  fm_backend_send_text_submit() { printf '%s\n' "$1" >> "$dir/submits"; printf empty; }
+  rec=$(fm_task_inbox_write "$dir" agy-inbox "Keep this instruction queued") || fail "could not queue fixture steer"
+  for backend in tmux herdr; do
+    case "$backend" in tmux) target=fake:fm-agy-inbox ;; herdr) target=fake:w1:p2 ;; esac
+    for draft in "> draft" "$(printf '> draft\n%s\n>' "$rule")"; do
+      printf '%s\n%s\n%s\n' "$rule" "$draft" "$rule" > "$capture"
+      FM_FAKE_CY=$(printf '%s\n' "$draft" | wc -l | tr -d ' ')
+      export FM_FAKE_CY
+      rc=0
+      fm_task_inbox_ring "$backend" "$target" "$rec" fm-agy-inbox agy || rc=$?
+      expect_code 1 "$rc" "$backend agy doorbell should defer when empty input is unproven"
+      assert_absent "$dir/submits" "$backend attempted to send keystrokes to an unproven agy composer"
+      assert_equals "$rec" "$(fm_task_inbox_oldest_unhandled "$dir" agy-inbox)" "$backend lost the queued steer"
+    done
+  done
+  printf '%s\n>\n%s\n' "$rule" "$rule" > "$capture"
+  FM_FAKE_CY=1
+  for backend in tmux herdr; do
+    case "$backend" in tmux) target=fake:fm-agy-inbox ;; herdr) target=fake:w1:p2 ;; esac
+    fm_task_inbox_ring "$backend" "$target" "$rec" fm-agy-inbox agy || fail "$backend could not ring an empty agy composer"
+  done
+  assert_equals $'tmux\nherdr' "$(cat "$dir/submits")" "empty agy composers did not reach the backend"
+  pass "agy doorbells wait for a proven empty composer on tmux and Herdr"
+)
+
 test_agy_launch_carries_autonomy_model_effort_and_session_settings
 test_raw_launch_preserves_agy_template_tokens
 test_agy_teardown_preserves_dotted_sibling
@@ -580,3 +628,4 @@ test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown
 test_agy_ancestry_is_detected_by_its_exact_process_name
 test_agy_framed_composer_reads_structurally
 test_agy_outer_frame_keeps_multiline_drafts_pending
+test_agy_doorbell_requires_empty_composer

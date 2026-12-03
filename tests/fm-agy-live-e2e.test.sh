@@ -48,7 +48,20 @@ captain_settings="$HOME/.gemini/antigravity-cli/settings.json"
 gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$id") || fail "could not arm the busy-state contract"
 spawn_gen=s-live
 payload_log="$state/title-payloads.json"
-title="tee -a '$payload_log' | bash '$ROOT/bin/fm-agy-state.sh' '$state' '$id' '$gen' '$spawn_gen'"
+turn_end="$state/$id.turn-ended.$spawn_gen"
+touch "$payload_log" || fail "could not create a private callback log"
+callback="$TMP/title-callback.sh"
+cat > "$callback" <<'SH'
+set -u
+log=$1 marker=$2
+shift 2
+payload=$(cat)
+bash "$@" <<< "$payload"
+marked=false
+if [ -f "$marker" ]; then marked=true; fi
+jq -c --argjson marked "$marked" '{payload: ., turn_end: $marked}' <<< "$payload" >> "$log"
+SH
+title="bash '$callback' '$payload_log' '$turn_end' '$ROOT/bin/fm-agy-state.sh' '$state' '$id' '$gen' '$spawn_gen'"
 settings="$TMP/settings.json"
 jq -n --arg wt "$repo" --arg title "$title" '{
   trustedWorkspaces: [$wt],
@@ -63,11 +76,16 @@ tmux -L "$SOCK" send-keys -t live "exec env -u CLAUDECODE -u PI_CODING_AGENT -u 
 
 record() { cat "$state/$id.busy-state" 2>/dev/null; }
 saw_busy=0
-for _ in $(seq 1 180); do
+for _ in $(seq 1 900); do
   rec=$(record)
   case "$rec" in *"state=busy source=agy-title"*) saw_busy=1 ;; esac
-  case "$rec" in *"state=idle source=agy-title"*) break ;; esac
-  sleep 0.5
+  case "$rec" in
+    *"state=idle source=agy-title"*)
+      if jq -es 'last | .turn_end and .payload.agent_state == "idle" and (.payload.task_count // 0) == 0' \
+        "$payload_log" >/dev/null 2>&1; then break; fi
+      ;;
+  esac
+  sleep 0.1
 done
 pane=$(tmux -L "$SOCK" capture-pane -p -t live -S -200 2>/dev/null)
 case "$pane" in
@@ -79,8 +97,10 @@ case "$rec" in
   *) fail "agy never reported idle through its title command (record: ${rec:-none})" ;;
 esac
 seq=$(printf '%s' "$rec" | sed -n 's/.* seq=\([0-9]*\) .*/\1/p')
-[ "$saw_busy" = 1 ] || [ "${seq:-0}" -ge 3 ] || fail "agy never reported working before idle (record: $rec)"
-[ -f "$state/$id.turn-ended.$spawn_gen" ] || fail "the bridge did not publish the generation-bound turn end"
+[ "$saw_busy" = 1 ] || fail "agy never reported busy before first-turn idle (record: $rec)"
+[ -f "$turn_end" ] || fail "the bridge did not publish the generation-bound turn end"
+jq -es 'last | .turn_end and .payload.agent_state == "idle" and (.payload.task_count // 0) == 0' \
+  "$payload_log" >/dev/null || fail "the first turn did not record a settled idle callback with its turn end"
 case "$pane" in *LIVE-OK*) ;; *) fail "agy did not run the launch prompt as its first turn" ;; esac
 
 composer=$(
@@ -98,7 +118,6 @@ composer=$(
 # no reply yet on the later capture is a real early idle.
 first_seq=$seq
 first_payloads=$(jq -s 'length' "$payload_log") || fail "could not read the first turn's title payloads"
-turn_end="$state/$id.turn-ended.$spawn_gen"
 rm -- "$turn_end" || fail "could not clear the first turn's marker before steering"
 tmux -L "$SOCK" send-keys -t live -l 'Run the shell command sleep 40, wait for it to finish, then reply with the two words BACKGROUND and DONE joined by a hyphen and nothing else.'
 sleep 0.5
@@ -106,15 +125,10 @@ tmux -L "$SOCK" send-keys -t live Enter
 background_busy_seq=0
 replied=0
 for _ in $(seq 1 240); do
-  early_turn_end=0
-  if [ -e "$turn_end" ]; then early_turn_end=1; fi
   vendor_state=$(jq -rs --argjson first "$first_payloads" '
-    .[$first:] | last | if .agent_state == "idle" and (.task_count // 0) > 0
+    .[$first:] | last | .payload | if .agent_state == "idle" and (.task_count // 0) > 0
     then "background-idle" else empty end
   ' "$payload_log" 2>/dev/null)
-  if [ "$vendor_state" = background-idle ] && [ "$early_turn_end" = 1 ]; then
-    fail "agy published a turn end while its background task was still running"
-  fi
   rec=$(record)
   pane=$(tmux -L "$SOCK" capture-pane -p -t live -S -60 2>/dev/null)
   case "$pane" in *BACKGROUND-DONE*) replied=1; break ;; esac
@@ -140,7 +154,10 @@ for _ in $(seq 1 20); do
   seq=$(printf '%s' "$rec" | sed -n 's/.* seq=\([0-9]*\) .*/\1/p')
   case "$rec" in
     *"state=idle source=agy-title"*)
-      if [ "${seq:-0}" -gt "$background_busy_seq" ] && [ -f "$turn_end" ]; then break; fi
+      if [ "${seq:-0}" -gt "$background_busy_seq" ] && [ -f "$turn_end" ] \
+         && jq -es --argjson first "$first_payloads" '.[$first:] | last | .turn_end' "$payload_log" >/dev/null 2>&1; then
+        break
+      fi
       ;;
   esac
   sleep 0.5
@@ -152,8 +169,12 @@ esac
 [ "${seq:-0}" -gt "$background_busy_seq" ] || fail "agy did not publish a newer idle record after its background command"
 [ -f "$turn_end" ] || fail "agy did not publish a fresh generation-bound turn end for the second turn"
 jq -es --argjson first "$first_payloads" '
-  .[$first:] | last | .agent_state == "idle" and (.task_count // 0) == 0
-' "$payload_log" >/dev/null || fail "agy did not publish raw settled idle after the background task"
+  def settled: .payload.agent_state == "idle" and (.payload.task_count // 0) == 0;
+  .[$first:] | all(.[]; (.turn_end | not) or settled)
+' "$payload_log" >/dev/null || fail "agy published a turn end before settled idle"
+jq -es --argjson first "$first_payloads" '
+  .[$first:] | last | .turn_end and .payload.agent_state == "idle" and (.payload.task_count // 0) == 0
+' "$payload_log" >/dev/null || fail "agy did not publish a turn end on the final settled idle callback"
 
 if [ -f "$captain_settings" ] && jq -e --arg wt "$repo" '(.trustedWorkspaces // []) | index($wt)' "$captain_settings" >/dev/null 2>&1; then
   fail "the session-only trust was written into $captain_settings"

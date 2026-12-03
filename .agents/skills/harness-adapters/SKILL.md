@@ -565,15 +565,15 @@ Agy can update itself in the background, so rerun the opt-in live guard after an
 
 | Fact | Value |
 |---|---|
-| Binary | Absolute `agy` resolved from `PATH`; spawn refuses before any endpoint exists when it is absent. The live process name is exactly `agy`. |
-| Launch | `agy --dangerously-skip-permissions --settings state/<id>.agy-settings.json [--model <id>] [--effort <level>] --prompt-interactive "<encoded brief>"` with inherited `CLAUDECODE`, `PI_CODING_AGENT`, `GROK_AGENT`, and `FM_PI_HARNESS` cleared; the brief auto-submits as the first turn. |
+| Binary | Absolute `agy` resolved from `PATH`; spawn refuses before any endpoint exists when it is absent. The live process name is exactly `agy`. The runtime verification record distinguishes this observation from the tmux liveness branch and the portable primary refusal. |
+| Launch | `agy --dangerously-skip-permissions --settings state/<id>.agy-settings.json [--model <id>] [--effort <level>] --prompt-interactive "<encoded brief pointer>"` with inherited `CLAUDECODE`, `PI_CODING_AGENT`, `GROK_AGENT`, and `FM_PI_HARNESS` cleared. The first turn reads a private copy at `state/<id>.agy-brief.md`. |
 | Autonomy | `--dangerously-skip-permissions`; tool calls, network commands, and writes outside the worktree such as the status file run without a prompt. |
 | Trust dialog | A fresh worktree stops on `Do you trust the contents of this project?`. agy trusts exact paths only, so neither the captain's home-directory entry nor a parent directory covers a worktree. The session settings name the exact worktree in `trustedWorkspaces`, which removes the dialog and is never saved to `~/.gemini/antigravity-cli/settings.json`. |
 | Busy state | `agy-title`: the settings install `bin/fm-agy-state.sh` as agy's `title` command, which agy runs with its session-state JSON on every state change; the bridge header owns the `agent_state` mapping. |
 | Turn end | The bridge publishes the generation-bound marker when `agent_state` returns to `idle` with no background task running. |
 | Spawn gate | Success requires first-turn proof from the lifecycle bridge. On failure, spawn attempts to stop the endpoint and preserves its binding and settings if termination remains unconfirmed. |
 | Composer | A `>` row framed by full-width `─` rules, showing `Auto mode: edits & safe commands auto-approved (shift+tab to cycle)` until the first typed input. The tmux and Herdr readers recognize the styled placeholder inside agy's frame. Herdr also uses its native `agy` status for typed submits. |
-| Steering | A doorbell typed while agy is busy is queued (`Press up to edit queued messages`) and runs as a new turn once the current turn ends. |
+| Steering | Firstmate rings the inbox doorbell only when the composer is proven empty. If agy is busy when the doorbell arrives, it can queue the input (`Press up to edit queued messages`) for a new turn. |
 | Interrupt | Single Escape; agy prints `Interrupted · What should Antigravity CLI do instead?`, the bridge records idle, and the composer stays empty. |
 | Exit | `/exit`; one Enter selects it from the slash popup, agy returns the pane to its shell, and prints `agy --conversation=<id>`. |
 | Resume | Use the conversation ID printed on exit with `agy --conversation=<id>`, or use the ID from the saved `state/<id>.agy-conversation.<busy-gen>` pointer for that session. For a manual transcript check, run without `--settings` or supply a fresh trust-only settings object. Reusing the task's settings can route callbacks to its live worker. For supervised recovery, run `fm-control.sh <id> relaunch` to start a fresh conversation carrying the recovery note. `--continue` (`-c`) resumes the most recent conversation in the current working directory. |
