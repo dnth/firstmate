@@ -92,6 +92,18 @@ SH
   cat > "$fakebin/agy" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = --print ]; then
+  # agy 1.5.22 validates the selection before reading any stream turns.
+  [ "$2" = '' ] && [ "$3 $4 $5 $6" = '--input-format stream-json --output-format stream-json' ] || exit 2
+  if IFS= read -r _; then exit 2; fi
+  case "${*:7}" in
+    '--model gemini-4-neon --effort max')
+      printf '%s\n' 'invalid model selection: gemini-4-neon has no "max" effort' >&2
+      exit 1
+      ;;
+  esac
+  exit 0
+fi
 jq -cn '$ARGS.positional' --args -- "$@" > "$FM_FAKE_AGY_CASE/argv.json"
 printf '%s\n' "${CLAUDECODE+x}${PI_CODING_AGENT+x}${GROK_AGENT+x}${FM_PI_HARNESS+x}" > "$FM_FAKE_AGY_CASE/markers"
 while [ "$#" -gt 1 ]; do
@@ -183,6 +195,18 @@ test_agy_launch_carries_autonomy_model_effort_and_session_settings() {
   assert_grep "state=busy source=agy-title event=agent-state-working" "$HOME_DIR/state/$id.busy-state" \
     "agy spawn succeeded without the bridge's own turn record"
   pass "fm-spawn: agy launches autonomously with model, effort, and generation-bound session settings"
+}
+
+test_agy_rejects_unsupported_effort_before_launch() {
+  local id="agy-invalid-effort-$$" out rc=0
+  make_spawn_case invalid-effort "$id"
+  out=$(run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" "$PROJ_DIR" --harness agy --scout \
+    --model gemini-4-neon --effort max) || rc=$?
+  expect_code 1 "$rc" "spawn accepted an effort that interactive agy silently falls back from: $out"
+  assert_contains "$out" 'gemini-4-neon has no "max" effort' "spawn did not surface the vendor rejection"
+  assert_absent "$CASE_DIR/argv.json" "spawn started interactive agy with an unsupported effort"
+  assert_no_grep 'new-window' "$CASE_DIR/tmux-calls.log" "spawn opened a pane for the rejected selection"
+  pass "fm-spawn: agy rejects unsupported effort before the brief starts"
 }
 
 test_raw_launch_preserves_agy_template_tokens() {
@@ -659,6 +683,10 @@ test_agy_framed_composer_reads_structurally() {
     "$rule" "$rule" > "$styled"
   assert_equals empty "$(composer_state "$fb" "$styled" 2 agy)" "agy's placeholder-only composer did not read empty"
   assert_equals empty "$(herdr_composer_state "$styled" agy)" "Herdr did not recognize agy's framed placeholder"
+  # Herdr 0.9.5 captures the same bright black foreground as indexed color 8.
+  printf '%s\n\033[0m\033[38;5;12m>\033[0m \033[0m\033[38;5;8mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\033[0m\n%s\n' \
+    "$rule" "$rule" > "$styled"
+  assert_equals empty "$(herdr_composer_state "$styled" agy)" "Herdr refused agy's indexed bright-black placeholder"
   printf '  DONE\n%s\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n%s\n' \
     "$rule" "$rule" > "$styled"
   assert_equals pending "$(composer_state "$fb" "$styled" 2 agy)" "agy discarded an unstyled draft matching the placeholder text"
@@ -754,6 +782,7 @@ test_agy_doorbell_requires_empty_composer() (
 )
 
 test_agy_launch_carries_autonomy_model_effort_and_session_settings
+test_agy_rejects_unsupported_effort_before_launch
 test_raw_launch_preserves_agy_template_tokens
 test_agy_teardown_preserves_dotted_sibling
 test_agy_launch_requires_first_turn_and_proven_stop

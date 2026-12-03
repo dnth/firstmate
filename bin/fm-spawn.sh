@@ -2890,11 +2890,8 @@ effort_flag_for_harness() {
       esac
       ;;
     agy)
-      # agy 1.5.21's --effort accepts the full shared vocabulary, but each model
-      # family supports only its own subset (`agy models` lists one suffixed id
-      # per supported level). agy refuses an unsupported pair at launch with
-      # `has no "<level>" effort`, and the spawn's lifecycle gate then fails
-      # loudly, so the value is passed through rather than guessed at here.
+      # agy accepts the full shared vocabulary, but each model supports only
+      # its own subset. The managed selection is checked before launch.
       case "$effort" in
         low|medium|high|xhigh|max) printf -- '--effort %s ' "$(shell_quote "$effort")" ;;
       esac
@@ -2933,6 +2930,20 @@ esac
 
 if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   AGY_BIN=$(fm_resolve_agy_binary) || exit 1
+  agy_selection=()
+  case "$MODEL" in ''|default) ;; *) agy_selection+=(--model "$MODEL") ;; esac
+  case "$EFFORT" in low|medium|high|xhigh|max) agy_selection+=(--effort "$EFFORT") ;; esac
+  if [ "${#agy_selection[@]}" -gt 0 ]; then
+    # Interactive agy can silently fall back. Print mode validates the same
+    # flags before reading the stream; EOF supplies no prompt and opens no turn.
+    # shellcheck source=bin/fm-timeout-lib.sh
+    . "$SCRIPT_DIR/fm-timeout-lib.sh"
+    if ! fm_run_timed 30 "$AGY_BIN" --print '' --input-format stream-json --output-format stream-json \
+      "${agy_selection[@]}" </dev/null >/dev/null; then
+      echo "error: agy could not verify the requested selection (model=${MODEL:-default} effort=${EFFORT:-default}); refusing launch" >&2
+      exit 1
+    fi
+  fi
 fi
 
 HERMES_BIN=
@@ -4554,10 +4565,10 @@ kimi_spawn_fail() {  # <detail>
 # that agy itself opened the first turn: a record written by the agy-title
 # bridge (bin/fm-agy-state.sh), or its first-turn latch for a fast turn.
 # Neither the seeded fm-spawn record nor a pre-turn unknown proves a start.
-# A trust dialog that renders anyway, an unsupported model/effort pair, or a
-# missing sign-in all leave no such record and fail the spawn by name. The
-# brief may already be running unsupervised by then, so the failure stops the
-# endpoint rather than leave an autonomous agent outside task control.
+# A trust dialog that renders anyway or a missing sign-in leaves no such
+# record and fails the spawn by name. The brief may already be running
+# unsupervised by then, so the failure stops the endpoint rather than leave
+# an autonomous agent outside task control.
 agy_wait_for_lifecycle() {
   local out side_gen latched i=0 max=${FM_AGY_READY_POLLS:-120} interval=${FM_AGY_POLL_INTERVAL:-0.5}
   while [ "$i" -lt "$max" ]; do

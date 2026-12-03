@@ -61,6 +61,8 @@ FM_COMPOSER_IDLE_RE=${FM_COMPOSER_IDLE_RE:-'^(Type a message\.\.\.|Ask me anythi
 
 fm_composer_agy_placeholder() {  # <raw-row of a verified agy composer>
   local row=$1 placeholder=$'\033[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+  # Herdr serializes the same bright-black foreground as indexed color 8.
+  row=${row//$'\033[38;5;8m'/$'\033[90m'}
   row="${row%"${row##*[![:space:]]}"}"
   case "$row" in
     *"$placeholder"|*"$placeholder"$'\033[39m'|*"$placeholder"$'\033[0m')
