@@ -93,14 +93,24 @@ function fakePi(appendedEntries = []) {
   };
 }
 
-// Tag-based theme: each styled span is wrapped as <color:text> so assertions read the rendered output.
+// Tag-based theme, shaped like OMP 19.4.1's: each styled span is wrapped as
+// <color:text> so assertions read the rendered output. Glyphs are reachable
+// only through `symbols.symbol`; the old `sep`/`format` objects are
+// deliberately absent because reading them crashed the host render.
 function fakeTheme() {
   return {
     fg: (c, t) => (t ? `<${c}:${t}>` : t),
     bold: (t) => `<bold:${t}>`,
-    symbol: (k) => ({ "status.running": "⟳", "context.compaction": "┃" })[k],
-    format: { bracketLeft: "[", bracketRight: "]" },
-    sep: { dot: " · " },
+    symbols: {
+      symbol: (k) =>
+        ({
+          "status.running": "★",
+          "context.compaction": "║",
+          "sep.dot": " • ",
+          "format.bracketLeft": "⟨",
+          "format.bracketRight": "⟩",
+        })[k] ?? "",
+    },
   };
 }
 let widgetCalls = [];
@@ -377,21 +387,45 @@ console.log("AC1 inert-by-default gates: ok");
   {
     const card = widgetCalls[0][1](undefined, fakeTheme());
     const lines = card.render(100);
-    assert.match(lines[0], /<borderAccent:<bold:\S Compact>>/, "bold coloured Compact header");
-    assert.match(lines[0], /<dim:100K \/ 200K · 50% context>/, "live context use in the header");
-    assert.match(lines[1], /<success:\[ready\]>/, "ready badge");
-    assert.match(lines[1], /^ <borderAccent:┃> /, "heavy rail tinted with the header colour");
+    assert.match(lines[0], /<borderAccent:<bold:★ Compact>>/, "themed Compact header");
+    assert.match(lines[0], /<dim:100K \/ 200K • 50% context>/, "themed context separator");
+    assert.match(lines[1], /<success:⟨ready⟩>/, "themed ready badge");
+    assert.match(lines[1], /^ <borderAccent:║> /, "themed body rail");
     assert.match(lines[1], /Work looks finished \(99% sure\)\./, "judged confidence");
     assert.match(lines[1], /<accent:\/compact>/, "/compact highlighted");
-    assert.equal(lines.at(-1), " <borderAccent:┃> <dim:/compact-adviser snooze · dismiss>");
+    assert.equal(lines.at(-1), " <borderAccent:║> <dim:/compact-adviser snooze · dismiss>");
+    const wrappedBody = card.render(55).slice(1, -1);
+    assert.ok(wrappedBody.length > 1, "body wraps at width 55");
+    for (const line of wrappedBody) assert.match(line, /^ <borderAccent:║> /, "themed wrapped rail");
+    assert.deepEqual(card.render(8), ["<borderAccent:<bold:★ Compa…>>"], "themed narrow header");
     // Unknown usage omits the context segment.
     const noUsage = hintCard(fakeTheme(), undefined, 0.99).render(100);
     assert.doesNotMatch(noUsage[0], /context/, "no guessed usage when unknown");
+    // AC3: missing theme symbols degrade to plain glyphs, never a throw.
+    const bareTheme = {
+      ...fakeTheme(),
+      symbols: { symbol: () => "" },
+    };
+    const { fg, bold } = fakeTheme();
+    for (const theme of [bareTheme, { fg, bold }]) {
+      const bare = hintCard(theme, { tokens: 100_000, contextWindow: 200_000 }, 0.99).render(100);
+      assert.match(bare[0], /<bold:⟳ Compact>/, "missing header icon uses the fallback");
+      assert.match(bare[0], /<dim:100K \/ 200K · 50% context>/, "missing separator uses the fallback");
+      assert.match(bare[1], /^ <borderAccent:┃> <success:\[ready\]>/, "missing rail and brackets use fallbacks");
+    }
     // Every line fits at narrow and wide widths.
     const longTheme = {
       ...fakeTheme(),
-      symbol: (k) => ({ "status.running": "running", "context.compaction": "|||" })[k],
-      format: { bracketLeft: "[[", bracketRight: "]]" },
+      symbols: {
+        symbol: (k) =>
+          ({
+            "status.running": "running",
+            "context.compaction": "|||",
+            "sep.dot": " -- ",
+            "format.bracketLeft": "[[",
+            "format.bracketRight": "]]",
+          })[k] ?? "",
+      },
     };
     const hints = [
       card,
