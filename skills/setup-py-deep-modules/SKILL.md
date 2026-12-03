@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # Setup Python Deep Modules
 
+**Modified by Firstmate.** The Git ignore recipe was updated for this distribution.
+
 Adapted from [Matt Pocock's setup-ts-deep-modules](https://github.com/mattpocock/skills/tree/main/skills/in-progress/setup-ts-deep-modules). See [LICENSE.md](./LICENSE.md) for licensing and attribution. Use the codebase-design skill's vocabulary if available.
 
 ## Convention

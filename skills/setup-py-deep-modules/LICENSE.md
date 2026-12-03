@@ -1,5 +1,7 @@
 # License
 
+**Modified by Firstmate.** The license link was updated to point to the bundled Apache-2.0 text.
+
 Python adaptation: Copyright (c) 2026 Dickson Neoh.
 
 The adaptation is licensed under [Apache-2.0](./LICENSE).
