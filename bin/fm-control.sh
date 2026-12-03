@@ -619,7 +619,7 @@ retire_busy_incarnation() {
 # do_exit: stop the running agent, preserving its worktree. Prints
 # `already-stopped` or `stopped`.
 do_exit() {
-  local state cmd verdict cancel submit_harness= interrupt_result=not-needed
+  local state cmd verdict cancel submit_harness='' interrupt_result=not-needed
   require_state_verified_backend exit
   state=$(agent_state)
   case "$state" in

@@ -34,28 +34,29 @@ cleanup() {
 trap cleanup EXIT
 
 repo="$TMP/repo"
-state="$TMP/state"
+state_dir="$TMP/state"
 id=agylive
-mkdir -p "$repo" "$state"
+mkdir -p "$repo" "$state_dir"
 git -C "$repo" init -q
 printf '# agy live guard\n' > "$repo/README.md"
 git -C "$repo" add README.md
 git -C "$repo" -c user.name='Firstmate Live' -c user.email='live@example.invalid' commit -qm initial
 repo=$(cd "$repo" && pwd -P)
-state=$(cd "$state" && pwd -P)
+state_dir=$(cd "$state_dir" && pwd -P)
 captain_settings="$HOME/.gemini/antigravity-cli/settings.json"
 settings_snapshot="$TMP/captain-settings.before"
 if [ -e "$captain_settings" ] || [ -L "$captain_settings" ]; then
-  [ -f "$captain_settings" ] && cp -- "$captain_settings" "$settings_snapshot" \
-    || fail "could not snapshot the captain's agy settings"
+  if ! [ -f "$captain_settings" ] || ! cp -- "$captain_settings" "$settings_snapshot"; then
+    fail "could not snapshot the captain's agy settings"
+  fi
 fi
 VERSION=$(agy --version 2>/dev/null | head -1)
 [ -n "$VERSION" ] || VERSION=unknown
 
-gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$id") || fail "could not arm the busy-state contract"
+gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state_dir" "$id") || fail "could not arm the busy-state contract"
 spawn_gen=s-live
-payload_log="$state/title-payloads.json"
-turn_end="$state/$id.turn-ended.$spawn_gen"
+payload_log="$state_dir/title-payloads.json"
+turn_end="$state_dir/$id.turn-ended.$spawn_gen"
 touch "$payload_log" || fail "could not create a private callback log"
 callback="$TMP/title-callback.sh"
 cat > "$callback" <<'SH'
@@ -68,7 +69,7 @@ marked=false
 if [ -f "$marker" ]; then marked=true; fi
 jq -c --argjson marked "$marked" '{payload: ., turn_end: $marked}' <<< "$payload" >> "$log"
 SH
-title="bash '$callback' '$payload_log' '$turn_end' '$ROOT/bin/fm-agy-state.sh' '$state' '$id' '$gen' '$spawn_gen'"
+title="bash '$callback' '$payload_log' '$turn_end' '$ROOT/bin/fm-agy-state.sh' '$state_dir' '$id' '$gen' '$spawn_gen'"
 settings="$TMP/settings.json"
 jq -n --arg wt "$repo" --arg title "$title" '{
   trustedWorkspaces: [$wt],
@@ -81,7 +82,7 @@ env -u NO_COLOR -u TMUX TERM=xterm-256color tmux -L "$SOCK" -f /dev/null \
   new-session -d -s live -x 200 -y 50 -c "$repo" || fail "could not start a private tmux session"
 tmux -L "$SOCK" send-keys -t live "exec env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS agy --dangerously-skip-permissions --settings '$settings' --model '${FM_AGY_LIVE_MODEL:-gemini-4-neon}' --effort '${FM_AGY_LIVE_EFFORT:-low}' --prompt-interactive 'Reply with the two words LIVE and OK joined by a hyphen and nothing else.'" Enter
 
-record() { cat "$state/$id.busy-state" 2>/dev/null; }
+record() { cat "$state_dir/$id.busy-state" 2>/dev/null; }
 saw_busy=0
 for _ in $(seq 1 900); do
   rec=$(record)
@@ -196,12 +197,13 @@ for _ in $(seq 1 30); do
 done
 [ "$exited" = 1 ] || fail "/exit did not stop agy"
 if [ -f "$settings_snapshot" ]; then
-  [ -f "$captain_settings" ] && cmp -s "$settings_snapshot" "$captain_settings" \
-    || fail "the captain's agy settings changed or disappeared"
+  if ! [ -f "$captain_settings" ] || ! cmp -s "$settings_snapshot" "$captain_settings"; then
+    fail "the captain's agy settings changed or disappeared"
+  fi
 elif [ -e "$captain_settings" ] || [ -L "$captain_settings" ]; then
   fail "agy created a settings file that was absent before launch"
 fi
-conversation=$(cat "$state/$id.agy-conversation.$gen" 2>/dev/null) || fail "the bridge kept no conversation id for generation $gen"
+conversation=$(cat "$state_dir/$id.agy-conversation.$gen" 2>/dev/null) || fail "the bridge kept no conversation id for generation $gen"
 [ -n "$conversation" ] || fail "the bridge kept an empty conversation id"
 pane=$(tmux -L "$SOCK" capture-pane -p -t live -S -60) || fail "could not read agy's exit output"
 printed=$(printf '%s\n' "$pane" | sed -n 's/^[[:space:]]*agy --conversation=\([A-Za-z0-9._-][A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' | tail -1)

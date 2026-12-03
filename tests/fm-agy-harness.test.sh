@@ -184,7 +184,7 @@ test_agy_launch_carries_autonomy_model_effort_and_session_settings() {
   ' "$CASE_DIR/argv.json" >/dev/null || fail "agy received the wrong flags or fixture brief"
   assert_no_grep 'brief for agy' "$CASE_DIR/argv.json" "agy received the private brief body in its arguments"
   cmp -s "$HOME_DIR/data/$id/brief.md" "$brief" || fail "agy's private brief differs from the task brief"
-  assert_equals '-rw-------' "$(LC_ALL=C ls -ld "$brief" | cut -c1-10)" "agy's brief copy was not private"
+  assert_equals "$brief" "$(find "$brief" -prune -type f -perm 0600 -print)" "agy's brief copy was not private"
   assert_present "$CASE_DIR/markers" "agy did not record its inherited identity markers"
   assert_equals "" "$(cat "$CASE_DIR/markers")" "agy inherited another harness's markers"
   jq -e --arg wt "$WT_DIR" '
@@ -538,7 +538,7 @@ test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown() {
 
   (umask 022; bridge_send "$state" "$id" "$gen" sg1 working)
   for file in "$state/$id.agy-conversation.$gen" "$state/$id.agy-state"; do
-    assert_equals '-rw-------' "$(LC_ALL=C ls -ld "$file" | cut -c1-10)" "agy callback published a nonprivate sidecar"
+    assert_equals "$file" "$(find "$file" -prune -type f -perm 0600 -print)" "agy callback published a nonprivate sidecar"
   done
   seq_after_working=$(sed -n 's/.* seq=\([0-9]*\) .*/\1/p' "$state/$id.busy-state")
   bridge_send "$state" "$id" "$gen" sg1 working
@@ -575,7 +575,7 @@ test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown() {
   (umask 022; bridge_send "$state" "$id" "$gen" sg1 working 0 conv-replacement)
   assert_equals conv-replacement "$(cat "$state/$id.agy-conversation.$gen")" "agy did not replace the conversation"
   for file in "$state/$id.agy-conversation.$gen" "$state/$id.agy-state"; do
-    assert_equals '-rw-------' "$(LC_ALL=C ls -ld "$file" | cut -c1-10)" "agy callback left a replacement sidecar public"
+    assert_equals "$file" "$(find "$file" -prune -type f -perm 0600 -print)" "agy callback left a replacement sidecar public"
   done
   pass "fm-agy-state.sh: agy's own state drives busy, idle, turn end, and unknown under the busy contract"
 }
@@ -753,8 +753,10 @@ test_agy_doorbell_requires_empty_composer() (
   # shellcheck source=bin/fm-task-inbox-lib.sh
   . "$ROOT/bin/fm-task-inbox-lib.sh"
   export PATH="$fb:$PATH" FM_FAKE_STYLED="$capture"
-  fm_backend_source tmux && fm_backend_source herdr || fail "could not load composer adapters"
-  fm_backend_herdr_capture_ansi() { cat "$capture"; }
+  if ! fm_backend_source tmux || ! fm_backend_source herdr; then
+    fail "could not load composer adapters"
+  fi
+  fm_backend_herdr_composer_state() { herdr_composer_state "$capture" "$2"; }
   fm_backend_agent_state() { printf alive; }
   fm_backend_send_text_submit() { printf '%s\n' "$1" >> "$dir/submits"; printf empty; }
   rec=$(fm_task_inbox_write "$dir" agy-inbox "Keep this instruction queued") || fail "could not queue fixture steer"
