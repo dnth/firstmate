@@ -263,7 +263,9 @@ Firstmate's skills live in two separate places with different audiences:
 - `skills/` - public, installer-facing skills meant to be installed standalone into any project, independent of firstmate.
   Each one is a self-contained skill with no dependency on firstmate's paths, tools, or vocabulary.
   `skills/stow` is a generic session-knowledge-sweep skill that routes findings by explicit instruction first, then existing local conventions, then a private `.stow-notes.md` fallback in the current directory, and closes with a resume pointer for the next session.
-  `skills/setup-py-deep-modules` sets up enforceable deep-module boundaries in Python repositories and is explicit-invocation only, so an agent does not run it on its own; its `LICENSE.md` carries the attribution to Matt Pocock's MIT-licensed setup-ts-deep-modules.
+  `skills/setup-py-deep-modules` sets up enforceable deep-module boundaries in Python repositories and is explicit-invocation only.
+  Firstmate imported the skill from [dnth/agent-skills at c1d8d0ea3199b01338de054b00815f5c9c355311](https://github.com/dnth/agent-skills/tree/c1d8d0ea3199b01338de054b00815f5c9c355311/skills/setup-py-deep-modules) and corrected its Git ignore example and license link for standalone distribution.
+  The [license notice](skills/setup-py-deep-modules/LICENSE.md) credits Matt Pocock's MIT-licensed setup-ts-deep-modules.
   `skills/stow` intentionally shares no code with the firstmate-internal `.agents/skills/stow` it is named after, so the two can evolve independently.
   [`skills/colab-operator`](skills/colab-operator/SKILL.md) provisions, drives, and stops Google Colab GPU/TPU sessions through the `colab` CLI, including one-shot jobs, file sync, and compute-unit checks.
   See the [license notice](skills/colab-operator/LICENSE.md) for Firstmate's modifications and upstream attribution.

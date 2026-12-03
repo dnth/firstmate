@@ -40,7 +40,19 @@ Layering is optional and independent.
 2. Install import-linter as a development dependency using the existing package manager (uv add --dev import-linter, poetry add --group dev import-linter, or the repository's equivalent). Use Grimp, its underlying dependency graph library, as an explicitly declared dev dependency if writing custom contracts or a graph checker. Pin compatible versions through the existing lock workflow. Consult the installed version's API/docs before using it.
 3. Merge existing config rather than replacing it. Use native protected and acyclic_siblings contracts where appropriate, but do not claim they alone implement the four rules. Implement a reusable custom Import Linter contract or companion Grimp/AST checker for depth-based boundaries, test policy, and full module cycle detection. Inspect baseline SCCs first; if legacy code outside the modules root already has cycles, scope cycle enforcement to cycles touching the modules root (catching within-module, cross-module, and module-to-app cycles) and report the pre-existing outside cycles explicitly. Add the checker to version control with automated tests. Do not generate hand-maintained rules per module; adding a new module or nested directory must be covered automatically.
 4. Wire lint-imports and any companion checker into the existing umbrella check and CI with nonzero exit on failure. Preserve other checks. Do not add ignores to make failures disappear; report pre-existing violations and agree on an explicit incremental rollout if necessary.
-5. Add a small copyable example package with a public function delegating to meaningful private implementation and a pytest test via the entry point. Use existing project conventions, avoid production imports of the example, and ensure the example is actually included in the analyzer. Check .gitignore for an unanchored lib/ rule (common in Python templates) that swallows <modules-root>/*/lib/; when re-including with !/<modules-root>/*/lib/**, immediately re-ignore __pycache__/ and *.py[cod] beneath it and verify with git check-ignore -v. Ensure pytest testpaths discovers co-located tests under the modules root and coverage omits */tests/*.
+5. Add a small copyable example package with a public function delegating to meaningful private implementation and a pytest test via the entry point.
+   Use existing project conventions, avoid production imports of the example, and ensure the example is actually included in the analyzer.
+   If an unanchored `lib/` rule ignores the implementation directory, add these rules after it in the root `.gitignore`, replacing `<modules-root>` with the repository-relative path to your modules directory.
+
+   ```gitignore
+   !/<modules-root>/*/lib/
+   !/<modules-root>/*/lib/**
+   /<modules-root>/*/lib/**/__pycache__/
+   /<modules-root>/*/lib/**/*.py[cod]
+   ```
+
+   Verify with `git check-ignore` that Git can track the example source files and still ignores Python cache directories and bytecode.
+   Ensure pytest testpaths discovers co-located tests under the modules root and coverage omits `*/tests/*`.
 6. Run the verification matrix below. Fix the setup until every expected outcome is observed; remove temporary mutations and run the clean checks and test suite again.
 7. Document the module layout, four rules, entry-point imports, no giant barrels, and exact check commands in a README at the modules root. Add a short pointer in the existing AGENTS.md or CLAUDE.md (create AGENTS.md if neither exists).
 

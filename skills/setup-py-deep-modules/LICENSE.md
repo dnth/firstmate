@@ -2,7 +2,9 @@
 
 Python adaptation: Copyright (c) 2026 Dickson Neoh.
 
-The adaptation is licensed under Apache-2.0; see the [repository license](../../LICENSE). The original TypeScript skill by Matt Pocock is licensed under MIT. Its original notice and license follow.
+The adaptation is licensed under [Apache-2.0](./LICENSE).
+The original TypeScript skill by Matt Pocock is licensed under MIT.
+Its original notice and license follow.
 
 ## Upstream MIT license
 
