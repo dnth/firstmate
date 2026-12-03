@@ -775,7 +775,8 @@ Run from the repository root with OMP 19.4.1.
 (
 set -e
 OMP=$(command -v omp)
-LAB=$(mktemp -d)
+LAB=$(mktemp -d /tmp/fmca.XXXXXX)
+trap 'tmux -S "$LAB/t" kill-server 2>/dev/null || true; rm -rf -- "$LAB"' EXIT
 P="$LAB/project"
 mkdir -p "$LAB/home" "$P/.omp/extensions/lib" "$P/sessions"
 cp -R .omp/extensions/lib/compact-adviser "$P/.omp/extensions/lib/"
@@ -809,9 +810,7 @@ export default function (omp: ExtensionAPI): void {
   });
 }
 TS
-SOCKDIR=$(mktemp -d /tmp/fmca.XXXXXX)
-trap 'tmux -S "$SOCKDIR/t" kill-server 2>/dev/null || true; rm -f "$SOCKDIR/t"; rmdir "$SOCKDIR"' EXIT
-HOME="$LAB/home" tmux -f /dev/null -S "$SOCKDIR/t" new-session -d -s lab -x 200 -y 45 -c "$P" \
+HOME="$LAB/home" tmux -f /dev/null -S "$LAB/t" new-session -d -s lab -x 200 -y 45 -c "$P" \
   env -i HOME="$LAB/home" TMPDIR="$LAB" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" \
   TERM=xterm-256color LANG="$LANG" SHELL=/bin/bash CARD_LAB="$LAB" \
   "$OMP" --config "$LAB/config.yml" --offline --no-extensions --no-skills \
