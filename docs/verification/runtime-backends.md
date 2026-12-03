@@ -763,8 +763,57 @@ FM_OMP_COMPACT_ADVISER_LIVE_E2E=1 bash tests/fm-omp-compact-adviser-live-e2e.tes
 The bounded live-guard output on OMP 18.10.1 was `ok - compact-adviser live: omp/18.10.1 defers the settled check to idle and renders the Compact sibling card`.
 The 2026-10-14 run rendered the card through the active theme's symbols and colour tokens, including that theme's own bracket characters, so the guard matches the badge text rather than a fixed bracket glyph.
 
-The theme glyph surface moved in OMP 19.4.1: `sep.dot` and `format.bracket*` are symbol-table keys read through `theme.symbols.symbol(...)`, and the `sep`/`format` objects the card previously read are gone. Reading them threw `TypeError: undefined is not an object (evaluating 'theme.sep.dot')` inside OMP's widget render and crashed the session. `hintCard` now resolves every glyph through the symbol table and falls back to plain ` · `, `[`, and `]` when a key is absent, so a theme mismatch cannot take the host down.
-`tests/fm-omp-compact-adviser.test.sh` pins both a 19.4.1-shaped theme and the missing-glyph fallback. A live OMP 19.4.1 lab handed the real theme to `hintCard` and rendered `⟳ Compact 100K / 200K · 50% context` and `┃ ⟦ready⟧ …`; that run also showed `agent_end` reporting `idle:true` on 19.4.1, which the ordering assertions in the opt-in live guard still reject, so re-verifying the deferral premise is a separate task.
+OMP 19.4.1 moved `sep.dot` and `format.bracket*` into the symbol table exposed through `theme.symbols.symbol(...)`.
+Reading `theme.sep.dot` threw a `TypeError` inside OMP's widget render and crashed the session.
+`hintCard` now resolves glyphs through the symbol table and uses plain fallbacks for missing keys.
+`tests/fm-omp-compact-adviser.test.sh` exercises both the 19.4.1 theme shape and the missing-glyph fallback.
+
+The live card smoke used a scratch project with a copy of the shipped adviser and a lab extension that rendered `hintCard` at width 100 with the host's real theme.
+Run from the repository root with OMP 19.4.1.
+
+```sh
+LAB=$(mktemp -d)
+P="$LAB/project"
+mkdir -p "$P/.omp/extensions/lib" "$P/sessions"
+cp -R .omp/extensions/lib/compact-adviser "$P/.omp/extensions/lib/"
+cat > "$P/.omp/extensions/lab-card.ts" <<'TS'
+import { writeFileSync } from "node:fs";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { hintCard } from "./lib/compact-adviser/adviser.ts";
+
+export default function (omp: ExtensionAPI): void {
+  omp.on("session_start", (_event, ctx) => {
+    if (ctx.mode !== "tui" || !ctx.hasUI) return;
+    ctx.ui.setWidget("lab-card", (_ui: unknown, theme: any) => {
+      try {
+        const rows = hintCard(theme, { tokens: 100_000, contextWindow: 200_000 }, 0.99).render(100);
+        writeFileSync(`${process.env.CARD_LAB}/rows.txt`, rows.join("\n"));
+        return rows;
+      } catch (error) {
+        writeFileSync(`${process.env.CARD_LAB}/rows.txt`, `ERROR: ${String(error)}`);
+        return [`ERROR: ${String(error)}`];
+      }
+    });
+  });
+}
+TS
+SOCK=card-lab-$$
+tmux -L "$SOCK" new-session -d -s lab -x 200 -y 45 -c "$P" \
+  "env -i HOME=$HOME USER=$USER LOGNAME=$LOGNAME PATH=$PATH TERM=xterm-256color LANG=$LANG SHELL=/bin/bash CARD_LAB=$LAB omp --no-extensions -e $P/.omp/extensions/lab-card.ts --session-dir $P/sessions"
+for i in $(seq 1 40); do [ -s "$LAB/rows.txt" ] && break; sleep 0.5; done
+cat "$LAB/rows.txt"
+tmux -L "$SOCK" kill-server
+```
+
+The smoke produced these rows on `omp/19.4.1`.
+
+```text
+⟳ Compact 100K / 200K · 50% context
+┃ ⟦ready⟧ Work looks finished (99% sure). /compact now to start lighter.
+┃ /compact-adviser snooze · dismiss
+```
+
+The opt-in ordering guard still rejects OMP 19.4.1's observed `idle:true` inside `agent_end`.
 
 #### OMP main-fallback re-entry
 
