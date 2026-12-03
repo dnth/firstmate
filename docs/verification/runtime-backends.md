@@ -801,7 +801,9 @@ export default function (omp: ExtensionAPI): void {
 TS
 SOCK=card-lab-$$
 tmux -L "$SOCK" new-session -d -s lab -x 200 -y 45 -c "$P" \
-  "env -i HOME=$HOME USER=$USER LOGNAME=$LOGNAME PATH=$PATH TERM=xterm-256color LANG=$LANG SHELL=/bin/bash CARD_LAB=$LAB omp --no-extensions -e $P/.omp/extensions/lab-card.ts --session-dir $P/sessions"
+  env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" \
+  TERM=xterm-256color LANG="$LANG" SHELL=/bin/bash CARD_LAB="$LAB" \
+  omp --no-extensions -e "$P/.omp/extensions/lab-card.ts" --session-dir "$P/sessions"
 trap 'tmux -L "$SOCK" kill-server 2>/dev/null || true' EXIT
 for i in $(seq 1 40); do [ -s "$LAB/rows.txt" ] && break; sleep 0.5; done
 rows=$(cat "$LAB/rows.txt")
