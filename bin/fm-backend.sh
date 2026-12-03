@@ -1019,6 +1019,25 @@ fm_backend_agent_state() {  # <backend> <target> [task-meta]
   printf '%s' "$base_state"
 }
 
+fm_backend_wait_agent_state() {  # <backend> <target> <meta> <timeout> <poll> <wanted>...
+  local backend=$1 target=$2 meta=$3 timeout=$4 poll=$5 state want elapsed=0
+  shift 5
+  while :; do
+    state=$(fm_backend_agent_state "$backend" "$target" "$meta")
+    for want in "$@"; do
+      if [ "$state" = "$want" ]; then
+        printf '%s' "$state"
+        return 0
+      fi
+    done
+    awk -v e="$elapsed" -v t="$timeout" 'BEGIN{exit !(e < t)}' || break
+    sleep "$poll"
+    elapsed=$(awk -v e="$elapsed" -v p="$poll" 'BEGIN{printf "%.3f", e + p}')
+  done
+  printf '%s' "$state"
+  return 1
+}
+
 # Backward-compatible three-state view for existing callers. An
 # authoritatively missing endpoint is confidently not a live agent, while every
 # ambiguous, unreadable, or unverified result stays unknown.

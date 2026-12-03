@@ -45,7 +45,14 @@ case "${1:-}" in
     exit 0
     ;;
   has-session|new-session) exit 0 ;;
-  capture-pane) if [ -n "${FM_FAKE_COMPOSER:-}" ]; then cat "$FM_FAKE_COMPOSER"; fi; exit 0 ;;
+  capture-pane)
+    if [ -f "$FM_FAKE_AGY_CASE/exited" ]; then
+      printf '> \n'
+    elif [ -n "${FM_FAKE_COMPOSER:-}" ]; then
+      cat "$FM_FAKE_COMPOSER"
+    fi
+    exit 0
+    ;;
   send-keys)
     for a in "$@"; do
       case "$a" in
@@ -64,8 +71,12 @@ case "${1:-}" in
     done
     case "$literal" in
       *.fm-launch-*) printf '%s\n' "$literal" > "$FM_FAKE_AGY_CASE/typed-launch" ;;
-      /exit) if [ "${FM_FAKE_STOP_ON_EXIT:-0}" = 1 ]; then touch "$FM_FAKE_AGY_CASE/exited"; fi ;;
+      /exit) touch "$FM_FAKE_AGY_CASE/typed-exit" ;;
     esac
+    if [ -z "$literal" ] && [ "${!#}" = Enter ] && [ -f "$FM_FAKE_AGY_CASE/typed-exit" ]; then
+      rm -f "$FM_FAKE_AGY_CASE/typed-exit"
+      if [ "${FM_FAKE_STOP_ON_EXIT:-0}" = 1 ]; then touch "$FM_FAKE_AGY_CASE/exited"; fi
+    fi
     if [ "${!#}" = Enter ] && [ -f "$FM_FAKE_AGY_CASE/typed-launch" ]; then
       literal=$(cat "$FM_FAKE_AGY_CASE/typed-launch")
       rm -f "$FM_FAKE_AGY_CASE/typed-launch"
@@ -311,6 +322,15 @@ test_agy_typed_paths_preserve_drafts() {
     run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" exit) || fail "empty agy exit failed: $out"
   assert_absent "$state/$id.busy-gen" "managed exit left the agy generation armed"
   assert_grep "busy_gen=$gen" "$state/$id.meta" "managed exit lost relaunch provenance"
+  rm -f "$CASE_DIR/exited"
+  if out=$(FM_FAKE_COMPOSER="$frame" FM_FAKE_CY=1 FM_CONTROL_EXIT_WAIT=0 \
+    AGY_TEST_COMMAND="$ROOT/bin/fm-send.sh" run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" /exit); then
+    fail "typed agy /exit reported success while still alive"
+  fi
+  assert_contains "$out" "exit-unconfirmed" "typed agy /exit did not require proof of stop: $out"
+  out=$(FM_FAKE_COMPOSER="$frame" FM_FAKE_CY=1 FM_FAKE_STOP_ON_EXIT=1 AGY_TEST_COMMAND="$ROOT/bin/fm-send.sh" \
+    run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" /exit) || fail "typed agy /exit did not recognize its stopped pane: $out"
+  assert_present "$CASE_DIR/exited" "typed agy /exit omitted Enter"
   rm -f "$FAKEBIN_DIR/agy"
   out=$(AGY_TEST_COMMAND="$ROOT/bin/fm-control.sh" run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" \
     relaunch --note 'continue') || true
@@ -536,6 +556,29 @@ test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown() {
   pass "fm-agy-state.sh: agy's own state drives busy, idle, turn end, and unknown under the busy contract"
 }
 
+test_agy_bridge_rejects_unverified_payload_fields() {
+  local state="$TMP_ROOT/invalid-callback" id=agy-invalid gen count
+  mkdir -p "$state"
+  gen=$("$BUSY_EVENT" arm "$state" "$id") || fail "could not arm the busy contract"
+  printf '%s\n' '{"agent_state":"idle-background-tasks","task_count":1}' | "$BRIDGE" "$state" "$id" "$gen" sg1 >/dev/null
+  assert_equals 'unknown agy-title' "$(classify "$state" "$id")" "a raw background pseudo-state opened the first turn"
+  assert_equals "$gen unknown 0" "$(cat "$state/$id.agy-state")" "the pseudo-state set the first-turn latch"
+  assert_absent "$state/$id.turn-ended.sg1" "an unverified vendor state published a turn end"
+
+  for count in '"unknown"' '-1' '1.5' 'null'; do
+    bridge_send "$state" "$id" "$gen" sg1 working
+    printf '{"agent_state":"idle","conversation_id":"wrong|selector","task_count":%s}\n' "$count" \
+      | "$BRIDGE" "$state" "$id" "$gen" sg1 >/dev/null
+    assert_equals 'unknown agy-title' "$(classify "$state" "$id")" "invalid count $count settled a turn"
+    assert_absent "$state/$id.turn-ended.sg1" "invalid count $count published a turn end"
+    assert_equals conv-7 "$(cat "$state/$id.agy-conversation.$gen")" "callback truncated the invalid conversation selector"
+  done
+  printf '%s\n' '{"agent_state":"idle"}' | "$BRIDGE" "$state" "$id" "$gen" sg1 >/dev/null
+  assert_equals 'idle agy-title' "$(classify "$state" "$id")" "valid idle with omitted task count did not settle"
+  assert_present "$state/$id.turn-ended.sg1" "valid idle failed to publish a turn end"
+  pass "agy lifecycle rejects malformed callback fields before settling a turn"
+}
+
 test_agy_ancestry_is_detected_by_its_exact_process_name() {
   local dir home out name
   dir="$TMP_ROOT/ancestry"
@@ -715,6 +758,7 @@ test_agy_cannot_claim_outer_primary_lock
 test_agy_refuses_unverified_backends
 test_raw_agy_relaunch_requires_explicit_harness
 test_agy_bridge_reports_agy_lifecycle_and_keeps_unverified_states_unknown
+test_agy_bridge_rejects_unverified_payload_fields
 test_agy_ancestry_is_detected_by_its_exact_process_name
 test_agy_framed_composer_reads_structurally
 test_agy_outer_frame_keeps_multiline_drafts_pending

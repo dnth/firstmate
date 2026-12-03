@@ -49,12 +49,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
 payload=$(cat 2>/dev/null) || exit 0
-fields=$(printf '%s' "$payload" | jq -r '"\(.agent_state // "")|\(.conversation_id // "")|\(.task_count // 0)"' 2>/dev/null) || exit 0
-IFS='|' read -r agent_state conversation tasks <<EOF
-$fields
-EOF
-case "$tasks" in ''|*[!0-9]*) tasks=0 ;; esac
-[ "$agent_state:$tasks" = idle:0 ] || [ "$agent_state" != idle ] || agent_state=idle-background-tasks
+fields=$(jq -cs '
+  if length == 1 and (.[0] | type == "object") then .[0] else {} end |
+  {
+    state: (.agent_state |
+      if . == "working" or . == "tool_use" or . == "idle" or . == "authenticating" or . == "initializing"
+      then . else "unverified" end),
+    conversation: (.conversation_id |
+      if type != "string" then ""
+      elif test("[^A-Za-z0-9._-]") then "" else . end),
+    tasks: (if has("task_count") then .task_count else 0 end |
+      if type != "number" then "invalid"
+      elif . < 0 or floor != . then "invalid"
+      elif . == 0 then "zero" else "positive" end)
+  }
+' <<< "$payload" 2>/dev/null) || fields='{}'
+agent_state=$(jq -r '.state // "unverified"' <<< "$fields")
+conversation=$(jq -r '.conversation // ""' <<< "$fields")
+tasks=$(jq -r '.tasks // "invalid"' <<< "$fields")
 [ "$(fm_busy_current_gen "$STATE" "$ID")" = "$GEN" ] || exit 0
 umask 077
 
@@ -88,16 +100,17 @@ if [ "$side_gen" != "$GEN" ]; then
   latched=0
 fi
 
-case "$agent_state" in
-  working|tool_use|idle-background-tasks)
+case "$agent_state:$tasks" in
+  *:invalid) next=unknown ;;
+  working:*|tool_use:*|idle:positive)
     next=busy
     latched=1
     ;;
-  idle)
+  idle:zero)
     [ "$latched" = 1 ] || exit 0
     next=idle
     ;;
-  authenticating|initializing)
+  authenticating:*|initializing:*)
     [ "$latched" = 1 ] || exit 0
     next=unknown
     ;;
@@ -108,7 +121,7 @@ esac
 
 [ "$next" != "$last" ] || exit 0
 event=agent-state-${agent_state:-missing}
-case "$event" in *[!A-Za-z0-9._-]*) event=agent-state-other ;; esac
+if [ "$agent_state:$tasks" = idle:positive ]; then event=agent-state-idle-background-tasks; fi
 "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" "$next" --gen "$GEN" --source agy-title --event "$event" >/dev/null 2>&1 || exit 0
 write_private_sidecar "$sidecar" "$GEN $next $latched"
 if [ "$next" = idle ]; then

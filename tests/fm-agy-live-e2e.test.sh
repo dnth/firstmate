@@ -25,7 +25,8 @@ VERSION=$(agy --version 2>/dev/null | head -1)
 [ -n "$VERSION" ] || VERSION=unknown
 fail() { echo "not ok - agy $VERSION: $1" >&2; exit 1; }
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-agy-live.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-agy-live.XXXXXX") || fail "could not create a scratch directory"
+[ -n "$TMP" ] && [ -d "$TMP" ] || fail "mktemp did not return a scratch directory"
 SOCK="fm-agy-live-$$"
 cleanup() {
   tmux -L "$SOCK" kill-server >/dev/null 2>&1 || true
@@ -103,8 +104,10 @@ jq -es 'last | .turn_end and .payload.agent_state == "idle" and (.payload.task_c
   "$payload_log" >/dev/null || fail "the first turn did not record a settled idle callback with its turn end"
 case "$pane" in *LIVE-OK*) ;; *) fail "agy did not run the launch prompt as its first turn" ;; esac
 
+socket_path=$(tmux -L "$SOCK" display-message -p -t live '#{socket_path}') || fail "could not resolve the live tmux socket"
+[ -n "$socket_path" ] || fail "tmux returned an empty socket path"
 composer=$(
-  TMUX="/tmp/tmux-$(id -u)/$SOCK,0,0"
+  TMUX="$socket_path,0,0"
   export TMUX
   # shellcheck source=bin/fm-tmux-lib.sh
   . "$ROOT/bin/fm-tmux-lib.sh"

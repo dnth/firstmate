@@ -1728,6 +1728,8 @@ The primary refusal was exercised by the portable test running `fm-spawn.sh` und
 The supervised trial exercised the secondmate refusal.
 In the lab, `ps -o comm=` reported `agy`, and Herdr process-info reported the name `agy` and argv[0] `/home/dnth/.local/bin/agy`.
 Firstmate accepts this narrower verification record. The tmux classifier's `agy` → `alive` branch and the literal `swarm` delegation stem were not observed live against the installed agy version.
+The current Herdr composer frame reader and typed-command precheck have portable fixture coverage only.
+The live Herdr steer and `/no-mistakes` send predate both checks.
 
 The same named Herdr lab session also ran this raw launch using exact-worktree trust in the settings argument:
 

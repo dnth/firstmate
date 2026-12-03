@@ -1246,6 +1246,17 @@ else
   fi
 
   # Fork-only OMP/Hermes preparation remains a typed-plane backstop.
+  AGY_EXIT_GEN=
+  if [ "$TARGET_HARNESS" = agy ] && [ "$MESSAGE" = /exit ]; then
+    if ! fm_backend_validate_task_endpoint "$TARGET_META" "$TARGET_TASK_ID" \
+       || [ "$FM_BACKEND_VALIDATED_BACKEND" != "$TARGET_BACKEND" ] \
+       || [ "$FM_BACKEND_VALIDATED_TARGET" != "$T" ] \
+       || ! AGY_EXIT_GEN=$(fm_backend_meta_exact_value "$TARGET_META" spawn_gen) \
+       || [ "$(fm_backend_agent_state "$TARGET_BACKEND" "$T" "$TARGET_META")" != alive ]; then
+      echo "error: agy /exit requires an owned, live task endpoint; nothing was typed" >&2
+      exit 1
+    fi
+  fi
   if [ "$TARGET_HARNESS" = omp ] && [ "$TARGET_BACKEND" != remote ]; then
     if [ -z "$TARGET_META" ] \
       || ! fm_backend_agent_record_identity "$TARGET_BACKEND" "$T" "$TARGET_META"; then
@@ -1408,6 +1419,15 @@ else
       verdict=empty
       ;;
   esac
+  if [ -n "$AGY_EXIT_GEN" ] && [ "$verdict" != send-failed ]; then
+    if fm_backend_wait_agent_state "$TARGET_BACKEND" "$T" "$TARGET_META" \
+      "${FM_CONTROL_EXIT_WAIT:-30}" "${FM_CONTROL_POLL:-0.5}" dead missing >/dev/null \
+       && [ "$(fm_backend_meta_exact_value "$TARGET_META" spawn_gen)" = "$AGY_EXIT_GEN" ]; then
+      verdict=empty
+    else
+      verdict=exit-unconfirmed
+    fi
+  fi
   if [ "$verdict" != empty ] && [ "$TARGET_HARNESS" = omp ] \
      && [ "$MESSAGE" = /exit ] \
      && [ -n "$TARGET_META" ] \
