@@ -50,7 +50,12 @@ Layering is optional and independent.
 4. Wire lint-imports and any companion checker into the existing umbrella check and CI with nonzero exit on failure. Preserve other checks. Do not add ignores to make failures disappear; report pre-existing violations and agree on an explicit incremental rollout if necessary.
 5. Add a small copyable example package with a public function delegating to meaningful private implementation and a pytest test via the entry point.
    Use existing project conventions, avoid production imports of the example, and ensure the example is actually included in the analyzer.
-   If an unanchored `lib/` rule ignores the implementation directory, add these rules after it in the root `.gitignore`, replacing `<modules-root>` with the repository-relative path to your modules directory.
+   If Git ignores the implementation directory, use `git check-ignore -v --no-index -- <example-source-file>` to identify the controlling rule.
+   If an unanchored `lib/` rule is responsible, add the patterns below after it in the same `.gitignore`.
+   For a rule from a local or global exclude file, put the patterns in the repository root `.gitignore`.
+   Make all three patterns relative to the directory containing the `.gitignore` you edit.
+   For example, if `apps/api/.gitignore` contains the rule, use `src/myapp/modules` in place of `<modules-root>` for modules under `apps/api/src/myapp/modules`.
+   If the rule is in the modules root itself, use `/*/lib/` as the shared path prefix, or `/lib/` if the rule is in an individual module's `.gitignore`.
 
    ```gitignore
    !/<modules-root>/*/lib/
@@ -58,7 +63,7 @@ Layering is optional and independent.
    /<modules-root>/*/lib/**/*.py[cod]
    ```
 
-   Verify with `git check-ignore` that Git can track the example source files and still ignores Python cache directories, bytecode, and paths covered by existing exclusions within `lib/`.
+   Verify with `git check-ignore --no-index` that Git can track the example source files and still ignores Python cache directories, bytecode, and paths covered by existing exclusions within `lib/`.
    Ensure pytest testpaths discovers co-located tests under the modules root and coverage omits `*/tests/*`.
 6. Run the verification matrix below. Fix the setup until every expected outcome is observed; remove temporary mutations and run the clean checks and test suite again.
 7. Document the module layout, four rules, entry-point imports, no giant barrels, and exact check commands in a README at the modules root. Add a short pointer in the existing AGENTS.md or CLAUDE.md (create AGENTS.md if neither exists).
