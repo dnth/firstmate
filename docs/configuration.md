@@ -554,13 +554,15 @@ It is a confidence floor on the model's support for the rule, unrelated to the q
 A rule `floor` names the quota-axi `provider` and `scope` whose `effectivePercentRemaining` must be at least `min_percent` for the rule's profiles to apply.
 A known percentage below it makes the tool resolve among `default` instead; an absent or unknown row or unmeasured provider makes the floor unverifiable and escalates without authorizing default routing.
 A profile `provider` optionally names the quota-axi provider family whose rows apply to that profile; when present, its ID and any rule-floor provider ID must each match the strict whole-string pattern `^[a-z0-9]+(-[a-z0-9]+)*\z`.
-The opted-in resolver has authoritative single-provider mappings for `claude`, `codex`, `grok`, `kimi`, `hermes`, and `devin`; every other dispatch-verified harness must declare `provider` explicitly on each profile: the multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and `agy`, whose subscription quota-axi reports under provider `agy` with its own pool scopes such as `gemini` and `claude_gpt`.
+The opted-in resolver has authoritative single-provider mappings for `claude`, `codex`, `grok`, `kimi`, `hermes`, and `devin`; profiles for `pi`, `pi-signed`, `omp`, `opencode`, and `agy` must declare `provider` explicitly.
 Its single-provider table is owned by `bin/fm-quota-axi-lib.sh` and is separate from the model-prefix resolution in `fm_quota_provider_for_profile`, so typed-resolution additions cannot alter no-key routing.
 The resolver returns an actionable configuration error before any request when such a profile omits `provider`.
-A profile `quota_scope` tells typed dispatch resolution which quota-axi pool the profile spends, such as agy's `gemini` pool.
-When present, rows for that profile's provider with exactly that scope join the rows the resolver already applies, and the candidate is ranked on all of them exactly like any other applicable row, including floors, `spendPriority`, runway, and evidence bounds.
-The declaration is explicit: nothing is inferred from a harness or model name, and a profile without the field applies only `all_models`, `all_products`, `model:<model>`, and `product:<model>` rows as before.
-Bootstrap validates `quota_scope` as a non-empty string whenever it is present, regardless of whether typed resolution is active.
+`quota_scope` is an optional non-empty string that names the quota-axi pool a profile spends.
+For example, set `"provider": "agy", "quota_scope": "gemini"` on an Antigravity Gemini profile to use the Gemini pool reported by quota-axi.
+Typed dispatch always considers `all_models` and `all_products` rows for the profile's provider, along with `model:<id>` and `product:<id>` rows matching the portion of the configured model after the last slash, if a model is set.
+A declared `quota_scope` adds rows from the same provider and account lane whose scope matches exactly.
+Those rows participate in the same [quota eligibility and ranking checks](#typed-dispatch-resolution-env-typesafe_api_key) as the other applicable rows.
+Set `quota_scope` explicitly to include a pool that the standard scope matching would omit.
 A profile `floor` contains `scope` and `min_percent`, always uses that profile's provider, and makes that one candidate ineligible below `min_percent` on the named scope.
 An absent or unknown named row also makes the candidate unrankable and is reported as an unverifiable floor, not as a known shortfall.
 A profile `peak_pricing` declares when that provider costs more and how much more, and only typed dispatch resolution applies it.
@@ -628,7 +630,7 @@ When the sections are sent from a scout brief, the line `Brief kind: scout (repo
 When sections are extracted, a ship brief's delivery mode is deliberately omitted, because upstream live runs showed naming it pushing a routine ship brief toward the hardest tier (see [the verification record](verification/dispatch-resolve.md)).
 The scaffold's standard setup, rules, inbox, and definition-of-done text is the same in every brief, so leaving it out keeps its safety language from reading as a signal about the task.
 An absent rules file, a default-only file, or `rules: []` returns the non-clear reason `no rules to match` without a model or quota request, leaving firstmate's existing routing in control; an existing but unreadable or malformed rules file, including a broken symlink, remains an actionable exit 2 configuration error.
-Everything after the answer runs in code: the confidence floor, the matched rule's `approval` and `floor`, each candidate's `provider`, `quota_scope`, `floor`, and `peak_pricing`, every applicable account-wide, model/product, or declared-scope row from one `quota-axi --json` snapshot, and the numeric ranking-weight argmax over candidates using each candidate's limiting row.
+Everything after the answer runs in code: the confidence floor, the matched rule's `approval` and `floor`, each candidate's [profile declarations](#crew-dispatch-profiles-configcrew-dispatchjson), the applicable rows from one `quota-axi --json` snapshot, and the numeric ranking-weight argmax over candidates using each candidate's limiting row.
 A rule that declares `min_confidence` is checked against that rule's own probability, whether it is the picked option or a runner-up, so a runner-up never needs weaker support than it would as the pick.
 A picked rule without `min_confidence`, and the neutral option, keep the global 0.6 floor on the answer's confidence exactly as before, so a file with no declared floors behaves as it did.
 When the picked rule declares its own floor and its probability is below it, the tool takes the most probable other option whose probability clears that option's floor (a rule's `min_confidence`, otherwise 0.6), prints a `fallback:` line naming both floors, and resolves that rule as though it had been picked; no qualifying option, or two equally probable ones, is `ambiguous`.
