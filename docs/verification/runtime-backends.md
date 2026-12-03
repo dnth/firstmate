@@ -749,7 +749,7 @@ bash tests/fm-omp-compact-adviser.test.sh
 The bounded guard output was `ok - compact-adviser adapter: gates, judge contract, snapshot, lifecycle`.
 
 The event ordering behind the settled checkpoint was re-verified on 2026-10-13 against the installed OMP 18.10.1.
-OMP emits its `agent_end` extension event before the owning prompt unwinds, so `ctx.isIdle()` is false inside that handler and true about 2 ms later; a synchronous `isIdle()` check therefore skipped every foreground-prompt checkpoint.
+In that version, OMP emits its `agent_end` extension event before the owning prompt unwinds, so `ctx.isIdle()` is false inside that handler and true about 2 ms later; a synchronous `isIdle()` check therefore skipped every foreground-prompt checkpoint.
 The adapter now defers the settled check to a macrotask, retries while busy with bounded delays of 50/250/1000 ms, drops the deferred run when a newer turn or session change bumps the generation, and still leaves `eligible()`'s idle and pending-message checks as the final guard after idle or retry exhaustion.
 The shared `turn_start` boundary retires deferred checkpoints for agent-initiated notification turns, which do not emit `before_agent_start`.
 `tests/fm-omp-compact-adviser.test.sh` pins that ordering with a fake context whose `isIdle()` is false during the synchronous `agent_end` call and true one macrotask later, and pins that a `before_agent_start`, `turn_start`, `input`, or session change arriving before idle retires the stale checkpoint without consuming it; the notification turn's own settled checkpoint can still produce a hint.
@@ -763,10 +763,8 @@ FM_OMP_COMPACT_ADVISER_LIVE_E2E=1 bash tests/fm-omp-compact-adviser-live-e2e.tes
 The bounded live-guard output on OMP 18.10.1 was `ok - compact-adviser live: omp/18.10.1 defers the settled check to idle and renders the Compact sibling card`.
 The 2026-10-14 run rendered the card through the active theme's symbols and colour tokens, including that theme's own bracket characters, so the guard matches the badge text rather than a fixed bracket glyph.
 
-OMP 19.4.1 moved `sep.dot` and `format.bracket*` into the symbol table exposed through `theme.symbols.symbol(...)`.
-Reading `theme.sep.dot` threw a `TypeError` inside OMP's widget render and crashed the session.
-`hintCard` now resolves glyphs through the symbol table and uses plain fallbacks for missing keys.
-`tests/fm-omp-compact-adviser.test.sh` exercises both the 19.4.1 theme shape and the missing-glyph fallback.
+The focused guard above exercises the OMP 19.4.1 theme shape and checks all five themed glyphs.
+It also checks the card's fallback behavior when the symbol table returns an empty string or is absent ([OMP project extensions](../configuration.md#omp-project-extensions)).
 
 The live card smoke used a scratch project with a copy of the shipped adviser and a lab extension that rendered `hintCard` at width 100 with the host's real theme.
 Run from the repository root with OMP 19.4.1.
@@ -776,9 +774,23 @@ Run from the repository root with OMP 19.4.1.
 set -e
 OMP=$(command -v omp)
 LAB=$(mktemp -d /tmp/fmca.XXXXXX)
-trap 'tmux -S "$LAB/t" kill-server 2>/dev/null || true; rm -rf -- "$LAB"' EXIT
+cleanup() {
+  # Let OMP finish its shutdown writes before deleting the scratch home.
+  tmux -S "$LAB/t" send-keys -t lab C-d 2>/dev/null || true
+  for attempt in $(seq 1 40); do
+    if ! tmux -S "$LAB/t" has-session -t lab 2>/dev/null; then
+      rm -rf -- "$LAB"
+      return
+    fi
+    sleep 0.1
+  done
+  tmux -S "$LAB/t" kill-server 2>/dev/null || true
+  printf 'OMP did not shut down cleanly. Scratch files are in %s\n' "$LAB" >&2
+  exit 1
+}
+trap cleanup EXIT
 P="$LAB/project"
-mkdir -p "$LAB/home" "$P/.omp/extensions/lib" "$P/sessions"
+mkdir -p "$LAB/home" "$P/.omp/extensions/lib"
 cp -R .omp/extensions/lib/compact-adviser "$P/.omp/extensions/lib/"
 cat > "$LAB/config.yml" <<'YAML'
 startup:
@@ -786,6 +798,8 @@ startup:
   setupWizard: false
 update:
   auto: false
+composer:
+  predictions: false
 marketplace:
   autoUpdate: 'off'
 YAML
@@ -814,7 +828,7 @@ HOME="$LAB/home" tmux -f /dev/null -S "$LAB/t" new-session -d -s lab -x 200 -y 4
   env -i HOME="$LAB/home" TMPDIR="$LAB" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" \
   TERM=xterm-256color LANG="$LANG" SHELL=/bin/bash CARD_LAB="$LAB" \
   "$OMP" --config "$LAB/config.yml" --offline --no-extensions --no-skills \
-  --no-rules --no-context-files -e "$P/.omp/extensions/lab-card.ts" --session-dir "$P/sessions"
+  --no-rules --no-context-files --no-session -e "$P/.omp/extensions/lab-card.ts"
 for i in $(seq 1 40); do [ -s "$LAB/rows.txt" ] && break; sleep 0.5; done
 rows=$(cat "$LAB/rows.txt")
 printf '%s\n' "$rows"
@@ -832,6 +846,7 @@ The smoke produced these rows on `omp/19.4.1`.
 ┃ /compact-adviser snooze · dismiss
 ```
 
+The card smoke covers rendering only.
 The opt-in ordering guard still rejects OMP 19.4.1's observed `idle:true` inside `agent_end`.
 
 #### OMP main-fallback re-entry
