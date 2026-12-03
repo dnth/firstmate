@@ -772,6 +772,8 @@ The live card smoke used a scratch project with a copy of the shipped adviser an
 Run from the repository root with OMP 19.4.1.
 
 ```sh
+(
+set -e
 LAB=$(mktemp -d)
 P="$LAB/project"
 mkdir -p "$P/.omp/extensions/lib" "$P/sessions"
@@ -800,9 +802,14 @@ TS
 SOCK=card-lab-$$
 tmux -L "$SOCK" new-session -d -s lab -x 200 -y 45 -c "$P" \
   "env -i HOME=$HOME USER=$USER LOGNAME=$LOGNAME PATH=$PATH TERM=xterm-256color LANG=$LANG SHELL=/bin/bash CARD_LAB=$LAB omp --no-extensions -e $P/.omp/extensions/lab-card.ts --session-dir $P/sessions"
+trap 'tmux -L "$SOCK" kill-server 2>/dev/null || true' EXIT
 for i in $(seq 1 40); do [ -s "$LAB/rows.txt" ] && break; sleep 0.5; done
-cat "$LAB/rows.txt"
-tmux -L "$SOCK" kill-server
+rows=$(cat "$LAB/rows.txt")
+printf '%s\n' "$rows"
+case $rows in
+  ''|ERROR:*) exit 1 ;;
+esac
+)
 ```
 
 The smoke produced these rows on `omp/19.4.1`.
