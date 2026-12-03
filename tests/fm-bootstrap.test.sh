@@ -1233,6 +1233,10 @@ devin max effort is accepted^{"rules":[{"when":"deep devin work","use":{"harness
 devin profile without effort is accepted^{"default":{"harness":"devin","model":"swe"}}^empty^
 unsupported devin effort is flagged^{"rules":[{"when":"devin work","use":{"harness":"devin","effort":"ultra"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - invalid effort: devin:ultra
 agy profile is accepted^{"rules":[{"when":"antigravity crew work","use":{"harness":"agy","model":"gemini-4-neon","effort":"xhigh"}}]}^empty^
+agy profile with quota_scope is accepted^{"rules":[{"when":"antigravity crew work","use":{"harness":"agy","model":"gemini-4-neon","effort":"high","provider":"agy","quota_scope":"gemini"}}],"default":{"harness":"agy","provider":"agy","quota_scope":"claude_gpt"}}^empty^
+empty quota_scope is flagged^{"rules":[{"when":"antigravity crew work","use":{"harness":"agy","provider":"agy","quota_scope":""}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - use profile quota_scope must be a non-empty string when present
+non-string quota_scope is flagged^{"rules":[{"when":"antigravity crew work","use":{"harness":"agy","provider":"agy","quota_scope":3}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - use profile quota_scope must be a non-empty string when present
+default profile empty quota_scope is flagged^{"default":{"harness":"agy","provider":"agy","quota_scope":""}}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - default profile quota_scope must be a non-empty string when present
 unsupported agy effort is flagged^{"rules":[{"when":"agy work","use":{"harness":"agy","model":"gemini-4-neon","effort":"ultra"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - invalid effort: agy:ultra
 non-omp prewalk target is flagged^{"rules":[{"when":"Claude coding","use":{"harness":"claude","model":"sonnet","effort":"high","prewalk_into":"openai-codex/gpt-5.6-luna:xhigh"}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - prewalk_into requires harness=omp, not: claude
 empty prewalk target is flagged^{"rules":[{"when":"OMP coding","use":{"harness":"omp","prewalk_into":""}}]}^exact^CREW_DISPATCH: invalid config/crew-dispatch.json - use profile model, effort, and prewalk_into must be non-empty strings when present, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\z when present
@@ -1287,7 +1291,7 @@ ROWS
   [ "$out" = 'CREW_DISPATCH: invalid config/crew-dispatch.json - default profile model, effort, and prewalk_into must be non-empty strings when present' ] \
     || fail "no-key default-profile diagnostic changed, got: $out"
 
-  printf '%s\n' '{"rules":[{"when":"legacy metadata","approval":"firstmate","min_confidence":9,"floor":{"scope":"all_models","min_percent":200,"provider":"CLAUDE"},"use":{"harness":"claude","provider":"Anthropic","floor":{"scope":"all_models"}}}]}' > "$case_dir/home/config/crew-dispatch.json"
+  printf '%s\n' '{"rules":[{"when":"legacy metadata","approval":"firstmate","min_confidence":9,"floor":{"scope":"all_models","min_percent":200,"provider":"CLAUDE"},"use":{"harness":"claude","provider":"Anthropic","quota_scope":"","floor":{"scope":"all_models"}}}]}' > "$case_dir/home/config/crew-dispatch.json"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
   [ -z "$out" ] || fail "resolver-only fields must be ignored without the typed key, got: $out"

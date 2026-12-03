@@ -621,6 +621,64 @@ assert_contains "$out" "  profile: --harness 'pi' --model 'openai-codex/gpt-5.6-
 cp "$BASE_RULES" "$RULES"
 pass "declared provider and profile floor evidence are applied in code"
 
+# --- declared quota_scope: a profile ranks on the pool it spends --------------
+# agy reports one row per pool (gemini, claude_gpt), never all_models, so a
+# Gemini profile must declare the scope it spends. The declared scope joins the
+# ordinary applicable rows; without it the candidate is unranked, as before.
+SCOPED_QUOTA="$TMP_ROOT/scoped-quota.json"
+jq '.providers += [
+  {"provider":"agy","state":{"status":"fresh"},"quotaSemantics":{"status":"known","effectiveAvailability":[
+    {"scope":"gemini","status":"known","effectivePercentRemaining":93,"runway":{"status":"projected_exhaustion"},"selection":{"spendPriority":0.98}},
+    {"scope":"claude_gpt","status":"known","effectivePercentRemaining":99,"runway":{"status":"through_reset"},"selection":{"spendPriority":0.99}} ]}}
+]' "$QUOTA" > "$SCOPED_QUOTA"
+SCOPED_RULES="$TMP_ROOT/scoped-rules.json"
+cat > "$SCOPED_RULES" <<'JSON'
+{
+  "rules": [
+    {
+      "when": "Antigravity pilot work.",
+      "use": [
+        { "harness": "agy", "model": "gemini-4-neon", "effort": "high", "provider": "agy", "quota_scope": "gemini" },
+        { "harness": "omp", "model": "claude-opus-5-5", "effort": "high", "provider": "claude" }
+      ]
+    }
+  ],
+  "default": { "harness": "claude", "model": "opus" }
+}
+JSON
+cp "$SCOPED_RULES" "$RULES"
+reset_log
+write_response "$RESPONSE" rule_1 0.95
+TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$SCOPED_QUOTA" run code out err "$BRIEF"
+assert_contains "$out" '  status: clear' "a scoped agy candidate can win a mixed array"
+assert_contains "$out" 'candidate: agy:gemini-4-neon  provider=agy  scope=gemini  remaining=93%  spendPriority=0.98  runway=projected_exhaustion  -> eligible' "the declared scope is the agy candidate's ranking evidence"
+assert_contains "$out" "  profile: --harness 'agy' --model 'gemini-4-neon' --effort 'high'" "the higher spendPriority on the declared pool is chosen"
+pass "quota_scope ranks an agy profile on its own pool"
+
+SCOPED_LOW="$TMP_ROOT/scoped-low.json"
+jq '(.providers[] | select(.provider == "agy") | .quotaSemantics.effectiveAvailability[] | select(.scope == "gemini")) |= (.effectivePercentRemaining = 20 | .selection.spendPriority = -0.9)' "$SCOPED_QUOTA" > "$SCOPED_LOW"
+TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$SCOPED_LOW" run code out err "$BRIEF"
+assert_contains "$out" "  profile: --harness 'omp' --model 'claude-opus-5-5' --effort 'high'" "a lower gemini spendPriority loses the argmax to the next candidate"
+assert_contains "$out" 'candidate: agy:gemini-4-neon  provider=agy  scope=gemini  remaining=20%  spendPriority=-0.9  runway=projected_exhaustion  -> eligible' "the losing agy candidate still reports its pool evidence"
+
+SCOPED_FLOORED_RULES="$TMP_ROOT/scoped-floored-rules.json"
+jq '.rules[0].use[0].floor = {"scope":"gemini","min_percent":30}' "$SCOPED_RULES" > "$SCOPED_FLOORED_RULES"
+cp "$SCOPED_FLOORED_RULES" "$RULES"
+TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$SCOPED_LOW" run code out err "$BRIEF"
+assert_contains "$out" '-> not eligible: profile floor gemini below 30%' "a floored gemini row makes the agy candidate ineligible"
+assert_contains "$out" "  profile: --harness 'omp' --model 'claude-opus-5-5' --effort 'high'" "the next candidate is chosen when the declared pool is under its floor"
+pass "a low or floored declared pool falls through to the next candidate"
+
+SCOPED_UNDECLARED_RULES="$TMP_ROOT/scoped-undeclared-rules.json"
+jq '.rules[0].use[0] |= del(.quota_scope)' "$SCOPED_RULES" > "$SCOPED_UNDECLARED_RULES"
+cp "$SCOPED_UNDECLARED_RULES" "$RULES"
+reset_log
+TYPESAFE_API_KEY=$KEY QUOTA_AXI_FIXTURE="$SCOPED_QUOTA" run code out err "$BRIEF"
+assert_contains "$out" 'candidate: agy:gemini-4-neon  provider=agy  -> eligible, unranked: no applicable quota row for provider agy: disclosed uncertainty' "without quota_scope the agy candidate stays unranked exactly as before"
+assert_contains "$out" "  profile: --harness 'omp' --model 'claude-opus-5-5' --effort 'high'" "an unranked agy candidate never wins on its pool row"
+cp "$BASE_RULES" "$RULES"
+pass "absent quota_scope leaves applicability unchanged"
+
 # --- malformed ranking evidence is never ordered -------------------------------
 reset_log
 NONNUMERIC="$TMP_ROOT/nonnumeric-spend-priority.json"
@@ -1331,6 +1389,9 @@ for bad in \
   '{"rules":[{"when":"x","use":{"harness":"claude","provider":" claude"}}]}|each use profile needs harness; model, effort, prewalk_into, and floor must be well formed, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\z when present' \
   '{"rules":[{"when":"x","use":{"harness":"claude","provider":"claude\n"}}]}|each use profile needs harness; model, effort, prewalk_into, and floor must be well formed, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\z when present' \
   '{"rules":[{"when":"x","use":{"harness":"codex","floor":{"scope":"all_models","min_percent":20,"provider":"claude"}}}]}|each use profile needs harness; model, effort, prewalk_into, and floor must be well formed, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\z when present' \
+  '{"rules":[{"when":"x","use":{"harness":"agy","model":"gemini-4-neon","provider":"agy","quota_scope":""}}]}|use profile quota_scope must be a non-empty string when present' \
+  '{"rules":[{"when":"x","use":{"harness":"agy","model":"gemini-4-neon","provider":"agy","quota_scope":7}}]}|use profile quota_scope must be a non-empty string when present' \
+  '{"rules":[{"when":"x","use":{"harness":"claude"}}],"default":{"harness":"agy","provider":"agy","quota_scope":false}}|default profile quota_scope must be a non-empty string when present' \
   '{"rules":[{"when":"x","use":[{"harness":"codex","model":"gpt-5.5","effort":"high"},{"harness":"codex","model":"gpt-5.5","effort":"high"}]}]}|each rule use must not contain duplicate harness, model, and effort profiles' \
   '{"rules":[{"when":"x","use":{"harness":"codex"}}],"default":[{"harness":"claude","model":"opus"},{"harness":"claude","model":"opus"}]}|default must not contain duplicate harness, model, and effort profiles' \
   '{"rules":[{"when":"x","use":{"harness":"spaceship"}}]}|each use profile must name a verified harness' \

@@ -530,14 +530,14 @@ This section is the single owner of the canonical schema and its per-field seman
       "min_confidence": 0.85,
       "floor": { "scope": "<quota-axi scope>", "min_percent": 20, "provider": "<quota-axi provider>" },
       "use": [
-        { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max, optional>", "prewalk_into": "<OMP target model spec, optional>", "provider": "<optional quota-axi provider>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 },
+        { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max, optional>", "prewalk_into": "<OMP target model spec, optional>", "provider": "<optional quota-axi provider>", "quota_scope": "<optional quota-axi scope this profile spends>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 },
           "peak_pricing": { "multiplier": "<number above 1>", "windows": [ { "weekdays": ["<mon..sun>"], "start": "HH:MM", "end": "HH:MM" } ] } }
       ],
       "why": "<optional rationale that helps firstmate choose>"
     }
   ],
   "default": [
-    { "harness": "<adapter>", "model": "<optional model>", "effort": "<optional effort>", "prewalk_into": "<OMP target model spec, optional>" }
+    { "harness": "<adapter>", "model": "<optional model>", "effort": "<optional effort>", "prewalk_into": "<OMP target model spec, optional>", "quota_scope": "<optional quota-axi scope this profile spends>" }
   ]
 }
 ```
@@ -545,8 +545,8 @@ This section is the single owner of the canonical schema and its per-field seman
 Per rule, `when` and `use` are required.
 Both `use` and the optional top-level `default` accept either one profile object or a non-empty array of profile objects.
 The single-object form stays fully backward-compatible, and every profile needs `harness`.
-Profile `model`, `effort`, `prewalk_into`, and `peak_pricing` fields and rule `why` are optional.
-Rule `approval`, `min_confidence`, and `floor`, and profile `provider`, `floor`, and `peak_pricing` are optional declarations that only [typed dispatch resolution](#typed-dispatch-resolution-env-typesafe_api_key) applies in code; without that opt-in they are inert, and firstmate's own intake reads them as ordinary hints.
+Profile `model`, `effort`, `prewalk_into`, `quota_scope`, and `peak_pricing` fields and rule `why` are optional.
+Rule `approval`, `min_confidence`, and `floor`, and profile `provider`, `quota_scope`, `floor`, and `peak_pricing` are optional declarations that only [typed dispatch resolution](#typed-dispatch-resolution-env-typesafe_api_key) applies in code; without that opt-in they are inert, and firstmate's own intake reads them as ordinary hints.
 The resolver supplies the fixed neutral Choice option `No listed rule applies to this task.` for work that matches no listed rule.
 `approval` accepts only `"captain"` and means a task the rule matches is never dispatched from the tool's answer alone.
 `min_confidence` is a number from 0 through 1 that the rule's own probability in the answer must reach, in place of the resolver's global 0.6 floor on the answer's confidence; set it high on a rule whose wrong pick is costly and low on a rule that is a safe runner-up.
@@ -554,9 +554,13 @@ It is a confidence floor on the model's support for the rule, unrelated to the q
 A rule `floor` names the quota-axi `provider` and `scope` whose `effectivePercentRemaining` must be at least `min_percent` for the rule's profiles to apply.
 A known percentage below it makes the tool resolve among `default` instead; an absent or unknown row or unmeasured provider makes the floor unverifiable and escalates without authorizing default routing.
 A profile `provider` optionally names the quota-axi provider family whose rows apply to that profile; when present, its ID and any rule-floor provider ID must each match the strict whole-string pattern `^[a-z0-9]+(-[a-z0-9]+)*\z`.
-The opted-in resolver has authoritative single-provider mappings for `claude`, `codex`, `grok`, `kimi`, `hermes`, and `devin`; every other dispatch-verified harness must declare `provider` explicitly on each profile: the multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and `agy`, whose subscription quota-axi does not report yet.
+The opted-in resolver has authoritative single-provider mappings for `claude`, `codex`, `grok`, `kimi`, `hermes`, and `devin`; every other dispatch-verified harness must declare `provider` explicitly on each profile: the multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and `agy`, whose subscription quota-axi reports under provider `agy` with its own pool scopes such as `gemini` and `claude_gpt`.
 Its single-provider table is owned by `bin/fm-quota-axi-lib.sh` and is separate from the model-prefix resolution in `fm_quota_provider_for_profile`, so typed-resolution additions cannot alter no-key routing.
 The resolver returns an actionable configuration error before any request when such a profile omits `provider`.
+A profile `quota_scope` names one quota-axi scope that profile spends, for a provider whose headroom is reported only under a pool name rather than `all_models`, a model, or a product, such as agy's `gemini` pool.
+When present, rows for that profile's provider with exactly that scope join the rows the resolver already applies, and the candidate is ranked on all of them exactly like any other applicable row, including floors, `spendPriority`, runway, and evidence bounds.
+The declaration is explicit: nothing is inferred from a harness or model name, and a profile without the field applies only `all_models`, `all_products`, `model:<model>`, and `product:<model>` rows as before.
+A malformed `quota_scope`, meaning anything other than a non-empty string, is an actionable configuration error.
 A profile `floor` contains `scope` and `min_percent`, always uses that profile's provider, and makes that one candidate ineligible below `min_percent` on the named scope.
 An absent or unknown named row also makes the candidate unrankable and is reported as an unverifiable floor, not as a known shortfall.
 A profile `peak_pricing` declares when that provider costs more and how much more, and only typed dispatch resolution applies it.
@@ -597,7 +601,7 @@ See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a star
 When the file exists, bootstrap validates it with `jq`.
 Valid files stay silent by default; with `FM_BOOTSTRAP_VERBOSE_FACTS=1`, bootstrap emits `BOOTSTRAP_INFO: crew dispatch active config/crew-dispatch.json`, one `BOOTSTRAP_INFO:` fact per rule, and one fact for the optional default profile set.
 Malformed JSON, an empty or malformed rule/default array, an unverified harness, an effort value unsupported by that harness, or `prewalk_into` on a non-OMP profile is reported as `CREW_DISPATCH: invalid config/crew-dispatch.json - ...`; missing `jq` is reported through the normal `MISSING: jq` install-consent flow.
-While typed resolution is active, malformed `approval`, `min_confidence`, `floor`, `peak_pricing`, and present `provider` declarations receive the same diagnostic; without the key those inert declarations preserve the pre-existing bootstrap behavior.
+While typed resolution is active, malformed `approval`, `min_confidence`, `floor`, `peak_pricing`, `quota_scope`, and present `provider` declarations receive the same diagnostic; without the key those inert declarations preserve the pre-existing bootstrap behavior.
 While the file remains present, no crewmate or scout spawn may proceed without an explicit resolved harness; malformed configuration must be reported and corrected rather than selected around.
 Secondmate homes inherit this file from the primary, so a secondmate's own crewmates apply the same dispatch profile behavior.
 
@@ -623,7 +627,7 @@ When the sections are sent from a scout brief, the line `Brief kind: scout (repo
 When sections are extracted, a ship brief's delivery mode is deliberately omitted, because upstream live runs showed naming it pushing a routine ship brief toward the hardest tier (see [the verification record](verification/dispatch-resolve.md)).
 The scaffold's standard setup, rules, inbox, and definition-of-done text is the same in every brief, so leaving it out keeps its safety language from reading as a signal about the task.
 An absent rules file, a default-only file, or `rules: []` returns the non-clear reason `no rules to match` without a model or quota request, leaving firstmate's existing routing in control; an existing but unreadable or malformed rules file, including a broken symlink, remains an actionable exit 2 configuration error.
-Everything after the answer runs in code: the confidence floor, the matched rule's `approval` and `floor`, each candidate's `provider`, `floor`, and `peak_pricing`, every applicable account-wide and model/product row from one `quota-axi --json` snapshot, and the numeric ranking-weight argmax over candidates using each candidate's limiting row.
+Everything after the answer runs in code: the confidence floor, the matched rule's `approval` and `floor`, each candidate's `provider`, `quota_scope`, `floor`, and `peak_pricing`, every applicable account-wide, model/product, or declared-scope row from one `quota-axi --json` snapshot, and the numeric ranking-weight argmax over candidates using each candidate's limiting row.
 A rule that declares `min_confidence` is checked against that rule's own probability, whether it is the picked option or a runner-up, so a runner-up never needs weaker support than it would as the pick.
 A picked rule without `min_confidence`, and the neutral option, keep the global 0.6 floor on the answer's confidence exactly as before, so a file with no declared floors behaves as it did.
 When the picked rule declares its own floor and its probability is below it, the tool takes the most probable other option whose probability clears that option's floor (a rule's `min_confidence`, otherwise 0.6), prints a `fallback:` line naming both floors, and resolves that rule as though it had been picked; no qualifying option, or two equally probable ones, is `ambiguous`.

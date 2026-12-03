@@ -23,12 +23,12 @@
 #   after that is jq: the confidence floor (0.6 on the answer confidence, or a
 #   rule's declared `min_confidence` on that rule's probability, falling to the
 #   most probable other option that clears its own floor), the rule's declared
-#   `approval` and `floor`, each profile's declared `provider`, `floor`, and
-#   `peak_pricing`, the quota rows from ONE quota-axi --json snapshot, and the
-#   ranking-weight argmax over the eligible candidates. The model never sees
-#   quota, catalogs, approvals, confidence floors, `why`, or `use`. With no
-#   rules, it returns a non-clear result so firstmate keeps using the existing
-#   intake.
+#   `approval` and `floor`, each profile's declared `provider`, `floor`,
+#   `quota_scope`, and `peak_pricing`, the quota rows from ONE quota-axi --json
+#   snapshot, and the ranking-weight argmax over the eligible candidates. The
+#   model never sees quota, catalogs, approvals, confidence floors, `why`, or
+#   `use`. With no rules, it returns a non-clear result so firstmate keeps
+#   using the existing intake.
 #   docs/configuration.md "Crew dispatch profiles" owns the declared fields and
 #   "Typed dispatch resolution" owns this tool's operator contract.
 #
@@ -68,6 +68,15 @@
 #   Tests pin the clock with FM_DISPATCH_CLOCK_UTC=YYYY-MM-DDTHH:MM:SSZ; the
 #   override is test-only, malformed values exit 2, and unset means the system
 #   UTC clock.
+#
+# Quota scopes: docs/configuration.md "Crew dispatch profiles" owns the optional
+#   profile `quota_scope`. A profile that declares it also applies every row for
+#   its provider with exactly that scope, beside all_models, all_products, and
+#   its exact model or product row; those rows feed the same floors,
+#   spendPriority, runway, and evidence bounds as any other applicable row.
+#   Nothing is inferred from a harness or model name: without the field the
+#   applicable set is unchanged. A non-string or empty value is malformed
+#   configuration (exit 2).
 #
 # Quota snapshot versions: quota-axi --json schemaVersion 5 and 6 are accepted
 #   (fm_quota_json_valid owns the check); any other version is refused as an
@@ -285,6 +294,7 @@ rules_err=$(jq -r --argjson verified_harnesses "$VERIFIED_HARNESSES" --arg provi
     "unknown select: " + ([.rules[] | select(has("select") and .select != "quota-balanced") | .select] | unique | join(", "))
   elif any((.rules // [])[]; has("floor") and floor_bad(.floor; true)) then "rule floor needs scope, min_percent 0..100, and provider matching ^[a-z0-9]+(-[a-z0-9]+)*\\z"
   elif pricing_problems([(.rules // [])[] | profiles(.use)[]]) != null then pricing_problems([(.rules // [])[] | profiles(.use)[]])
+  elif any((.rules // [])[] | profiles(.use)[]; has("quota_scope") and ((.quota_scope | type) != "string" or (.quota_scope | length) == 0)) then "use profile quota_scope must be a non-empty string when present"
   elif any((.rules // [])[] | profiles(.use)[]; profile_bad(.)) then "each use profile needs harness; model, effort, prewalk_into, and floor must be well formed, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\\z when present"
   elif any((.rules // [])[]; duplicate_profiles(profiles(.use))) then "each rule use must not contain duplicate harness, model, and effort profiles"
   elif any((.rules // [])[] | profiles(.use)[]; (.prewalk_into != null and .harness != "omp")) then "prewalk_into requires harness=omp"
@@ -292,6 +302,7 @@ rules_err=$(jq -r --argjson verified_harnesses "$VERIFIED_HARNESSES" --arg provi
   elif any((.rules // [])[] | profiles(.use)[]; (effort_ok(.harness; .effort) | not)) then "each use profile effort must be supported by its harness"
   elif has("default") and (profiles(.default) | length) == 0 then "default must be a profile object or non-empty profile array"
   elif has("default") and pricing_problems(profiles(.default)) != null then pricing_problems(profiles(.default))
+  elif has("default") and any(profiles(.default)[]; has("quota_scope") and ((.quota_scope | type) != "string" or (.quota_scope | length) == 0)) then "default profile quota_scope must be a non-empty string when present"
   elif has("default") and any(profiles(.default)[]; profile_bad(.)) then "each default profile needs harness; model, effort, prewalk_into, and floor must be well formed, and provider must match ^[a-z0-9]+(-[a-z0-9]+)*\\z when present"
   elif has("default") and duplicate_profiles(profiles(.default)) then "default must not contain duplicate harness, model, and effort profiles"
   elif has("default") and any(profiles(.default)[]; (.prewalk_into != null and .harness != "omp")) then "prewalk_into requires harness=omp"
@@ -502,9 +513,11 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     ($row != null and (["known", "partial"] | index($row.quotaSemantics.status)) != null);
   def applicable($c):
     (bare($c.model // "")) as $bare |
+    ($c.quota_scope // "") as $declared |
     [rows_of($c)[] | select(
       .scope == "all_models" or .scope == "all_products" or
-      (($c.model // "") != "" and (.scope == ("model:" + $bare) or .scope == ("product:" + $bare)))
+      (($c.model // "") != "" and (.scope == ("model:" + $bare) or .scope == ("product:" + $bare))) or
+      ($declared != "" and .scope == $declared)
     )];
   def floor_state($f; $c):
     if $f == null then "none"
