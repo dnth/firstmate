@@ -537,6 +537,14 @@
     {
       "path": "skills/colab-operator/SKILL.md",
       "audience": "public-product"
+    },
+    {
+      "path": "skills/setup-py-deep-modules/LICENSE.md",
+      "audience": "public-product"
+    },
+    {
+      "path": "skills/setup-py-deep-modules/SKILL.md",
+      "audience": "public-product"
     }
   ]
 }
