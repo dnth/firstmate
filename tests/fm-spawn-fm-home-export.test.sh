@@ -2,12 +2,13 @@
 # tests/fm-spawn-fm-home-export.test.sh - behavior tests for the operational
 # home a worker receives from fm-spawn.sh.
 #
-# A pane-owning backend does not inherit the spawner's environment, so every
-# ship and scout launch must carry the launching home, and a secondmate must
-# receive its own home, never the parent's. The fake tmux records the staged
-# launch script, which is executed in a synthetic pane environment so the
-# assertions cover the environment the agent really starts with, not only the
-# emitted text.
+# A pane-owning backend does not inherit the spawner's environment, and a
+# shared tmux session may carry another home's FM_HOME. Every ship and scout
+# launch and pane must therefore carry the launching home, and a secondmate
+# must receive its own home, never the parent's. The fake tmux records the
+# pre-launch exports and the staged launch script, and both are executed in a
+# synthetic pane environment so the assertions cover the environment the worker
+# and its agent really start with, not only the emitted text.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -25,7 +26,7 @@ make_fakebin() {
   fakebin=$(fm_fakebin "$dir")
   # Fake tmux: answers the pane-path query, honors the launch probe, appends the
   # staged script's content after its typed line, and logs every text payload
-  # (the pre-launch exports and the typed launch) in send order.
+  # (the GOTMPDIR and FM_HOME exports and the typed launch) in send order.
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -139,6 +140,10 @@ $1
 EOF
 }
 
+# The pane's pre-launch exports, exactly as the pane shell received them: the
+# typed launch line and the staged script's own content are excluded.
+pane_exports() { sed -n '/^\/bin\/bash /q;p' "$1" | grep '^export '; }
+
 # The staged launch script path from the typed short invocation.
 launch_script() {
   local typed
@@ -189,10 +194,43 @@ test_ship_and_scout_launch_carry_the_active_home() {
   pass "ship and scout launches give their agent the launching home, not the inherited one"
 }
 
-# A secondmate is its own home: its launch may never receive the parent's home,
-# even though the parent is the process that spawned it.
+# The pane shell itself carries that home, so a helper the worker runs before
+# or outside its agent resolves the launching home too.
+test_worker_pane_carries_the_active_home() {
+  local kind rec out status want exports seen launch
+  for kind in ship scout; do
+    rec=$(make_case "pane-$kind" claude "pane-$kind-a1")
+    read_case "$rec"
+    want=$(cd "$HOME_DIR" && pwd -P)
+    case "$kind" in
+    ship) out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$SEND_LOG" "$CASE_ID" "$PROJ_DIR" --mode no-mistakes --yolo off) ;;
+    scout) out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$SEND_LOG" "$CASE_ID" "$PROJ_DIR" --scout) ;;
+    esac
+    status=$?
+    expect_code 0 "$status" "$kind spawn should succeed: $out"
+    assert_grep "export FM_HOME='$want'" "$SEND_LOG" "$kind pane did not receive an explicit FM_HOME export"
+    # The FM_HOME export rides the same pre-launch site as GOTMPDIR and lands
+    # before the launch itself.
+    local gotmp_line fmhome_line launch_line
+    gotmp_line=$(grep -n '^export GOTMPDIR=' "$SEND_LOG" | tail -1 | cut -d: -f1)
+    fmhome_line=$(grep -n '^export FM_HOME=' "$SEND_LOG" | head -1 | cut -d: -f1)
+    launch_line=$(grep -n '^/bin/bash ' "$SEND_LOG" | tail -1 | cut -d: -f1)
+    [ -n "$gotmp_line" ] && [ -n "$fmhome_line" ] || fail "$kind pane log is missing a pre-launch export"
+    [ "$fmhome_line" -gt "$gotmp_line" ] || fail "$kind: FM_HOME export must ride the GOTMPDIR pre-launch site"
+    [ "$fmhome_line" -lt "$launch_line" ] || fail "$kind: FM_HOME export must precede the launch"
+    exports=$(pane_exports "$SEND_LOG")
+    seen=$(run_in_pane "$exports
+printf '%s\n' \"\${FM_HOME-unset}\"" "$CASE_DIR/pane-agent")
+    assert_equals "$want" "$seen" \
+      "a $kind pane shell must override an inherited foreign FM_HOME before launch"
+  done
+  pass "ship and scout pane shells export the launching home over any inherited value"
+}
+
+# A secondmate is its own home: neither its launch nor its pane may receive the
+# parent's home, even though the parent is the process that spawned it.
 test_secondmate_keeps_its_own_home() {
-  local rec sm out status parent want seen script agent_log launch
+  local rec sm out status parent want exports seen script agent_log launch
   rec=$(make_case secondmate-home claude sm-home-a1)
   read_case "$rec"
   parent=$(cd "$HOME_DIR" && pwd -P)
@@ -216,10 +254,15 @@ test_secondmate_keeps_its_own_home() {
   seen=$(run_in_pane "/bin/bash '$script'" "$agent_log") \
     || fail "secondmate: the emitted launch failed to run"
   assert_equals "$want" "$(cat "$agent_log")" "a secondmate agent must start with its own home"
-  pass "a secondmate launch carries its own home, never the parent's"
+  exports=$(pane_exports "$SEND_LOG")
+  seen=$(run_in_pane "$exports
+printf '%s\n' \"\${FM_HOME-unset}\"" "$CASE_DIR/pane-agent")
+  assert_equals "$want" "$seen" "a secondmate pane shell must carry its own home, never the parent's"
+  pass "a secondmate launch and pane carry their own home, never the parent's"
 }
 
 test_ship_and_scout_launch_carry_the_active_home
+test_worker_pane_carries_the_active_home
 test_secondmate_keeps_its_own_home
 
 echo "# all fm-spawn-fm-home-export tests passed"
