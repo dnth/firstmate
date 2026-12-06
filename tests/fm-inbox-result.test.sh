@@ -12,6 +12,8 @@ BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 JQ_DIR=$(command -v jq 2>/dev/null) && JQ_DIR=$(dirname "$JQ_DIR") || JQ_DIR=
 [ -n "$JQ_DIR" ] && BASE_PATH="$JQ_DIR:$BASE_PATH"
 TARGET='hermes:telegram:-1001234567890:77'
+export FM_INBOX_RESULT_ADAPTER="$ROOT/bin/fm-inbox-hermes-adapter.sh"
+export HERMES_BIN="$TMP_ROOT/unconfigured-hermes"
 
 home_env() {
   local home=$1
@@ -21,6 +23,7 @@ home_env() {
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$home/state" \
     FM_CONFIG_OVERRIDE="$home/config" \
+    FM_INBOX_RESULT_TARGETS_FILE="$home/config/inbox-result-targets" \
     "$@"
 }
 
@@ -661,8 +664,8 @@ test_shipped_hermes_adapter_enforces_target_allowlist() {
 printf called > "$FM_HERMES_CALLED"
 HERMES
   chmod +x "$home/fakebin/hermes"
-  if FM_HOME="$home" HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
-      "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target 'hermes:telegram:-999:1' \
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target 'hermes:telegram:-999:1' \
       --idempotency-key allowlist-1 --payload-file "$payload" >/dev/null 2>"$home/adapter.err"; then
     fail "direct Hermes adapter calls must enforce the target allowlist"
   fi
@@ -707,8 +710,8 @@ test_shipped_hermes_adapter_rejects_payload_target_mismatch() {
 printf called > "$FM_HERMES_CALLED"
 HERMES
   chmod +x "$home/fakebin/hermes"
-  if FM_HOME="$home" HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
-      "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key payload-target-1 --payload-file "$payload" >/dev/null 2>"$home/adapter.err"; then
     fail "adapter must reject payloads targeting a different Hermes session"
   fi
@@ -734,8 +737,8 @@ test_shipped_hermes_adapter_rejects_symlinked_payload_parent() {
 printf called > "$FM_HERMES_CALLED"
 HERMES
   chmod +x "$home/fakebin/hermes"
-  if FM_HOME="$home" HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
-      "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key payload-parent-1 --payload-file "$home/payload-link/result.json" \
       >/dev/null 2>"$home/adapter.err"; then
     fail "adapter must reject payloads under symlinked parents"
@@ -782,7 +785,7 @@ test_allowlist_parent_symlink_fails_closed() {
     '{schema:"firstmate.inbox-result.v1", note_id:"allowlist-parent-1", request_note_id:"allowlist-parent-1",
       correlation_id:"allowlist-parent-1", reply_target:$target, status:"completed", summary:"no", artifacts:[]}' \
     > "$payload"
-  if FM_HOME="$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
+  if home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key allowlist-parent-1 --payload-file "$payload" >/dev/null 2>"$home/allowlist.err"; then
     fail "allowlists under symlinked parents must be rejected"
   fi
@@ -845,8 +848,8 @@ test_standalone_adapter_rejects_malformed_envelope() {
 printf called > "$FM_HERMES_CALLED"
 HERMES
   chmod +x "$home/fakebin/hermes"
-  if FM_HOME="$home" HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
-      "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key adapter-envelope-1 --payload-file "$payload" >/dev/null 2>"$home/adapter.err"; then
     fail "standalone adapter must reject malformed envelopes"
   fi

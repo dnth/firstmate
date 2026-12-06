@@ -21,6 +21,8 @@ home_env() {
     FM_HOME="$home" \
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$home/state" \
+    FM_CONFIG_OVERRIDE="$home/config" \
+    FM_INBOX_RESULT_TARGETS_FILE="$home/config/inbox-result-targets" \
     "$@"
 }
 

@@ -889,14 +889,14 @@ Choose one of the following approvals.
 **Approve one thread**
 
 ```sh
-printf '%s\n' 'hermes:telegram:-1001234567890:17585' \
+printf '\n%s\n' 'hermes:telegram:-1001234567890:17585' \
   >> config/inbox-result-targets
 ```
 
 **Approve every thread in this chat**
 
 ```sh
-printf '%s\n' 'hermes:telegram:-1001234567890:*' \
+printf '\n%s\n' 'hermes:telegram:-1001234567890:*' \
   >> config/inbox-result-targets
 ```
 
