@@ -2,9 +2,10 @@
 # Trusted-local, durable notes for the Firstmate orchestrator.
 # The note is the doorbell; a referenced file should contain the full brief.
 # A well-formed `--reply-target`/`--correlation-id` pair stores a versioned note
-# envelope and its wake names the publish command; a pair whose target is not
-# authorized is refused before any note is written. A malformed pair or a plain
-# message keeps the legacy plain-text behavior.
+# envelope when authorized. Unauthorized targets are refused before writing.
+# A malformed pair or plain message keeps the legacy plain-text behavior.
+# Drain prints the publish and acknowledgement commands for linked notes.
+# See docs/configuration.md for reply target approvals.
 set -euo pipefail
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,7 +29,10 @@ usage: fm-inbox.sh note [--reply-target <hermes:platform:chat[:thread]> --correl
        fm-inbox.sh status
 
 An unauthorized reply target is refused before any note is written.
-Drain prints the publish command for a note that carries reply metadata.
+A hermes:<platform>:<chat>:* entry approves only threaded targets in that exact
+chat on that platform. A threadless target requires its own exact entry.
+See docs/configuration.md for reply target approvals.
+Drain prints the publish and acknowledgement commands for linked notes.
 EOF
   exit 2
 }
@@ -73,7 +77,7 @@ validate_inbox_dir() {
 }
 
 note_command() {
-  local reply_target='' correlation_id='' message tmp suffix id note created metadata=0 candidate_target candidate_correlation wake_message
+  local reply_target='' correlation_id='' message tmp suffix id note created metadata=0 candidate_target candidate_correlation
   if [ "$#" -ge 4 ]; then
     if { [ "$1" = --reply-target ] && [ "$3" = --correlation-id ]; } \
         || { [ "$1" = --correlation-id ] && [ "$3" = --reply-target ]; }; then
@@ -151,12 +155,8 @@ note_command() {
     rm -f -- "$tmp"
     die "cannot persist note"
   fi
-  if [ "$metadata" -eq 1 ]; then
-    wake_message="captain inbox note $id: run bin/fm-inbox.sh drain; reply with bin/fm-inbox-result.sh publish --note-id $id --status completed --summary-file <path>; acknowledge after handling with bin/fm-inbox.sh drain --ack $id"
-  else
-    wake_message="captain inbox note $id: run bin/fm-inbox.sh drain; acknowledge after handling with bin/fm-inbox.sh drain --ack $id"
-  fi
-  if ! fm_wake_append_locked check "inbox-$id" "$wake_message"; then
+  if ! fm_wake_append_locked check "inbox-$id" \
+    "captain inbox note $id: run bin/fm-inbox.sh drain; acknowledge after handling with bin/fm-inbox.sh drain --ack $id"; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     die "note $id persisted, but wake append failed"
   fi
@@ -255,6 +255,7 @@ drain_command() {
       printf 'correlation: %s\n' "$(jq -r '.correlation_id' "$note")"
       printf 'reply-target: %s\n' "$(jq -r '.reply_target' "$note")"
       printf 'reply: bin/fm-inbox-result.sh publish --note-id %s --status completed --summary-file <path>\n' "$id"
+      printf 'ack: bin/fm-inbox.sh drain --ack %s\n' "$id"
       jq -r '.message' "$note"
     else
       cat "$note"

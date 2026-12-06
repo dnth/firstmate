@@ -11,6 +11,8 @@ TMP_ROOT=$(fm_test_tmproot fm-inbox)
 INBOX="$ROOT/bin/fm-inbox.sh"
 WATCH="$ROOT/bin/fm-watch.sh"
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
+JQ_DIR=$(command -v jq 2>/dev/null) && JQ_DIR=$(dirname "$JQ_DIR") || JQ_DIR=
+[ -n "$JQ_DIR" ] && BASE_PATH="$JQ_DIR:$BASE_PATH"
 
 home_env() {
   local home=$1
@@ -160,9 +162,6 @@ test_authorized_reply_target_envelope_and_unauthorized_refusal() {
      .reply_target == "hermes:telegram:-1001234567890:17585"' \
     "$home/state/inbox/$id.note" >/dev/null \
     || fail "an authorized target must persist a reply envelope"
-  assert_grep "bin/fm-inbox-result.sh publish --note-id $id --status completed --summary-file <path>" \
-    "$home/state/.wake-queue" \
-    "the wake row must name the linked note's publish command beside its ack hint"
   pass "authorized reply targets persist an envelope while unauthorized ones are refused"
 }
 

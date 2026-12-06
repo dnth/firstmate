@@ -874,19 +874,35 @@ A linked note is one mode-0600, versioned JSON record; legacy notes without thos
 Reply targets use `hermes:<platform>:<chat>[:<thread>]`.
 The Hermes sender should derive the target from its current session origin.
 For example, a Telegram topic session uses `hermes:telegram:-1001234567890:17585`.
-Firstmate accepts a target when it exactly matches a non-comment line in `config/inbox-result-targets`, or when a line of the form `hermes:<platform>:<chat>:*` matches the target's platform and chat.
+Firstmate accepts a target when it exactly matches a non-comment line in `config/inbox-result-targets`, or when a line of the form `hermes:<platform>:<chat>:*` matches a threaded target's platform and chat.
+Threadless targets require their own exact entries.
 The chat-wide form authorizes every thread of exactly that one chat and nothing else; a bare `*`, a platform-wide entry such as `hermes:telegram:*`, and a partial chat id never match.
-The file must be a regular, non-symlink, mode-0600 file:
+The file must be a regular, non-symlink, mode-0600 file.
+If it does not exist, create it from the Firstmate home.
 
 ```sh
 install -m 0600 /dev/null config/inbox-result-targets
-# One exact thread:
+```
+
+Choose one of the following approvals.
+
+**Approve one thread**
+
+```sh
 printf '%s\n' 'hermes:telegram:-1001234567890:17585' \
   >> config/inbox-result-targets
-# Or every thread of one chat:
+```
+
+**Approve every thread in this chat**
+
+```sh
 printf '%s\n' 'hermes:telegram:-1001234567890:*' \
   >> config/inbox-result-targets
+```
 
+Submit the note after the target has been approved.
+
+```sh
 bin/fm-inbox.sh note \
   --reply-target 'hermes:telegram:-1001234567890:17585' \
   --correlation-id 'request-42' \

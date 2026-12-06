@@ -103,10 +103,12 @@ test_reply_metadata_and_plain_compatibility() {
   assert_contains "$drained" "correlation: request-42" "drain must expose correlation"
   assert_contains "$drained" "reply-target: $TARGET" "drain must expose reply target"
   assert_contains "$drained" \
-    "bin/fm-inbox-result.sh publish --note-id $linked --status completed --summary-file <path>" \
-    "drain must print the exact publish command for a linked note"
+    "reply: bin/fm-inbox-result.sh publish --note-id $linked --status completed --summary-file <path>"$'\n'"ack: bin/fm-inbox.sh drain --ack $linked" \
+    "drain must print the exact publish and acknowledgement commands together for a linked note"
   assert_not_contains "$drained" "publish --note-id $plain" \
     "drain must not print a publish command for a plain note"
+  assert_not_contains "$drained" "drain --ack $plain" \
+    "drain must preserve plain-note output"
   assert_contains "$drained" "legacy plain note" "drain must preserve old notes"
   home_env "$home" "$INBOX" drain --ack "$linked" >/dev/null \
     || fail "linked note ack must succeed"
@@ -151,7 +153,7 @@ test_malformed_and_unauthorized_targets_fail_closed() {
 }
 
 test_chat_wide_target_authorization() {
-  local home id other attempt target entry payload
+  local home id other attempt target entry payload threadless='hermes:telegram:-1001234567890'
   home="$TMP_ROOT/chat-wide"
   mkdir -p "$home/config"
   printf '%s\n' 'hermes:telegram:-1001234567890:*' > "$home/config/inbox-result-targets"
@@ -175,7 +177,7 @@ test_chat_wide_target_authorization() {
 
   attempt=0
   for target in 'hermes:telegram:-1001234567891:17585' \
-      'hermes:discord:-1001234567890:17585'; do
+      'hermes:discord:-1001234567890:17585' "$threadless"; do
     attempt=$((attempt + 1))
     if home_env "$home" "$INBOX" note --reply-target "$target" \
         --correlation-id "cross-$attempt" "cross chat" \
@@ -183,7 +185,7 @@ test_chat_wide_target_authorization() {
       fail "a chat-wide entry must not authorize $target"
     fi
     assert_grep "reply target is not authorized: $target" "$home/cross.$attempt.err" \
-      "cross-chat refusal must name the target"
+      "chat-wide refusal must name the target"
   done
 
   for entry in '*' 'hermes:telegram:*' 'hermes:telegram:-100123456789:*'; do
@@ -223,7 +225,7 @@ HERMES
 
   attempt=0
   for target in 'hermes:telegram:-1001234567891:17585' \
-      'hermes:discord:-1001234567890:17585'; do
+      'hermes:discord:-1001234567890:17585' "$threadless"; do
     attempt=$((attempt + 1))
     payload="$home/reject.$attempt.result.json"
     jq -n --arg target "$target" --arg id "chat-wide-reject-$attempt" \
@@ -236,11 +238,26 @@ HERMES
         home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" \
         --target "$target" --idempotency-key "chat-wide-reject-$attempt" \
         --payload-file "$payload" >"$home/adapter.$attempt.out" 2>"$home/adapter.$attempt.err"; then
-      fail "the shipped adapter must refuse $target under a different chat's entry"
+      fail "the shipped adapter must refuse $target outside the approved threads"
     fi
+    assert_grep 'reply target is not authorized' "$home/adapter.$attempt.err" \
+      "the shipped adapter must refuse $target at authorization"
     assert_absent "$home/hermes.called" \
       "the shipped adapter must not reach Hermes for $target"
   done
+
+  printf '%s\n' "$threadless" >> "$home/config/inbox-result-targets"
+  id=$(home_env "$home" "$INBOX" note --correlation-id exact-threadless \
+    --reply-target "$threadless" "exact threadless approval" | sed 's/^noted //') \
+    || fail "an exact entry must authorize a threadless target"
+  HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+    home_env "$home" "$RESULT" publish --note-id "$id" --status completed \
+      --summary-file "$home/summary.txt" >/dev/null \
+    || fail "the shipped adapter must deliver to an exactly approved threadless target"
+  assert_present "$home/hermes.called" \
+    "exact threadless approval must reach Hermes"
+  assert_present "$home/state/inbox-results/$id.receipt.json" \
+    "exact threadless delivery must persist a receipt"
   pass "chat-wide entries authorize one chat across intake and delivery"
 }
 

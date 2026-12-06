@@ -2,8 +2,8 @@
 # Shared validation for trusted-local inbox reply metadata and result delivery.
 # This file is sourced; callers own error reporting and process exits.
 # Reply targets are authorized by an exact target line, or by a chat-wide
-# `hermes:<platform>:<chat>:*` line for every thread of exactly that chat; a
-# bare `*`, a platform-wide entry, and a partial chat id never match.
+# `hermes:<platform>:<chat>:*` line for threaded targets in exactly that chat.
+# See docs/configuration.md for the allowlist setup and scope.
 
 FM_INBOX_CONFIG="${FM_CONFIG_OVERRIDE:-${FM_HOME:-$HOME/.firstmate}/config}"
 FM_INBOX_RESULT_TARGETS_FILE="${FM_INBOX_RESULT_TARGETS_FILE:-$FM_INBOX_CONFIG/inbox-result-targets}"
@@ -65,33 +65,12 @@ fm_inbox_private_regular_file() { # <path> [mode]
   fi
 }
 
-fm_inbox_reply_target_chat_key() { # <valid target>
-  local rest=${1#hermes:} platform chat
-  platform=${rest%%:*}
-  rest=${rest#*:}
-  chat=${rest%%:*}
-  printf 'hermes:%s:%s\n' "$platform" "$chat"
-}
-
-fm_inbox_reply_target_entry_matches() { # <allowlist-entry> <target> <target-chat-key>
-  local entry=$1 target=$2 target_chat=$3 entry_platform entry_chat
-  if [ "$entry" = "$target" ]; then
-    return 0
-  fi
-  if [[ "$entry" =~ ^hermes:([a-z][a-z0-9_-]*):([A-Za-z0-9@#%+._-]+):\*$ ]]; then
-    entry_platform=${BASH_REMATCH[1]}
-    entry_chat=${BASH_REMATCH[2]}
-    if [ "hermes:$entry_platform:$entry_chat" = "$target_chat" ]; then
-      return 0
-    fi
-  fi
-  return 1
-}
-
 fm_inbox_reply_target_authorized() {
-  local target=$1 line fd fd_identity path_identity target_chat
+  local target=$1 line fd fd_identity path_identity wildcard_entry=''
   fm_inbox_valid_reply_target "$target" || return 1
-  target_chat=$(fm_inbox_reply_target_chat_key "$target") || return 1
+  if [[ "$target" == hermes:*:*:* ]]; then
+    wildcard_entry="${target%:*}:*"
+  fi
   fm_inbox_private_regular_file "$FM_INBOX_RESULT_TARGETS_FILE" 600 || return 1
   exec {fd}<"$FM_INBOX_RESULT_TARGETS_FILE" || return 1
   fm_inbox_private_regular_file "$FM_INBOX_RESULT_TARGETS_FILE" 600 || {
@@ -108,7 +87,7 @@ fm_inbox_reply_target_authorized() {
   [ "$fd_identity" = "$path_identity" ] || { exec {fd}<&-; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue ;; esac
-    if fm_inbox_reply_target_entry_matches "$line" "$target" "$target_chat"; then
+    if [ "$line" = "$target" ] || [ "$line" = "$wildcard_entry" ]; then
       exec {fd}<&-
       return 0
     fi
