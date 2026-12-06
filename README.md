@@ -173,7 +173,7 @@ bin/fm-inbox.sh status
 `note` persists the message before appending one wake to Firstmate's existing durable queue.
 The inbox assumes trusted local access; it does not add sender authentication, grant captain authority, or replace the authenticated Hermes Communication Officer bridge for Discord request/reply workflows.
 
-For an asynchronous handoff that must return to a Hermes conversation, authorize the exact platform/chat/thread target in mode-0600 `config/inbox-result-targets`, then attach it to the note:
+For an asynchronous handoff that must return to a Hermes conversation, authorize the target in mode-0600 `config/inbox-result-targets` - one exact `hermes:<platform>:<chat>[:<thread>]` line, or `hermes:<platform>:<chat>:*` for every thread of that chat - then attach it to the note:
 
 ```sh
 bin/fm-inbox.sh note \

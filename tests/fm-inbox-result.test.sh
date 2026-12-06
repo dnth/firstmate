@@ -102,6 +102,11 @@ test_reply_metadata_and_plain_compatibility() {
   drained=$(home_env "$home" "$INBOX" drain) || fail "drain must render mixed notes"
   assert_contains "$drained" "correlation: request-42" "drain must expose correlation"
   assert_contains "$drained" "reply-target: $TARGET" "drain must expose reply target"
+  assert_contains "$drained" \
+    "bin/fm-inbox-result.sh publish --note-id $linked --status completed --summary-file <path>" \
+    "drain must print the exact publish command for a linked note"
+  assert_not_contains "$drained" "publish --note-id $plain" \
+    "drain must not print a publish command for a plain note"
   assert_contains "$drained" "legacy plain note" "drain must preserve old notes"
   home_env "$home" "$INBOX" drain --ack "$linked" >/dev/null \
     || fail "linked note ack must succeed"
@@ -111,7 +116,7 @@ test_reply_metadata_and_plain_compatibility() {
 }
 
 test_malformed_and_unauthorized_targets_fail_closed() {
-  local home id note tampered malformed unauthorized
+  local home id note tampered malformed pending_before
   home="$TMP_ROOT/targets"
   setup_home "$home"
   malformed=$(home_env "$home" "$INBOX" note --reply-target 'hermes:telegram:../escape' \
@@ -119,11 +124,15 @@ test_malformed_and_unauthorized_targets_fail_closed() {
     || fail "malformed option-like targets must remain plain text"
   assert_grep 'hermes:telegram:../escape --correlation-id request-1 bad' \
     "$home/state/inbox/$malformed.note" "malformed target must remain plain text"
-  unauthorized=$(home_env "$home" "$INBOX" note --reply-target 'hermes:telegram:-999:1' \
-    --correlation-id request-2 unauthorized | sed 's/^noted //') \
-    || fail "unauthorized option-like targets must remain plain text"
-  assert_grep 'hermes:telegram:-999:1 --correlation-id request-2 unauthorized' \
-    "$home/state/inbox/$unauthorized.note" "unauthorized target must remain plain text"
+  pending_before=$(find "$home/state/inbox" -maxdepth 1 -type f -name '*.note' | wc -l | tr -d ' ')
+  if home_env "$home" "$INBOX" note --reply-target 'hermes:telegram:-999:1' \
+      --correlation-id request-2 unauthorized >"$home/unauthorized.out" 2>"$home/unauthorized.err"; then
+    fail "unauthorized option-like targets must be refused"
+  fi
+  assert_grep 'reply target is not authorized: hermes:telegram:-999:1' \
+    "$home/unauthorized.err" "unauthorized target refusal must name the target"
+  [ "$(find "$home/state/inbox" -maxdepth 1 -type f -name '*.note' | wc -l | tr -d ' ')" = "$pending_before" ] \
+    || fail "unauthorized target refusal must not write a note"
 
   id=$(new_linked_note "$home" malformed-envelope-1)
   note="$home/state/inbox/$id.note"
@@ -139,6 +148,100 @@ test_malformed_and_unauthorized_targets_fail_closed() {
   assert_absent "$home/state/inbox-results/$id.result.json" \
     "malformed envelope must not publish a result"
   pass "malformed and unauthorized reply targets fail closed"
+}
+
+test_chat_wide_target_authorization() {
+  local home id other attempt target entry payload
+  home="$TMP_ROOT/chat-wide"
+  mkdir -p "$home/config"
+  printf '%s\n' 'hermes:telegram:-1001234567890:*' > "$home/config/inbox-result-targets"
+  chmod 0600 "$home/config/inbox-result-targets"
+
+  id=$(home_env "$home" "$INBOX" note \
+    --reply-target 'hermes:telegram:-1001234567890:17585' \
+    --correlation-id chat-wide-1 "first topic" | sed 's/^noted //') \
+    || fail "a chat-wide entry must authorize a thread of that chat"
+  jq -e '.reply_target == "hermes:telegram:-1001234567890:17585"' \
+    "$home/state/inbox/$id.note" >/dev/null \
+    || fail "chat-wide authorization must persist a reply envelope"
+
+  other=$(home_env "$home" "$INBOX" note \
+    --reply-target 'hermes:telegram:-1001234567890:999' \
+    --correlation-id chat-wide-2 "second topic" | sed 's/^noted //') \
+    || fail "a chat-wide entry must authorize every thread of that chat"
+  jq -e '.reply_target == "hermes:telegram:-1001234567890:999"' \
+    "$home/state/inbox/$other.note" >/dev/null \
+    || fail "a second thread of the approved chat must persist an envelope"
+
+  attempt=0
+  for target in 'hermes:telegram:-1001234567891:17585' \
+      'hermes:discord:-1001234567890:17585'; do
+    attempt=$((attempt + 1))
+    if home_env "$home" "$INBOX" note --reply-target "$target" \
+        --correlation-id "cross-$attempt" "cross chat" \
+        >"$home/cross.$attempt.out" 2>"$home/cross.$attempt.err"; then
+      fail "a chat-wide entry must not authorize $target"
+    fi
+    assert_grep "reply target is not authorized: $target" "$home/cross.$attempt.err" \
+      "cross-chat refusal must name the target"
+  done
+
+  for entry in '*' 'hermes:telegram:*' 'hermes:telegram:-100123456789:*'; do
+    printf '%s\n' "$entry" > "$home/config/inbox-result-targets"
+    chmod 0600 "$home/config/inbox-result-targets"
+    if home_env "$home" "$INBOX" note \
+        --reply-target 'hermes:telegram:-1001234567890:17585' \
+        --correlation-id "wildcard-$attempt" "wildcard" \
+        >"$home/wildcard.out" 2>"$home/wildcard.err"; then
+      fail "the allowlist entry '$entry' must not authorize a chat-wide target"
+    fi
+    assert_grep 'reply target is not authorized' "$home/wildcard.err" \
+      "invalid wildcard entry '$entry' must not authorize"
+    attempt=$((attempt + 1))
+  done
+
+  # Delivery reuses the same decision: the shipped adapter must reach Hermes
+  # for a thread of the approved chat and never for any other chat.
+  printf '%s\n' 'hermes:telegram:-1001234567890:*' > "$home/config/inbox-result-targets"
+  chmod 0600 "$home/config/inbox-result-targets"
+  mkdir -p "$home/fakebin"
+  cat > "$home/fakebin/hermes" <<'HERMES'
+#!/usr/bin/env bash
+printf called > "$FM_HERMES_CALLED"
+printf '{"success":true,"message_id":"chat-wide-message"}\n'
+HERMES
+  chmod +x "$home/fakebin/hermes"
+  printf 'approved chat result\n' > "$home/summary.txt"
+  HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+    home_env "$home" "$RESULT" publish --note-id "$id" --status completed \
+      --summary-file "$home/summary.txt" >/dev/null \
+    || fail "the shipped adapter must deliver a thread of the chat-wide approved chat"
+  assert_present "$home/hermes.called" \
+    "chat-wide delivery must reach Hermes"
+  assert_present "$home/state/inbox-results/$id.receipt.json" \
+    "chat-wide delivery must persist a receipt"
+
+  attempt=0
+  for target in 'hermes:telegram:-1001234567891:17585' \
+      'hermes:discord:-1001234567890:17585'; do
+    attempt=$((attempt + 1))
+    payload="$home/reject.$attempt.result.json"
+    jq -n --arg target "$target" --arg id "chat-wide-reject-$attempt" \
+      '{schema:"firstmate.inbox-result.v1", note_id:$id, request_note_id:$id,
+        correlation_id:$id, reply_target:$target, status:"completed",
+        summary:"rejected", artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
+      > "$payload"
+    rm -f "$home/hermes.called"
+    if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+        home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" \
+        --target "$target" --idempotency-key "chat-wide-reject-$attempt" \
+        --payload-file "$payload" >"$home/adapter.$attempt.out" 2>"$home/adapter.$attempt.err"; then
+      fail "the shipped adapter must refuse $target under a different chat's entry"
+    fi
+    assert_absent "$home/hermes.called" \
+      "the shipped adapter must not reach Hermes for $target"
+  done
+  pass "chat-wide entries authorize one chat across intake and delivery"
 }
 
 test_publish_deliver_and_duplicate_suppression() {
@@ -892,6 +995,7 @@ test_ownerless_delivery_lock_fails_closed() {
 
 test_reply_metadata_and_plain_compatibility
 test_malformed_and_unauthorized_targets_fail_closed
+test_chat_wide_target_authorization
 test_publish_deliver_and_duplicate_suppression
 test_restart_recovery_from_pending
 test_definite_failure_and_retry

@@ -867,16 +867,24 @@ See [verification/public-followup.md](verification/public-followup.md) for the c
 ## Trusted-local inbox results (config/inbox-result-targets)
 
 The trusted-local inbox remains plain ingress unless a sender explicitly supplies both `--reply-target` and `--correlation-id`.
+A well-formed pair whose target is not authorized is refused at note time with `reply target is not authorized: <target>; ask the captain to approve it`, and no note is written, so a sender never believes a reply channel exists when it does not.
+A malformed flag pair or an ordinary message keeps the legacy plain-text behavior instead.
 A linked note is one mode-0600, versioned JSON record; legacy notes without those options remain plain text and keep the existing list, drain, and acknowledgement behavior.
 
 Reply targets use `hermes:<platform>:<chat>[:<thread>]`.
 The Hermes sender should derive the target from its current session origin.
 For example, a Telegram topic session uses `hermes:telegram:-1001234567890:17585`.
-Firstmate accepts a target only when the exact string appears on a non-comment line in `config/inbox-result-targets`, which must be a regular, non-symlink, mode-0600 file:
+Firstmate accepts a target when it exactly matches a non-comment line in `config/inbox-result-targets`, or when a line of the form `hermes:<platform>:<chat>:*` matches the target's platform and chat.
+The chat-wide form authorizes every thread of exactly that one chat and nothing else; a bare `*`, a platform-wide entry such as `hermes:telegram:*`, and a partial chat id never match.
+The file must be a regular, non-symlink, mode-0600 file:
 
 ```sh
 install -m 0600 /dev/null config/inbox-result-targets
+# One exact thread:
 printf '%s\n' 'hermes:telegram:-1001234567890:17585' \
+  >> config/inbox-result-targets
+# Or every thread of one chat:
+printf '%s\n' 'hermes:telegram:-1001234567890:*' \
   >> config/inbox-result-targets
 
 bin/fm-inbox.sh note \
@@ -885,7 +893,9 @@ bin/fm-inbox.sh note \
   'Run the brief at /absolute/path/to/brief.md'
 ```
 
-The exact allowlist is the local cross-session authority boundary.
+Drain prints the linked note's exact `bin/fm-inbox-result.sh publish --note-id <note-id> --status completed --summary-file <path>` command next to the acknowledgement hint, so the handler does not build a result record by hand.
+
+The allowlist is the local cross-session authority boundary.
 Missing, unreadable, comments-only, wrong-mode, symlinked, malformed, or non-matching files deny the target.
 The same check runs again immediately before delivery, so revocation prevents a queued result from being sent without deleting that result.
 

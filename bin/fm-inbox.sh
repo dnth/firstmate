@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Trusted-local, durable notes for the Firstmate orchestrator.
 # The note is the doorbell; a referenced file should contain the full brief.
+# A well-formed `--reply-target`/`--correlation-id` pair stores a versioned note
+# envelope and its wake names the publish command; a pair whose target is not
+# authorized is refused before any note is written. A malformed pair or a plain
+# message keeps the legacy plain-text behavior.
 set -euo pipefail
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,6 +26,9 @@ usage: fm-inbox.sh note [--reply-target <hermes:platform:chat[:thread]> --correl
        fm-inbox.sh list
        fm-inbox.sh drain [--ack <id>]
        fm-inbox.sh status
+
+An unauthorized reply target is refused before any note is written.
+Drain prints the publish command for a note that carries reply metadata.
 EOF
   exit 2
 }
@@ -66,7 +73,7 @@ validate_inbox_dir() {
 }
 
 note_command() {
-  local reply_target='' correlation_id='' message tmp suffix id note created metadata=0 candidate_target candidate_correlation
+  local reply_target='' correlation_id='' message tmp suffix id note created metadata=0 candidate_target candidate_correlation wake_message
   if [ "$#" -ge 4 ]; then
     if { [ "$1" = --reply-target ] && [ "$3" = --correlation-id ]; } \
         || { [ "$1" = --correlation-id ] && [ "$3" = --reply-target ]; }; then
@@ -78,8 +85,9 @@ note_command() {
         candidate_target=$4
       fi
       if fm_inbox_valid_reply_target "$candidate_target" \
-          && fm_inbox_valid_correlation_id "$candidate_correlation" \
-          && fm_inbox_reply_target_authorized "$candidate_target"; then
+          && fm_inbox_valid_correlation_id "$candidate_correlation"; then
+        fm_inbox_reply_target_authorized "$candidate_target" \
+          || die "reply target is not authorized: $candidate_target; ask the captain to approve it"
         metadata=1
       fi
     fi
@@ -108,7 +116,7 @@ note_command() {
     fm_inbox_valid_reply_target "$reply_target" || die "invalid reply target"
     fm_inbox_valid_correlation_id "$correlation_id" || die "invalid correlation id"
     fm_inbox_reply_target_authorized "$reply_target" \
-      || die "reply target is not authorized"
+      || die "reply target is not authorized: $reply_target; ask the captain to approve it"
     command -v jq >/dev/null 2>&1 || die "jq is required for reply metadata"
   fi
   ensure_inbox_dirs
@@ -143,8 +151,12 @@ note_command() {
     rm -f -- "$tmp"
     die "cannot persist note"
   fi
-  if ! fm_wake_append_locked check "inbox-$id" \
-    "captain inbox note $id: run bin/fm-inbox.sh drain; acknowledge after handling with bin/fm-inbox.sh drain --ack $id"; then
+  if [ "$metadata" -eq 1 ]; then
+    wake_message="captain inbox note $id: run bin/fm-inbox.sh drain; reply with bin/fm-inbox-result.sh publish --note-id $id --status completed --summary-file <path>; acknowledge after handling with bin/fm-inbox.sh drain --ack $id"
+  else
+    wake_message="captain inbox note $id: run bin/fm-inbox.sh drain; acknowledge after handling with bin/fm-inbox.sh drain --ack $id"
+  fi
+  if ! fm_wake_append_locked check "inbox-$id" "$wake_message"; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     die "note $id persisted, but wake append failed"
   fi
@@ -242,6 +254,7 @@ drain_command() {
         || die "invalid pending note: ${note##*/}"
       printf 'correlation: %s\n' "$(jq -r '.correlation_id' "$note")"
       printf 'reply-target: %s\n' "$(jq -r '.reply_target' "$note")"
+      printf 'reply: bin/fm-inbox-result.sh publish --note-id %s --status completed --summary-file <path>\n' "$id"
       jq -r '.message' "$note"
     else
       cat "$note"

@@ -98,7 +98,7 @@ test_list_drain_and_idempotent_ack() {
 }
 
 test_legacy_option_looking_message_remains_plain() {
-  local home out id reversed missing explicit malformed invalid unauthorized
+  local home out id reversed missing explicit malformed invalid
   home="$TMP_ROOT/legacy-option-message"
   mkdir -p "$home"
   out=$(home_env "$home" "$INBOX" note --reply-target hello) \
@@ -126,12 +126,44 @@ test_legacy_option_looking_message_remains_plain() {
     || fail "invalid option-like messages must remain accepted"
   assert_grep '--reply-target invalid --correlation-id corr' "$home/state/inbox/$invalid.note" \
     "invalid option-like message must remain plain text"
-  unauthorized=$(home_env "$home" "$INBOX" note --reply-target 'hermes:telegram:-999:1' \
-    --correlation-id corr | sed 's/^noted //') \
-    || fail "unauthorized option-like messages must remain accepted"
-  assert_grep 'hermes:telegram:-999:1 --correlation-id corr' "$home/state/inbox/$unauthorized.note" \
-    "unauthorized option-like message must remain plain text"
   pass "legacy option-looking messages remain plain text"
+}
+
+test_authorized_reply_target_envelope_and_unauthorized_refusal() {
+  local home id
+  home="$TMP_ROOT/reply-target-refusal"
+  mkdir -p "$home/config"
+  printf '%s\n' 'hermes:telegram:-1001234567890:17585' > "$home/config/inbox-result-targets"
+  chmod 0600 "$home/config/inbox-result-targets"
+
+  if home_env "$home" "$INBOX" note \
+      --reply-target 'hermes:telegram:-999:1' --correlation-id corr-denied \
+      "refused note" >"$home/denied.out" 2>"$home/denied.err"; then
+    fail "a well-formed but unauthorized reply target must be refused"
+  fi
+  assert_grep 'reply target is not authorized: hermes:telegram:-999:1' "$home/denied.err" \
+    "the refusal must name the unauthorized target"
+  assert_grep 'ask the captain to approve it' "$home/denied.err" \
+    "the refusal must name the approval path"
+  [ "$(pending_count "$home/state/inbox")" = 0 ] \
+    || fail "a refused note must not be written"
+  assert_absent "$home/state/.wake-queue" \
+    "a refused note must not append a wake row"
+
+  id=$(home_env "$home" "$INBOX" note \
+    --reply-target 'hermes:telegram:-1001234567890:17585' \
+    --correlation-id corr-ok "authorized note" | sed 's/^noted //') \
+    || fail "an authorized reply target must still write a note"
+  jq -e --arg id "$id" \
+    '.schema == "firstmate.inbox-note.v1" and .note_id == $id and
+     .correlation_id == "corr-ok" and
+     .reply_target == "hermes:telegram:-1001234567890:17585"' \
+    "$home/state/inbox/$id.note" >/dev/null \
+    || fail "an authorized target must persist a reply envelope"
+  assert_grep "bin/fm-inbox-result.sh publish --note-id $id --status completed --summary-file <path>" \
+    "$home/state/.wake-queue" \
+    "the wake row must name the linked note's publish command beside its ack hint"
+  pass "authorized reply targets persist an envelope while unauthorized ones are refused"
 }
 
 test_list_and_drain_reject_malformed_structured_note() {
@@ -443,6 +475,7 @@ test_note_size_cap() {
 test_note_persists_and_wakes
 test_list_drain_and_idempotent_ack
 test_legacy_option_looking_message_remains_plain
+test_authorized_reply_target_envelope_and_unauthorized_refusal
 test_list_and_drain_reject_malformed_structured_note
 test_truncated_structured_note_fails_closed
 test_ack_rejects_malformed_handled_note
