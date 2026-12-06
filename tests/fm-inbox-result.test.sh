@@ -275,6 +275,53 @@ HERMES
   pass "chat-wide entries authorize one chat across intake and delivery"
 }
 
+test_allowlist_rejects_nul_bytes() {
+  local home allowlist id payload format
+  home="$TMP_ROOT/binary-allowlist"
+  setup_home "$home"
+  allowlist="$home/config/inbox-result-targets"
+  printf '%s' "$TARGET" > "$allowlist"
+  id=$(new_linked_note "$home" binary-allowlist) \
+    || fail "an exact entry without a final newline must still authorize"
+  printf 'Approved before the allowlist changed.\n' > "$home/summary.txt"
+  home_env "$home" "$RESULT" publish --note-id "$id" --status completed \
+    --summary-file "$home/summary.txt" --no-deliver >/dev/null \
+    || fail "the approved note must produce a durable result"
+  payload="$home/state/inbox-results/$id.result.json"
+  write_recording_hermes "$home"
+
+  for format in exact chat-wide unrelated-line; do
+    case "$format" in
+      exact) printf 'hermes:\000telegram:-1001234567890:77\n' > "$allowlist" ;;
+      chat-wide) printf 'hermes:telegram:-1001234567890:\000*\n' > "$allowlist" ;;
+      unrelated-line) printf '%s\n# corrupted\000 comment\n' "$TARGET" > "$allowlist" ;;
+    esac
+    if home_env "$home" "$INBOX" note --reply-target "$TARGET" \
+        --correlation-id malformed-approval "refused note" >"$home/intake.out" 2>"$home/intake.err"; then
+      fail "intake must reject NUL in the $format allowlist"
+    fi
+    assert_grep 'reply target is not authorized' "$home/intake.err" \
+      "intake must refuse malformed allowlist bytes at authorization"
+    if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+        home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" \
+        --target "$TARGET" --idempotency-key "$id" --payload-file "$payload" \
+        >"$home/adapter.out" 2>"$home/adapter.err"; then
+      fail "the adapter must reject NUL in the $format allowlist"
+    fi
+    assert_grep 'reply target is not authorized' "$home/adapter.err" \
+      "the adapter must refuse malformed allowlist bytes at authorization"
+  done
+
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+      home_env "$home" "$RESULT" deliver --note-id "$id" >"$home/delivery.out" 2>"$home/delivery.err"; then
+    fail "durable delivery must reject a malformed allowlist"
+  fi
+  assert_grep 'reply target is not authorized' "$home/delivery.err" \
+    "durable delivery must refuse malformed bytes at authorization"
+  assert_absent "$home/hermes.called" "a malformed allowlist must not reach Hermes"
+  pass "intake and delivery reject NUL bytes anywhere in the allowlist"
+}
+
 test_publish_deliver_and_duplicate_suppression() {
   local home id out result receipt status
   home="$TMP_ROOT/success"
@@ -1019,6 +1066,7 @@ test_ownerless_delivery_lock_fails_closed() {
 test_reply_metadata_and_plain_compatibility
 test_malformed_and_unauthorized_targets_fail_closed
 test_chat_wide_target_authorization
+test_allowlist_rejects_nul_bytes
 test_publish_deliver_and_duplicate_suppression
 test_restart_recovery_from_pending
 test_definite_failure_and_retry

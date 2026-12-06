@@ -66,7 +66,7 @@ fm_inbox_private_regular_file() { # <path> [mode]
 }
 
 fm_inbox_reply_target_authorized() {
-  local target=$1 line fd fd_identity path_identity wildcard_entry=''
+  local target=$1 line fd fd_identity path_identity contents wildcard_entry=''
   fm_inbox_valid_reply_target "$target" || return 1
   if [[ "$target" == hermes:*:*:* ]]; then
     wildcard_entry="${target%:*}:*"
@@ -85,14 +85,17 @@ fm_inbox_reply_target_authorized() {
     path_identity=$(stat -L -c '%d:%i' "$FM_INBOX_RESULT_TARGETS_FILE") || { exec {fd}<&-; return 1; }
   fi
   [ "$fd_identity" = "$path_identity" ] || { exec {fd}<&-; return 1; }
-  while IFS= read -r line || [ -n "$line" ]; do
+  if IFS= read -r -d '' contents <&"$fd"; then
+    exec {fd}<&-
+    return 1
+  fi
+  exec {fd}<&-
+  while IFS= read -r line; do
     case "$line" in ''|'#'*) continue ;; esac
     if [ "$line" = "$target" ] || [ "$line" = "$wildcard_entry" ]; then
-      exec {fd}<&-
       return 0
     fi
-  done <&$fd
-  exec {fd}<&-
+  done <<< "$contents"
   return 1
 }
 

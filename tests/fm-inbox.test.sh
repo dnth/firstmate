@@ -133,6 +133,17 @@ test_legacy_option_looking_message_remains_plain() {
   pass "legacy option-looking messages remain plain text"
 }
 
+assert_reply_flag_refused() {
+  local home=$1 diagnostic=$2
+  shift 2
+  if home_env "$home" "$INBOX" note "$@" >"$home/flags.out" 2>"$home/flags.err"; then
+    fail "invalid reply flags must be refused with '$diagnostic'"
+  fi
+  assert_grep "$diagnostic" "$home/flags.err" "the refusal must identify the invalid flag"
+  [ "$(pending_count "$home/state/inbox")" = 0 ] || fail "invalid flags must not write a note"
+  assert_absent "$home/state/.wake-queue" "invalid flags must not append a wake row"
+}
+
 test_authorized_reply_target_envelope_and_unauthorized_refusal() {
   local home id
   home="$TMP_ROOT/reply-target-refusal"
@@ -153,6 +164,22 @@ test_authorized_reply_target_envelope_and_unauthorized_refusal() {
     || fail "a refused note must not be written"
   assert_absent "$home/state/.wake-queue" \
     "a refused note must not append a wake row"
+
+  assert_reply_flag_refused "$home" 'repeated --reply-target' \
+    --reply-target 'hermes:telegram:-999:1' --correlation-id corr-denied \
+    --reply-target 'hermes:telegram:-1001234567890:17585' "refused replacement"
+  assert_reply_flag_refused "$home" 'repeated --reply-target' \
+    --reply-target 'hermes:telegram:-1001234567890:17585' --correlation-id corr-ok \
+    --reply-target '' --correlation-id '' "refused plain fallback"
+  assert_reply_flag_refused "$home" 'repeated --correlation-id' \
+    --correlation-id corr-ok --reply-target 'hermes:telegram:-1001234567890:17585' \
+    --correlation-id '' "refused empty replacement"
+  assert_reply_flag_refused "$home" 'repeated --reply-target' \
+    --reply-target --reply-target 'hermes:telegram:-1001234567890:17585' "refused adjacent flags"
+  assert_reply_flag_refused "$home" 'empty value for --reply-target' \
+    --reply-target '' --correlation-id corr-ok "refused empty target"
+  assert_reply_flag_refused "$home" 'empty value for --correlation-id' \
+    --correlation-id '' --reply-target 'hermes:telegram:-1001234567890:17585' "refused empty correlation"
 
   id=$(home_env "$home" "$INBOX" note \
     --reply-target 'hermes:telegram:-1001234567890:17585' \

@@ -868,7 +868,9 @@ See [verification/public-followup.md](verification/public-followup.md) for the c
 
 The trusted-local inbox remains plain ingress unless a sender explicitly supplies both `--reply-target` and `--correlation-id`.
 A well-formed pair whose target is not authorized is refused at note time with `reply target is not authorized: <target>; ask the captain to approve it`, and no note is written, so a sender never believes a reply channel exists when it does not.
-A malformed flag pair or an ordinary message keeps the legacy plain-text behavior instead.
+Reply options must each appear at most once before the message, with nonempty values.
+Repeated flags and empty values are refused without writing a note.
+Other malformed flag pairs and ordinary messages keep the legacy plain-text behavior.
 A linked note is one mode-0600, versioned JSON record; legacy notes without those options remain plain text and keep the existing list, drain, and acknowledgement behavior.
 
 Reply targets use `hermes:<platform>:<chat>[:<thread>]`.
@@ -912,7 +914,8 @@ bin/fm-inbox.sh note \
 Drain prints the linked note's exact `bin/fm-inbox-result.sh publish --note-id <note-id> --status completed --summary-file <path>` command next to the acknowledgement hint, so the handler does not build a result record by hand.
 
 The allowlist is the local cross-session authority boundary.
-Missing, unreadable, comments-only, wrong-mode, symlinked, malformed, or non-matching files deny the target.
+Missing, unreadable, comments-only, wrong-mode, symlinked, or non-matching files deny the target.
+A NUL byte anywhere in the file invalidates the entire allowlist.
 The same check runs again immediately before delivery, so revocation prevents a queued result from being sent without deleting that result.
 
 Firstmate publishes one immutable result per note id.

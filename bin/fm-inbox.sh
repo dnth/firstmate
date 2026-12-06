@@ -3,7 +3,8 @@
 # The note is the doorbell; a referenced file should contain the full brief.
 # A well-formed `--reply-target`/`--correlation-id` pair stores a versioned note
 # envelope when authorized. Unauthorized targets are refused before writing.
-# A malformed pair or plain message keeps the legacy plain-text behavior.
+# Reply flags must not repeat or take empty values.
+# Other malformed pairs and plain messages keep the legacy plain-text behavior.
 # Drain prints the publish and acknowledgement commands for linked notes.
 # See docs/configuration.md for reply target approvals.
 set -euo pipefail
@@ -29,6 +30,7 @@ usage: fm-inbox.sh note [--reply-target <hermes:platform:chat[:thread]> --correl
        fm-inbox.sh status
 
 An unauthorized reply target is refused before any note is written.
+Repeated reply flags and empty reply flag values are refused.
 A hermes:<platform>:<chat>:* entry approves only threaded targets in that exact
 chat on that platform. A threadless target requires its own exact entry.
 See docs/configuration.md for reply target approvals.
@@ -77,44 +79,46 @@ validate_inbox_dir() {
 }
 
 note_command() {
-  local reply_target='' correlation_id='' message tmp suffix id note created metadata=0 candidate_target candidate_correlation
-  if [ "$#" -ge 4 ]; then
-    if { [ "$1" = --reply-target ] && [ "$3" = --correlation-id ]; } \
-        || { [ "$1" = --correlation-id ] && [ "$3" = --reply-target ]; }; then
-      if [ "$1" = --reply-target ]; then
-        candidate_target=$2
-        candidate_correlation=$4
-      else
-        candidate_correlation=$2
-        candidate_target=$4
-      fi
-      if fm_inbox_valid_reply_target "$candidate_target" \
-          && fm_inbox_valid_correlation_id "$candidate_correlation"; then
-        metadata=1
-      fi
-    fi
-  fi
-  if [ "$metadata" -eq 1 ]; then
+  local reply_target='' correlation_id='' message tmp suffix id note created
+  local target_seen=0 correlation_seen=0
+  if [ "${1:-}" = -- ]; then
+    shift
+    message=$*
+  else
+    message=$*
     while [ "$#" -gt 0 ]; do
       case "$1" in
-        --reply-target) reply_target=$2; shift 2 ;;
-        --correlation-id) correlation_id=$2; shift 2 ;;
+        --reply-target)
+          [ "$target_seen" -eq 0 ] || die "repeated $1"
+          target_seen=1
+          ;;
+        --correlation-id)
+          [ "$correlation_seen" -eq 0 ] || die "repeated $1"
+          correlation_seen=1
+          ;;
         *) break ;;
       esac
+      [ "$#" -ge 2 ] || break
+      [ -n "$2" ] || die "empty value for $1"
+      case "$2" in
+        --reply-target|--correlation-id) shift; continue ;;
+      esac
+      case "$1" in
+        --reply-target) reply_target=$2 ;;
+        --correlation-id) correlation_id=$2 ;;
+      esac
+      shift 2
     done
-  elif [ "${1:-}" = -- ]; then
-    shift
+    if fm_inbox_valid_reply_target "$reply_target" \
+        && fm_inbox_valid_correlation_id "$correlation_id"; then
+      fm_inbox_reply_target_authorized "$reply_target" \
+        || die "reply target is not authorized: $reply_target; ask the captain to approve it"
+      command -v jq >/dev/null 2>&1 || die "jq is required for reply metadata"
+      message=$*
+    else
+      reply_target=''
+    fi
   fi
-  if [ -n "$reply_target" ] || [ -n "$correlation_id" ]; then
-    [ -n "$reply_target" ] && [ -n "$correlation_id" ] \
-      || die "reply target and correlation id must be provided together"
-    fm_inbox_valid_reply_target "$reply_target" || die "invalid reply target"
-    fm_inbox_valid_correlation_id "$correlation_id" || die "invalid correlation id"
-    fm_inbox_reply_target_authorized "$reply_target" \
-      || die "reply target is not authorized: $reply_target; ask the captain to approve it"
-    command -v jq >/dev/null 2>&1 || die "jq is required for reply metadata"
-  fi
-  message=$*
   [ -n "$message" ] || usage
   # The note is the doorbell, not the brief: a bounded message keeps the
   # durable queue and its presentation cheap, and anything longer belongs in
