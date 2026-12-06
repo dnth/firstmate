@@ -65,6 +65,17 @@ ADAPTER
   chmod +x "$home/fakebin/result-adapter"
 }
 
+write_recording_hermes() {
+  local home=$1
+  mkdir -p "$home/fakebin"
+  cat > "$home/fakebin/hermes" <<'HERMES'
+#!/usr/bin/env bash
+printf called > "$FM_HERMES_CALLED"
+printf '{"success":true,"message_id":"recorded-message"}\n'
+HERMES
+  chmod +x "$home/fakebin/hermes"
+}
+
 new_linked_note() {
   local home=$1 correlation=${2:-request-42}
   home_env "$home" "$INBOX" note \
@@ -656,19 +667,17 @@ test_shipped_hermes_adapter_enforces_target_allowlist() {
   payload="$home/result.json"
   jq -n --arg target 'hermes:telegram:-999:1' \
     '{schema:"firstmate.inbox-result.v1", note_id:"allowlist-1", request_note_id:"allowlist-1",
-      correlation_id:"allowlist-1", reply_target:$target, status:"completed", summary:"no", artifacts:[]}' \
+      correlation_id:"allowlist-1", reply_target:$target, status:"completed", summary:"no",
+      artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
     > "$payload"
-  mkdir -p "$home/fakebin"
-  cat > "$home/fakebin/hermes" <<'HERMES'
-#!/usr/bin/env bash
-printf called > "$FM_HERMES_CALLED"
-HERMES
-  chmod +x "$home/fakebin/hermes"
+  write_recording_hermes "$home"
   if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
       home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target 'hermes:telegram:-999:1' \
       --idempotency-key allowlist-1 --payload-file "$payload" >/dev/null 2>"$home/adapter.err"; then
     fail "direct Hermes adapter calls must enforce the target allowlist"
   fi
+  assert_grep 'reply target is not authorized' "$home/adapter.err" \
+    "the adapter must reject the target at authorization"
   assert_absent "$home/called" "unauthorized direct adapter calls must not reach Hermes"
   pass "direct Hermes adapter calls enforce target authorization"
 }
@@ -696,20 +705,17 @@ test_custom_adapter_rejects_symlinked_parent() {
 }
 
 test_shipped_hermes_adapter_rejects_payload_target_mismatch() {
-  local home payload
+  local home payload other_target='hermes:telegram:-999:1'
   home="$TMP_ROOT/hermes-adapter-payload-target"
   setup_home "$home"
+  printf '%s\n' "$other_target" >> "$home/config/inbox-result-targets"
   payload="$home/result.json"
-  jq -n --arg target 'hermes:telegram:-999:1' \
+  jq -n --arg target "$other_target" \
     '{schema:"firstmate.inbox-result.v1", note_id:"payload-target-1", request_note_id:"payload-target-1",
-      correlation_id:"payload-target-1", reply_target:$target, status:"completed", summary:"no", artifacts:[]}' \
+      correlation_id:"payload-target-1", reply_target:$target, status:"completed", summary:"no",
+      artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
     > "$payload"
-  mkdir -p "$home/fakebin"
-  cat > "$home/fakebin/hermes" <<'HERMES'
-#!/usr/bin/env bash
-printf called > "$FM_HERMES_CALLED"
-HERMES
-  chmod +x "$home/fakebin/hermes"
+  write_recording_hermes "$home"
   if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
       home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key payload-target-1 --payload-file "$payload" >/dev/null 2>"$home/adapter.err"; then
@@ -728,15 +734,11 @@ test_shipped_hermes_adapter_rejects_symlinked_payload_parent() {
   payload="$outside/result.json"
   jq -n --arg target "$TARGET" \
     '{schema:"firstmate.inbox-result.v1", note_id:"payload-parent-1", request_note_id:"payload-parent-1",
-      correlation_id:"payload-parent-1", reply_target:$target, status:"completed", summary:"no", artifacts:[]}' \
+      correlation_id:"payload-parent-1", reply_target:$target, status:"completed", summary:"no",
+      artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
     > "$payload"
   ln -s "$outside" "$home/payload-link"
-  mkdir -p "$home/fakebin"
-  cat > "$home/fakebin/hermes" <<'HERMES'
-#!/usr/bin/env bash
-printf called > "$FM_HERMES_CALLED"
-HERMES
-  chmod +x "$home/fakebin/hermes"
+  write_recording_hermes "$home"
   if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
       home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key payload-parent-1 --payload-file "$home/payload-link/result.json" \
@@ -783,12 +785,18 @@ test_allowlist_parent_symlink_fails_closed() {
   payload="$home/result.json"
   jq -n --arg target "$TARGET" \
     '{schema:"firstmate.inbox-result.v1", note_id:"allowlist-parent-1", request_note_id:"allowlist-parent-1",
-      correlation_id:"allowlist-parent-1", reply_target:$target, status:"completed", summary:"no", artifacts:[]}' \
+      correlation_id:"allowlist-parent-1", reply_target:$target, status:"completed", summary:"no",
+      artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
     > "$payload"
-  if home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
+  write_recording_hermes "$home"
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key allowlist-parent-1 --payload-file "$payload" >/dev/null 2>"$home/allowlist.err"; then
     fail "allowlists under symlinked parents must be rejected"
   fi
+  assert_grep 'reply target is not authorized' "$home/allowlist.err" \
+    "the adapter must reject a symlinked allowlist at authorization"
+  assert_absent "$home/called" "a symlinked allowlist must not permit delivery"
   pass "allowlist parent symlinks fail closed"
 }
 
@@ -842,12 +850,7 @@ test_standalone_adapter_rejects_malformed_envelope() {
       correlation_id:"adapter-envelope-1", reply_target:$target, status:"completed", summary:"no",
       artifacts:[], created_at:"2026-99-99T99:99:99Z"}' \
     > "$payload"
-  mkdir -p "$home/fakebin"
-  cat > "$home/fakebin/hermes" <<'HERMES'
-#!/usr/bin/env bash
-printf called > "$FM_HERMES_CALLED"
-HERMES
-  chmod +x "$home/fakebin/hermes"
+  write_recording_hermes "$home"
   if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
       home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key adapter-envelope-1 --payload-file "$payload" >/dev/null 2>"$home/adapter.err"; then

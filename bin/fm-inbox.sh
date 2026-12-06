@@ -90,8 +90,6 @@ note_command() {
       fi
       if fm_inbox_valid_reply_target "$candidate_target" \
           && fm_inbox_valid_correlation_id "$candidate_correlation"; then
-        fm_inbox_reply_target_authorized "$candidate_target" \
-          || die "reply target is not authorized: $candidate_target; ask the captain to approve it"
         metadata=1
       fi
     fi
@@ -107,13 +105,6 @@ note_command() {
   elif [ "${1:-}" = -- ]; then
     shift
   fi
-  message=$*
-  [ -n "$message" ] || usage
-  # The note is the doorbell, not the brief: a bounded message keeps the
-  # durable queue and its presentation cheap, and anything longer belongs in
-  # the referenced file the note points at.
-  [ "$(printf '%s' "$message" | wc -c | tr -d ' ')" -le "$FM_INBOX_NOTE_MAX_BYTES" ] \
-    || die "note message exceeds $FM_INBOX_NOTE_MAX_BYTES bytes; put the full brief in a file and note its path"
   if [ -n "$reply_target" ] || [ -n "$correlation_id" ]; then
     [ -n "$reply_target" ] && [ -n "$correlation_id" ] \
       || die "reply target and correlation id must be provided together"
@@ -123,6 +114,13 @@ note_command() {
       || die "reply target is not authorized: $reply_target; ask the captain to approve it"
     command -v jq >/dev/null 2>&1 || die "jq is required for reply metadata"
   fi
+  message=$*
+  [ -n "$message" ] || usage
+  # The note is the doorbell, not the brief: a bounded message keeps the
+  # durable queue and its presentation cheap, and anything longer belongs in
+  # the referenced file the note points at.
+  [ "$(printf '%s' "$message" | wc -c | tr -d ' ')" -le "$FM_INBOX_NOTE_MAX_BYTES" ] \
+    || die "note message exceeds $FM_INBOX_NOTE_MAX_BYTES bytes; put the full brief in a file and note its path"
   ensure_inbox_dirs
   tmp=$(mktemp "$INBOX_DIR/.incoming.XXXXXX") || die "cannot create note"
   suffix=${tmp##*.incoming.}
