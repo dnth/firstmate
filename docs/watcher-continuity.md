@@ -79,6 +79,18 @@ Every arm check that turns a downtime generation announced adds one count to `st
 Once the streak reaches `FM_WATCH_RESURFACE_MAX_ANNOUNCEMENTS` (default 3) announcements or `FM_WATCH_RESURFACE_MAX_SECS` (default 900) seconds, the armed watcher still records the resurface once - a durable `check` row and a triage-log line carrying `daemon scan stale + watcher in resurface loop` - then resumes its full pane loop instead of exiting.
 The announced generation remains presented and ackable throughout, and the generation-bound acknowledgement retires the marker and deletes the sidecar together.
 
+## Presented rows awaiting acknowledgement
+
+Presented rows stay queued until the post-handling acknowledgement, so `bin/fm-guard.sh` must not count them as undrained: a drain warning would contradict the `WAKE_ACK_REQUIRED` line main already holds, and another drain would only present the same rows again.
+After a main drain prints that line, it records the rows the line covers in `state/.main-presented-rows` and the session-lock stamp of the session that saw them in `state/.main-presented-session`.
+A row counts as presented only after that line prints, so a drain that stopped before printing it leaves the ordinary drain warning in place.
+The stamp is line 1 of `state/.lock` plus that file's write signature, and `bin/fm-lock.sh` rewrites the lock on every acquisition, so after a session restart or any lock change the record no longer counts and the new session gets the ordinary drain warning; its own drain presents the rows again.
+While every row main could drain is in the current session's record, the guard instead reports them as awaiting the `WAKE_ACK_REQUIRED` command, stays silent about them when the drain itself is the caller, and tells a conversation that did not see the line to run `bin/fm-wake-drain.sh` to present them again.
+Any row that arrived after the presentation keeps the drain warning.
+The acknowledgement trims the record through its `--ack-through` cutoff and changes nothing else about scoped consumption or recovery generations.
+The record is written in every home, never engages supervision-branch actor scoping, and is ignored in read-only guard mode.
+`fm_wake_main_presented_count` in `bin/fm-wake-lib.sh` owns the count.
+
 ## Recovery-marker lock reentrancy
 
 `bin/fm-watch.sh`'s EXIT trap performs a recovery-marker transition, so a signal can fire that trap while an interrupted frame is still inside a marker critical section.

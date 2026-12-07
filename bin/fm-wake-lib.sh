@@ -2012,6 +2012,60 @@ fm_wake_actor_pending_count() {  # <actor> [<rows-file> <owner-file>]
   printf '%s\n' "$count"
 }
 
+# The session-lock identity a main presentation is bound to: line 1 of
+# state/.lock (the owning harness pid) plus that file's write signature.
+# bin/fm-lock.sh rewrites the lock on every acquisition, so a new session -
+# including one that reacquires under the same harness pid - changes the stamp,
+# and a record written for an earlier session no longer matches. An absent lock
+# reads as empty on both sides of the comparison.
+fm_wake_main_session_stamp() {
+  local lock_pid='' written=''
+  if [ -f "$STATE/.lock" ]; then
+    IFS= read -r lock_pid < "$STATE/.lock" || true
+    written=$(fm_wake_signal_sig "$STATE/.lock") || written=''
+  fi
+  printf 'lock=%s\nwritten=%s\n' "$lock_pid" "$written"
+}
+
+# 0 when state/.main-presented-session holds the stamp of the current session.
+fm_wake_main_presented_session_current() {
+  local recorded
+  [ -f "$STATE/.main-presented-session" ] || return 1
+  recorded=$(cat -- "$STATE/.main-presented-session" 2>/dev/null) || return 1
+  [ "$recorded" = "$(fm_wake_main_session_stamp)" ]
+}
+
+# How many of main's pending rows (the rows fm_wake_actor_pending_count main
+# counts) main was already shown and has not yet acknowledged: rows named in the
+# record bin/fm-wake-drain.sh writes only after printing their WAKE_ACK_REQUIRED
+# line (state/.main-presented-rows). A drain would only present these rows
+# again, so callers report them as awaiting acknowledgement rather than as
+# undrained. The record counts only for the session that saw it: its stamp
+# (state/.main-presented-session, see fm_wake_main_session_stamp) must still
+# match the current session lock, so a new session after an unacknowledged
+# presentation gets the ordinary drain warning and its drain presents the rows
+# again. An absent, malformed, unreadable, or mismatched record counts 0, which
+# keeps callers on the ordinary drain warning.
+fm_wake_main_presented_count() {  # [<presented-rows-file>]
+  local shown=${1:-$STATE/.main-presented-rows} grant='' count=''
+  [ -f "$FM_WAKE_QUEUE" ] || { printf '0\n'; return 0; }
+  fm_wake_main_presented_session_current || { printf '0\n'; return 0; }
+  fm_wake_grant_rows_valid "$shown" 2>/dev/null || { printf '0\n'; return 0; }
+  if fm_wake_branch_grant_live "$STATE/.branch-eligible-rows" "$STATE/.branch-eligible-owner"; then
+    grant=$STATE/.branch-eligible-rows
+  fi
+  count=$(awk -F '\t' -v seqs="$grant" -v shown="$shown" '
+    BEGIN {
+      if (seqs != "") while ((getline line < seqs) > 0) reserved[line] = 1
+      while ((getline line < shown) > 0) presented[line] = 1
+    }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && !($2 in reserved) && ($2 in presented) { n++ }
+    END { print n + 0 }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null) || count=''
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  printf '%s\n' "$count"
+}
+
 # Map one structurally valid signal key to its home-local status filename.
 # Queue payload text is intentionally ignored: it is display data, not a path
 # authority. The caller still verifies the resulting regular file immediately
