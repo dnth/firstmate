@@ -11,6 +11,8 @@ TMP_ROOT=$(fm_test_tmproot fm-inbox)
 INBOX="$ROOT/bin/fm-inbox.sh"
 WATCH="$ROOT/bin/fm-watch.sh"
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
+JQ_DIR=$(command -v jq 2>/dev/null) && JQ_DIR=$(dirname "$JQ_DIR") || JQ_DIR=
+[ -n "$JQ_DIR" ] && BASE_PATH="$JQ_DIR:$BASE_PATH"
 
 home_env() {
   local home=$1
@@ -19,6 +21,8 @@ home_env() {
     FM_HOME="$home" \
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$home/state" \
+    FM_CONFIG_OVERRIDE="$home/config" \
+    FM_INBOX_RESULT_TARGETS_FILE="$home/config/inbox-result-targets" \
     "$@"
 }
 
@@ -98,7 +102,7 @@ test_list_drain_and_idempotent_ack() {
 }
 
 test_legacy_option_looking_message_remains_plain() {
-  local home out id reversed missing explicit malformed invalid unauthorized
+  local home out id reversed missing explicit malformed invalid
   home="$TMP_ROOT/legacy-option-message"
   mkdir -p "$home"
   out=$(home_env "$home" "$INBOX" note --reply-target hello) \
@@ -126,12 +130,75 @@ test_legacy_option_looking_message_remains_plain() {
     || fail "invalid option-like messages must remain accepted"
   assert_grep '--reply-target invalid --correlation-id corr' "$home/state/inbox/$invalid.note" \
     "invalid option-like message must remain plain text"
-  unauthorized=$(home_env "$home" "$INBOX" note --reply-target 'hermes:telegram:-999:1' \
-    --correlation-id corr | sed 's/^noted //') \
-    || fail "unauthorized option-like messages must remain accepted"
-  assert_grep 'hermes:telegram:-999:1 --correlation-id corr' "$home/state/inbox/$unauthorized.note" \
-    "unauthorized option-like message must remain plain text"
   pass "legacy option-looking messages remain plain text"
+}
+
+assert_reply_flag_refused() {
+  local home=$1 diagnostic=$2
+  shift 2
+  if home_env "$home" "$INBOX" note "$@" >"$home/flags.out" 2>"$home/flags.err"; then
+    fail "invalid reply flags must be refused with '$diagnostic'"
+  fi
+  assert_grep "$diagnostic" "$home/flags.err" "the refusal must identify the invalid flag"
+  [ "$(pending_count "$home/state/inbox")" = 0 ] || fail "invalid flags must not write a note"
+  assert_absent "$home/state/.wake-queue" "invalid flags must not append a wake row"
+}
+
+test_authorized_reply_target_envelope_and_unauthorized_refusal() {
+  local home id correlation order out
+  local approved='hermes:telegram:-1001234567890:17585'
+  local -a flags
+  home="$TMP_ROOT/reply-target-refusal"
+  mkdir -p "$home/config"
+  printf '%s\n' "$approved" > "$home/config/inbox-result-targets"
+  chmod 0600 "$home/config/inbox-result-targets"
+
+  if home_env "$home" "$INBOX" note \
+      --reply-target 'hermes:telegram:-999:1' --correlation-id corr-denied \
+      --reply-target "$approved" "refused note" >"$home/denied.out" 2>"$home/denied.err"; then
+    fail "message text must not replace a well-formed but unauthorized reply target"
+  fi
+  assert_grep 'reply target is not authorized: hermes:telegram:-999:1' "$home/denied.err" \
+    "the refusal must name the unauthorized target"
+  assert_grep 'ask the captain to approve it' "$home/denied.err" \
+    "the refusal must name the approval path"
+  [ "$(pending_count "$home/state/inbox")" = 0 ] \
+    || fail "a refused note must not be written"
+  assert_absent "$home/state/.wake-queue" \
+    "a refused note must not append a wake row"
+
+  assert_reply_flag_refused "$home" 'repeated --reply-target' \
+    --reply-target 'hermes:telegram:-999:1' --reply-target "$approved" "refused replacement"
+  assert_reply_flag_refused "$home" 'repeated --correlation-id' \
+    --correlation-id corr-ok --correlation-id '' "refused empty replacement"
+  assert_reply_flag_refused "$home" 'empty value for --reply-target' \
+    --reply-target '' --correlation-id corr-ok "refused empty target"
+  assert_reply_flag_refused "$home" 'empty value for --correlation-id' \
+    --correlation-id '' --reply-target "$approved" "refused empty correlation"
+  assert_reply_flag_refused "$home" 'empty value for --reply-target' \
+    --correlation-id corr-ok --reply-target '' "refused empty target"
+  assert_reply_flag_refused "$home" 'empty value for --correlation-id' \
+    --reply-target "$approved" --correlation-id '' "refused empty correlation"
+
+  for correlation in --reply-target --correlation-id; do
+    for order in target-first correlation-first; do
+      case "$order" in
+        target-first) flags=(--reply-target "$approved" --correlation-id "$correlation") ;;
+        correlation-first) flags=(--correlation-id "$correlation" --reply-target "$approved") ;;
+      esac
+      out=$(home_env "$home" "$INBOX" note "${flags[@]}" --reply-target '' \
+        --correlation-id '' "authorized note") \
+        || fail "an authorized pair must accept a flag-shaped correlation and message"
+      id=${out#noted }
+      jq -e --arg id "$id" --arg correlation "$correlation" --arg target "$approved" \
+        '.schema == "firstmate.inbox-note.v1" and .note_id == $id and
+         .correlation_id == $correlation and .reply_target == $target and
+         .message == "--reply-target  --correlation-id  authorized note"' \
+        "$home/state/inbox/$id.note" >/dev/null \
+        || fail "the envelope must preserve the leading pair and the flag-shaped message"
+    done
+  done
+  pass "authorized reply targets persist an envelope while unauthorized ones are refused"
 }
 
 test_list_and_drain_reject_malformed_structured_note() {
@@ -443,6 +510,7 @@ test_note_size_cap() {
 test_note_persists_and_wakes
 test_list_drain_and_idempotent_ack
 test_legacy_option_looking_message_remains_plain
+test_authorized_reply_target_envelope_and_unauthorized_refusal
 test_list_and_drain_reject_malformed_structured_note
 test_truncated_structured_note_fails_closed
 test_ack_rejects_malformed_handled_note

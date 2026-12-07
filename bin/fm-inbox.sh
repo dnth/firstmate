@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Trusted-local, durable notes for the Firstmate orchestrator.
 # The note is the doorbell; a referenced file should contain the full brief.
+# A well-formed `--reply-target`/`--correlation-id` pair stores a versioned note
+# envelope when authorized. Unauthorized targets are refused before writing.
+# Reply flags form a leading pair with distinct names and nonempty values.
+# Other malformed pairs and plain messages keep the legacy plain-text behavior.
+# Drain prints the publish and acknowledgement commands for linked notes.
+# See docs/configuration.md for reply target approvals.
 set -euo pipefail
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,6 +28,14 @@ usage: fm-inbox.sh note [--reply-target <hermes:platform:chat[:thread]> --correl
        fm-inbox.sh list
        fm-inbox.sh drain [--ack <id>]
        fm-inbox.sh status
+
+An unauthorized reply target is refused before any note is written.
+Only the leading reply flag pair is parsed. Repeated names or empty values
+in that pair are refused. The remaining arguments are message text.
+A hermes:<platform>:<chat>:* entry approves only threaded targets in that exact
+chat on that platform. A threadless target requires its own exact entry.
+See docs/configuration.md for reply target approvals.
+Drain prints the publish and acknowledgement commands for linked notes.
 EOF
   exit 2
 }
@@ -66,34 +80,32 @@ validate_inbox_dir() {
 }
 
 note_command() {
-  local reply_target='' correlation_id='' message tmp suffix id note created metadata=0 candidate_target candidate_correlation
-  if [ "$#" -ge 4 ]; then
-    if { [ "$1" = --reply-target ] && [ "$3" = --correlation-id ]; } \
-        || { [ "$1" = --correlation-id ] && [ "$3" = --reply-target ]; }; then
+  local reply_target='' correlation_id='' message tmp suffix id note created
+  local candidate_target candidate_correlation
+  if [ "${1:-}" = -- ]; then
+    shift
+  elif [ "$#" -ge 2 ] && { [ "$1" = --reply-target ] || [ "$1" = --correlation-id ]; }; then
+    [ -n "$2" ] || die "empty value for $1"
+    [ "${3:-}" != "$1" ] || die "repeated $1"
+    if [ "$#" -ge 4 ] && { [ "$3" = --reply-target ] || [ "$3" = --correlation-id ]; }; then
+      [ -n "$4" ] || die "empty value for $3"
       if [ "$1" = --reply-target ]; then
         candidate_target=$2
         candidate_correlation=$4
       else
-        candidate_correlation=$2
         candidate_target=$4
+        candidate_correlation=$2
       fi
       if fm_inbox_valid_reply_target "$candidate_target" \
-          && fm_inbox_valid_correlation_id "$candidate_correlation" \
-          && fm_inbox_reply_target_authorized "$candidate_target"; then
-        metadata=1
+          && fm_inbox_valid_correlation_id "$candidate_correlation"; then
+        fm_inbox_reply_target_authorized "$candidate_target" \
+          || die "reply target is not authorized: $candidate_target; ask the captain to approve it"
+        command -v jq >/dev/null 2>&1 || die "jq is required for reply metadata"
+        reply_target=$candidate_target
+        correlation_id=$candidate_correlation
+        shift 4
       fi
     fi
-  fi
-  if [ "$metadata" -eq 1 ]; then
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --reply-target) reply_target=$2; shift 2 ;;
-        --correlation-id) correlation_id=$2; shift 2 ;;
-        *) break ;;
-      esac
-    done
-  elif [ "${1:-}" = -- ]; then
-    shift
   fi
   message=$*
   [ -n "$message" ] || usage
@@ -102,15 +114,6 @@ note_command() {
   # the referenced file the note points at.
   [ "$(printf '%s' "$message" | wc -c | tr -d ' ')" -le "$FM_INBOX_NOTE_MAX_BYTES" ] \
     || die "note message exceeds $FM_INBOX_NOTE_MAX_BYTES bytes; put the full brief in a file and note its path"
-  if [ -n "$reply_target" ] || [ -n "$correlation_id" ]; then
-    [ -n "$reply_target" ] && [ -n "$correlation_id" ] \
-      || die "reply target and correlation id must be provided together"
-    fm_inbox_valid_reply_target "$reply_target" || die "invalid reply target"
-    fm_inbox_valid_correlation_id "$correlation_id" || die "invalid correlation id"
-    fm_inbox_reply_target_authorized "$reply_target" \
-      || die "reply target is not authorized"
-    command -v jq >/dev/null 2>&1 || die "jq is required for reply metadata"
-  fi
   ensure_inbox_dirs
   tmp=$(mktemp "$INBOX_DIR/.incoming.XXXXXX") || die "cannot create note"
   suffix=${tmp##*.incoming.}
@@ -242,6 +245,8 @@ drain_command() {
         || die "invalid pending note: ${note##*/}"
       printf 'correlation: %s\n' "$(jq -r '.correlation_id' "$note")"
       printf 'reply-target: %s\n' "$(jq -r '.reply_target' "$note")"
+      printf 'reply: bin/fm-inbox-result.sh publish --note-id %s --status completed --summary-file <path>\n' "$id"
+      printf 'ack: bin/fm-inbox.sh drain --ack %s\n' "$id"
       jq -r '.message' "$note"
     else
       cat "$note"

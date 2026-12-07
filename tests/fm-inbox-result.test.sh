@@ -12,6 +12,8 @@ BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 JQ_DIR=$(command -v jq 2>/dev/null) && JQ_DIR=$(dirname "$JQ_DIR") || JQ_DIR=
 [ -n "$JQ_DIR" ] && BASE_PATH="$JQ_DIR:$BASE_PATH"
 TARGET='hermes:telegram:-1001234567890:77'
+export FM_INBOX_RESULT_ADAPTER="$ROOT/bin/fm-inbox-hermes-adapter.sh"
+export HERMES_BIN="$TMP_ROOT/unconfigured-hermes"
 
 home_env() {
   local home=$1
@@ -21,6 +23,7 @@ home_env() {
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$home/state" \
     FM_CONFIG_OVERRIDE="$home/config" \
+    FM_INBOX_RESULT_TARGETS_FILE="$home/config/inbox-result-targets" \
     "$@"
 }
 
@@ -60,6 +63,17 @@ case "${FM_ADAPTER_MODE:-success}" in
 esac
 ADAPTER
   chmod +x "$home/fakebin/result-adapter"
+}
+
+write_recording_hermes() {
+  local home=$1
+  mkdir -p "$home/fakebin"
+  cat > "$home/fakebin/hermes" <<'HERMES'
+#!/usr/bin/env bash
+printf called > "$FM_HERMES_CALLED"
+printf '{"success":true,"message_id":"recorded-message"}\n'
+HERMES
+  chmod +x "$home/fakebin/hermes"
 }
 
 new_linked_note() {
@@ -102,6 +116,13 @@ test_reply_metadata_and_plain_compatibility() {
   drained=$(home_env "$home" "$INBOX" drain) || fail "drain must render mixed notes"
   assert_contains "$drained" "correlation: request-42" "drain must expose correlation"
   assert_contains "$drained" "reply-target: $TARGET" "drain must expose reply target"
+  assert_contains "$drained" \
+    "reply: bin/fm-inbox-result.sh publish --note-id $linked --status completed --summary-file <path>"$'\n'"ack: bin/fm-inbox.sh drain --ack $linked" \
+    "drain must print the exact publish and acknowledgement commands together for a linked note"
+  assert_not_contains "$drained" "publish --note-id $plain" \
+    "drain must not print a publish command for a plain note"
+  assert_not_contains "$drained" "drain --ack $plain" \
+    "drain must preserve plain-note output"
   assert_contains "$drained" "legacy plain note" "drain must preserve old notes"
   home_env "$home" "$INBOX" drain --ack "$linked" >/dev/null \
     || fail "linked note ack must succeed"
@@ -111,7 +132,7 @@ test_reply_metadata_and_plain_compatibility() {
 }
 
 test_malformed_and_unauthorized_targets_fail_closed() {
-  local home id note tampered malformed unauthorized
+  local home id note tampered malformed pending_before
   home="$TMP_ROOT/targets"
   setup_home "$home"
   malformed=$(home_env "$home" "$INBOX" note --reply-target 'hermes:telegram:../escape' \
@@ -119,11 +140,15 @@ test_malformed_and_unauthorized_targets_fail_closed() {
     || fail "malformed option-like targets must remain plain text"
   assert_grep 'hermes:telegram:../escape --correlation-id request-1 bad' \
     "$home/state/inbox/$malformed.note" "malformed target must remain plain text"
-  unauthorized=$(home_env "$home" "$INBOX" note --reply-target 'hermes:telegram:-999:1' \
-    --correlation-id request-2 unauthorized | sed 's/^noted //') \
-    || fail "unauthorized option-like targets must remain plain text"
-  assert_grep 'hermes:telegram:-999:1 --correlation-id request-2 unauthorized' \
-    "$home/state/inbox/$unauthorized.note" "unauthorized target must remain plain text"
+  pending_before=$(find "$home/state/inbox" -maxdepth 1 -type f -name '*.note' | wc -l | tr -d ' ')
+  if home_env "$home" "$INBOX" note --reply-target 'hermes:telegram:-999:1' \
+      --correlation-id request-2 unauthorized >"$home/unauthorized.out" 2>"$home/unauthorized.err"; then
+    fail "unauthorized option-like targets must be refused"
+  fi
+  assert_grep 'reply target is not authorized: hermes:telegram:-999:1' \
+    "$home/unauthorized.err" "unauthorized target refusal must name the target"
+  [ "$(find "$home/state/inbox" -maxdepth 1 -type f -name '*.note' | wc -l | tr -d ' ')" = "$pending_before" ] \
+    || fail "unauthorized target refusal must not write a note"
 
   id=$(new_linked_note "$home" malformed-envelope-1)
   note="$home/state/inbox/$id.note"
@@ -139,6 +164,179 @@ test_malformed_and_unauthorized_targets_fail_closed() {
   assert_absent "$home/state/inbox-results/$id.result.json" \
     "malformed envelope must not publish a result"
   pass "malformed and unauthorized reply targets fail closed"
+}
+
+test_chat_wide_target_authorization() {
+  local home id other attempt target entry payload threadless='hermes:telegram:-1001234567890'
+  home="$TMP_ROOT/chat-wide"
+  mkdir -p "$home/config"
+  printf '%s\n' 'hermes:telegram:-1001234567890:*' > "$home/config/inbox-result-targets"
+  chmod 0600 "$home/config/inbox-result-targets"
+
+  id=$(home_env "$home" "$INBOX" note \
+    --reply-target 'hermes:telegram:-1001234567890:17585' \
+    --correlation-id chat-wide-1 "first topic" | sed 's/^noted //') \
+    || fail "a chat-wide entry must authorize a thread of that chat"
+  jq -e '.reply_target == "hermes:telegram:-1001234567890:17585"' \
+    "$home/state/inbox/$id.note" >/dev/null \
+    || fail "chat-wide authorization must persist a reply envelope"
+
+  other=$(home_env "$home" "$INBOX" note \
+    --reply-target 'hermes:telegram:-1001234567890:999' \
+    --correlation-id chat-wide-2 "second topic" | sed 's/^noted //') \
+    || fail "a chat-wide entry must authorize every thread of that chat"
+  jq -e '.reply_target == "hermes:telegram:-1001234567890:999"' \
+    "$home/state/inbox/$other.note" >/dev/null \
+    || fail "a second thread of the approved chat must persist an envelope"
+
+  attempt=0
+  for target in 'hermes:telegram:-1001234567891:17585' \
+      'hermes:discord:-1001234567890:17585' "$threadless"; do
+    attempt=$((attempt + 1))
+    if home_env "$home" "$INBOX" note --reply-target "$target" \
+        --correlation-id "cross-$attempt" "cross chat" \
+        >"$home/cross.$attempt.out" 2>"$home/cross.$attempt.err"; then
+      fail "a chat-wide entry must not authorize $target"
+    fi
+    assert_grep "reply target is not authorized: $target" "$home/cross.$attempt.err" \
+      "chat-wide refusal must name the target"
+  done
+
+  for entry in '*' 'hermes:telegram:*' 'hermes:telegram:-100123456789:*'; do
+    printf '%s\n' "$entry" > "$home/config/inbox-result-targets"
+    chmod 0600 "$home/config/inbox-result-targets"
+    if home_env "$home" "$INBOX" note \
+        --reply-target 'hermes:telegram:-1001234567890:17585' \
+        --correlation-id "wildcard-$attempt" "wildcard" \
+        >"$home/wildcard.out" 2>"$home/wildcard.err"; then
+      fail "the allowlist entry '$entry' must not authorize a chat-wide target"
+    fi
+    assert_grep 'reply target is not authorized' "$home/wildcard.err" \
+      "invalid wildcard entry '$entry' must not authorize"
+    attempt=$((attempt + 1))
+  done
+
+  # Delivery reuses the same decision: the shipped adapter must reach Hermes
+  # for a thread of the approved chat and never for any other chat.
+  printf '%s\n' 'hermes:telegram:-1001234567890:*' > "$home/config/inbox-result-targets"
+  chmod 0600 "$home/config/inbox-result-targets"
+  mkdir -p "$home/fakebin"
+  cat > "$home/fakebin/hermes" <<'HERMES'
+#!/usr/bin/env bash
+printf called > "$FM_HERMES_CALLED"
+printf '{"success":true,"message_id":"chat-wide-message"}\n'
+HERMES
+  chmod +x "$home/fakebin/hermes"
+  printf 'approved chat result\n' > "$home/summary.txt"
+  HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+    home_env "$home" "$RESULT" publish --note-id "$id" --status completed \
+      --summary-file "$home/summary.txt" >/dev/null \
+    || fail "the shipped adapter must deliver a thread of the chat-wide approved chat"
+  assert_present "$home/hermes.called" \
+    "chat-wide delivery must reach Hermes"
+  assert_present "$home/state/inbox-results/$id.receipt.json" \
+    "chat-wide delivery must persist a receipt"
+
+  attempt=0
+  for target in 'hermes:telegram:-1001234567891:17585' \
+      'hermes:discord:-1001234567890:17585' "$threadless"; do
+    attempt=$((attempt + 1))
+    payload="$home/reject.$attempt.result.json"
+    jq -n --arg target "$target" --arg id "chat-wide-reject-$attempt" \
+      '{schema:"firstmate.inbox-result.v1", note_id:$id, request_note_id:$id,
+        correlation_id:$id, reply_target:$target, status:"completed",
+        summary:"rejected", artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
+      > "$payload"
+    rm -f "$home/hermes.called"
+    if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+        home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" \
+        --target "$target" --idempotency-key "chat-wide-reject-$attempt" \
+        --payload-file "$payload" >"$home/adapter.$attempt.out" 2>"$home/adapter.$attempt.err"; then
+      fail "the shipped adapter must refuse $target outside the approved threads"
+    fi
+    assert_grep 'reply target is not authorized' "$home/adapter.$attempt.err" \
+      "the shipped adapter must refuse $target at authorization"
+    assert_absent "$home/hermes.called" \
+      "the shipped adapter must not reach Hermes for $target"
+  done
+
+  printf '%s\n' "$threadless" >> "$home/config/inbox-result-targets"
+  id=$(home_env "$home" "$INBOX" note --correlation-id exact-threadless \
+    --reply-target "$threadless" "exact threadless approval" | sed 's/^noted //') \
+    || fail "an exact entry must authorize a threadless target"
+  HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+    home_env "$home" "$RESULT" publish --note-id "$id" --status completed \
+      --summary-file "$home/summary.txt" >/dev/null \
+    || fail "the shipped adapter must deliver to an exactly approved threadless target"
+  assert_present "$home/hermes.called" \
+    "exact threadless approval must reach Hermes"
+  assert_present "$home/state/inbox-results/$id.receipt.json" \
+    "exact threadless delivery must persist a receipt"
+  pass "chat-wide entries authorize one chat across intake and delivery"
+}
+
+test_allowlist_rejects_nul_bytes() {
+  local home allowlist id payload format out
+  home="$TMP_ROOT/binary-allowlist"
+  setup_home "$home"
+  allowlist="$home/config/inbox-result-targets"
+  printf '%s' "$TARGET" > "$allowlist"
+  id=$(new_linked_note "$home" binary-allowlist) \
+    || fail "an exact entry without a final newline must still authorize"
+  printf 'Approved before the allowlist changed.\n' > "$home/summary.txt"
+  home_env "$home" "$RESULT" publish --note-id "$id" --status completed \
+    --summary-file "$home/summary.txt" --no-deliver >/dev/null \
+    || fail "the approved note must produce a durable result"
+  payload="$home/state/inbox-results/$id.result.json"
+  write_recording_hermes "$home"
+
+  for format in exact chat-wide; do
+    case "$format" in
+      exact) printf 'hermes:\000telegram:-1001234567890:77\n' > "$allowlist" ;;
+      chat-wide) printf 'hermes:telegram:-1001234567890:\000*\n' > "$allowlist" ;;
+    esac
+    if home_env "$home" "$INBOX" note --reply-target "$TARGET" \
+        --correlation-id malformed-approval "refused note" >"$home/intake.out" 2>"$home/intake.err"; then
+      fail "intake must reject NUL in the $format allowlist"
+    fi
+    assert_grep 'reply target is not authorized' "$home/intake.err" \
+      "intake must refuse malformed allowlist bytes at authorization"
+    if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+        home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" \
+        --target "$TARGET" --idempotency-key "$id" --payload-file "$payload" \
+        >"$home/adapter.out" 2>"$home/adapter.err"; then
+      fail "the adapter must reject NUL in the $format allowlist"
+    fi
+    assert_grep 'reply target is not authorized' "$home/adapter.err" \
+      "the adapter must refuse malformed allowlist bytes at authorization"
+  done
+
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+      home_env "$home" "$RESULT" deliver --note-id "$id" >"$home/delivery.out" 2>"$home/delivery.err"; then
+    fail "durable delivery must reject a malformed allowlist"
+  fi
+  assert_grep 'reply target is not authorized' "$home/delivery.err" \
+    "durable delivery must refuse malformed bytes at authorization"
+  assert_absent "$home/hermes.called" "a malformed allowlist must not reach Hermes"
+
+  printf '# corrupted\000 comment\n%s\n' "$TARGET" > "$allowlist"
+  out=$(home_env "$home" "$INBOX" note --reply-target "$TARGET" \
+    --correlation-id valid-approval "accepted note") \
+    || fail "a valid approval after a NUL-bearing comment must authorize intake"
+  jq -e --arg target "$TARGET" '.reply_target == $target' \
+    "$home/state/inbox/${out#noted }.note" >/dev/null \
+    || fail "the valid approval must authorize a linked note"
+  HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+    home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" \
+    --target "$TARGET" --idempotency-key "$id" --payload-file "$payload" >/dev/null \
+    || fail "a valid approval after a NUL-bearing comment must authorize the adapter"
+  assert_present "$home/hermes.called" "the adapter must reach Hermes"
+  rm -f "$home/hermes.called"
+  HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+    home_env "$home" "$RESULT" retry --note-id "$id" --force >/dev/null \
+    || fail "a valid approval after a NUL-bearing comment must authorize durable delivery"
+  assert_present "$home/hermes.called" "durable delivery must reach Hermes"
+  pass "a NUL byte invalidates only its own allowlist line"
 }
 
 test_publish_deliver_and_duplicate_suppression() {
@@ -533,19 +731,17 @@ test_shipped_hermes_adapter_enforces_target_allowlist() {
   payload="$home/result.json"
   jq -n --arg target 'hermes:telegram:-999:1' \
     '{schema:"firstmate.inbox-result.v1", note_id:"allowlist-1", request_note_id:"allowlist-1",
-      correlation_id:"allowlist-1", reply_target:$target, status:"completed", summary:"no", artifacts:[]}' \
+      correlation_id:"allowlist-1", reply_target:$target, status:"completed", summary:"no",
+      artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
     > "$payload"
-  mkdir -p "$home/fakebin"
-  cat > "$home/fakebin/hermes" <<'HERMES'
-#!/usr/bin/env bash
-printf called > "$FM_HERMES_CALLED"
-HERMES
-  chmod +x "$home/fakebin/hermes"
-  if FM_HOME="$home" HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
-      "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target 'hermes:telegram:-999:1' \
+  write_recording_hermes "$home"
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target 'hermes:telegram:-999:1' \
       --idempotency-key allowlist-1 --payload-file "$payload" >/dev/null 2>"$home/adapter.err"; then
     fail "direct Hermes adapter calls must enforce the target allowlist"
   fi
+  assert_grep 'reply target is not authorized' "$home/adapter.err" \
+    "the adapter must reject the target at authorization"
   assert_absent "$home/called" "unauthorized direct adapter calls must not reach Hermes"
   pass "direct Hermes adapter calls enforce target authorization"
 }
@@ -573,22 +769,19 @@ test_custom_adapter_rejects_symlinked_parent() {
 }
 
 test_shipped_hermes_adapter_rejects_payload_target_mismatch() {
-  local home payload
+  local home payload other_target='hermes:telegram:-999:1'
   home="$TMP_ROOT/hermes-adapter-payload-target"
   setup_home "$home"
+  printf '%s\n' "$other_target" >> "$home/config/inbox-result-targets"
   payload="$home/result.json"
-  jq -n --arg target 'hermes:telegram:-999:1' \
+  jq -n --arg target "$other_target" \
     '{schema:"firstmate.inbox-result.v1", note_id:"payload-target-1", request_note_id:"payload-target-1",
-      correlation_id:"payload-target-1", reply_target:$target, status:"completed", summary:"no", artifacts:[]}' \
+      correlation_id:"payload-target-1", reply_target:$target, status:"completed", summary:"no",
+      artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
     > "$payload"
-  mkdir -p "$home/fakebin"
-  cat > "$home/fakebin/hermes" <<'HERMES'
-#!/usr/bin/env bash
-printf called > "$FM_HERMES_CALLED"
-HERMES
-  chmod +x "$home/fakebin/hermes"
-  if FM_HOME="$home" HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
-      "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
+  write_recording_hermes "$home"
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key payload-target-1 --payload-file "$payload" >/dev/null 2>"$home/adapter.err"; then
     fail "adapter must reject payloads targeting a different Hermes session"
   fi
@@ -605,17 +798,13 @@ test_shipped_hermes_adapter_rejects_symlinked_payload_parent() {
   payload="$outside/result.json"
   jq -n --arg target "$TARGET" \
     '{schema:"firstmate.inbox-result.v1", note_id:"payload-parent-1", request_note_id:"payload-parent-1",
-      correlation_id:"payload-parent-1", reply_target:$target, status:"completed", summary:"no", artifacts:[]}' \
+      correlation_id:"payload-parent-1", reply_target:$target, status:"completed", summary:"no",
+      artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
     > "$payload"
   ln -s "$outside" "$home/payload-link"
-  mkdir -p "$home/fakebin"
-  cat > "$home/fakebin/hermes" <<'HERMES'
-#!/usr/bin/env bash
-printf called > "$FM_HERMES_CALLED"
-HERMES
-  chmod +x "$home/fakebin/hermes"
-  if FM_HOME="$home" HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
-      "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
+  write_recording_hermes "$home"
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key payload-parent-1 --payload-file "$home/payload-link/result.json" \
       >/dev/null 2>"$home/adapter.err"; then
     fail "adapter must reject payloads under symlinked parents"
@@ -660,12 +849,18 @@ test_allowlist_parent_symlink_fails_closed() {
   payload="$home/result.json"
   jq -n --arg target "$TARGET" \
     '{schema:"firstmate.inbox-result.v1", note_id:"allowlist-parent-1", request_note_id:"allowlist-parent-1",
-      correlation_id:"allowlist-parent-1", reply_target:$target, status:"completed", summary:"no", artifacts:[]}' \
+      correlation_id:"allowlist-parent-1", reply_target:$target, status:"completed", summary:"no",
+      artifacts:[], created_at:"2026-01-01T00:00:00Z"}' \
     > "$payload"
-  if FM_HOME="$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
+  write_recording_hermes "$home"
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key allowlist-parent-1 --payload-file "$payload" >/dev/null 2>"$home/allowlist.err"; then
     fail "allowlists under symlinked parents must be rejected"
   fi
+  assert_grep 'reply target is not authorized' "$home/allowlist.err" \
+    "the adapter must reject a symlinked allowlist at authorization"
+  assert_absent "$home/called" "a symlinked allowlist must not permit delivery"
   pass "allowlist parent symlinks fail closed"
 }
 
@@ -719,14 +914,9 @@ test_standalone_adapter_rejects_malformed_envelope() {
       correlation_id:"adapter-envelope-1", reply_target:$target, status:"completed", summary:"no",
       artifacts:[], created_at:"2026-99-99T99:99:99Z"}' \
     > "$payload"
-  mkdir -p "$home/fakebin"
-  cat > "$home/fakebin/hermes" <<'HERMES'
-#!/usr/bin/env bash
-printf called > "$FM_HERMES_CALLED"
-HERMES
-  chmod +x "$home/fakebin/hermes"
-  if FM_HOME="$home" HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
-      "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
+  write_recording_hermes "$home"
+  if HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/called" \
+      home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" --target "$TARGET" \
       --idempotency-key adapter-envelope-1 --payload-file "$payload" >/dev/null 2>"$home/adapter.err"; then
     fail "standalone adapter must reject malformed envelopes"
   fi
@@ -892,6 +1082,8 @@ test_ownerless_delivery_lock_fails_closed() {
 
 test_reply_metadata_and_plain_compatibility
 test_malformed_and_unauthorized_targets_fail_closed
+test_chat_wide_target_authorization
+test_allowlist_rejects_nul_bytes
 test_publish_deliver_and_duplicate_suppression
 test_restart_recovery_from_pending
 test_definite_failure_and_retry

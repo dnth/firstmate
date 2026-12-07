@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Shared validation for trusted-local inbox reply metadata and result delivery.
 # This file is sourced; callers own error reporting and process exits.
+# Reply targets are authorized by an exact target line, or by a chat-wide
+# `hermes:<platform>:<chat>:*` line for threaded targets in exactly that chat.
+# See docs/configuration.md for the allowlist setup and scope.
 
 FM_INBOX_CONFIG="${FM_CONFIG_OVERRIDE:-${FM_HOME:-$HOME/.firstmate}/config}"
 FM_INBOX_RESULT_TARGETS_FILE="${FM_INBOX_RESULT_TARGETS_FILE:-$FM_INBOX_CONFIG/inbox-result-targets}"
@@ -63,8 +66,11 @@ fm_inbox_private_regular_file() { # <path> [mode]
 }
 
 fm_inbox_reply_target_authorized() {
-  local target=$1 line fd fd_identity path_identity
+  local target=$1 line fd fd_identity path_identity contents wildcard_entry=''
   fm_inbox_valid_reply_target "$target" || return 1
+  if [[ "$target" == hermes:*:*:* ]]; then
+    wildcard_entry="${target%:*}:*"
+  fi
   fm_inbox_private_regular_file "$FM_INBOX_RESULT_TARGETS_FILE" 600 || return 1
   exec {fd}<"$FM_INBOX_RESULT_TARGETS_FILE" || return 1
   fm_inbox_private_regular_file "$FM_INBOX_RESULT_TARGETS_FILE" 600 || {
@@ -79,14 +85,17 @@ fm_inbox_reply_target_authorized() {
     path_identity=$(stat -L -c '%d:%i' "$FM_INBOX_RESULT_TARGETS_FILE") || { exec {fd}<&-; return 1; }
   fi
   [ "$fd_identity" = "$path_identity" ] || { exec {fd}<&-; return 1; }
-  while IFS= read -r line || [ -n "$line" ]; do
+  contents=$(LC_ALL=C tr '\000' '\001' <&"$fd") || {
+    exec {fd}<&-
+    return 1
+  }
+  exec {fd}<&-
+  while IFS= read -r line; do
     case "$line" in ''|'#'*) continue ;; esac
-    if [ "$line" = "$target" ]; then
-      exec {fd}<&-
+    if [ "$line" = "$target" ] || [ "$line" = "$wildcard_entry" ]; then
       return 0
     fi
-  done <&$fd
-  exec {fd}<&-
+  done <<< "$contents"
   return 1
 }
 

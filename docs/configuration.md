@@ -866,27 +866,57 @@ See [verification/public-followup.md](verification/public-followup.md) for the c
 
 ## Trusted-local inbox results (config/inbox-result-targets)
 
-The trusted-local inbox remains plain ingress unless a sender explicitly supplies both `--reply-target` and `--correlation-id`.
-A linked note is one mode-0600, versioned JSON record; legacy notes without those options remain plain text and keep the existing list, drain, and acknowledgement behavior.
+To request a reply, start the `note` arguments with `--reply-target` and `--correlation-id` and their values, in either order.
+The correlation ID is read as a value even if it is spelled `--reply-target` or `--correlation-id`.
+An authorized, well-formed pair creates a mode-0600, versioned JSON record using the remaining arguments as message text, even when they look like reply flags.
+A well-formed pair with an unapproved target fails before writing a note and reports `reply target is not authorized: <target>; ask the captain to approve it`.
+A leading reply flag with an empty supplied value, or the same flag in both leading option positions, also fails before writing a note.
+Other malformed pairs and ordinary messages are stored as plain text.
+Put `--` before a plain message to skip reply option parsing.
 
 Reply targets use `hermes:<platform>:<chat>[:<thread>]`.
 The Hermes sender should derive the target from its current session origin.
 For example, a Telegram topic session uses `hermes:telegram:-1001234567890:17585`.
-Firstmate accepts a target only when the exact string appears on a non-comment line in `config/inbox-result-targets`, which must be a regular, non-symlink, mode-0600 file:
+Firstmate accepts a target when it exactly matches a non-comment line in `config/inbox-result-targets`, or when a line of the form `hermes:<platform>:<chat>:*` matches a threaded target's platform and chat.
+Threadless targets require their own exact entries.
+The chat-wide form authorizes every thread of exactly that one chat and nothing else; a bare `*`, a platform-wide entry such as `hermes:telegram:*`, and a partial chat id never match.
+The file must be a regular, non-symlink, mode-0600 file.
+If it does not exist, create it from the Firstmate home.
 
 ```sh
 install -m 0600 /dev/null config/inbox-result-targets
-printf '%s\n' 'hermes:telegram:-1001234567890:17585' \
-  >> config/inbox-result-targets
+```
 
+Choose one of the following approvals.
+
+**Approve one thread**
+
+```sh
+printf '\n%s\n' 'hermes:telegram:-1001234567890:17585' \
+  >> config/inbox-result-targets
+```
+
+**Approve every thread in this chat**
+
+```sh
+printf '\n%s\n' 'hermes:telegram:-1001234567890:*' \
+  >> config/inbox-result-targets
+```
+
+Submit the note after the target has been approved.
+
+```sh
 bin/fm-inbox.sh note \
   --reply-target 'hermes:telegram:-1001234567890:17585' \
   --correlation-id 'request-42' \
   'Run the brief at /absolute/path/to/brief.md'
 ```
 
-The exact allowlist is the local cross-session authority boundary.
-Missing, unreadable, comments-only, wrong-mode, symlinked, malformed, or non-matching files deny the target.
+Drain prints the linked note's exact `bin/fm-inbox-result.sh publish --note-id <note-id> --status completed --summary-file <path>` command next to the acknowledgement hint, so the handler does not build a result record by hand.
+
+The allowlist is the local cross-session authority boundary.
+Missing, unreadable, comments-only, wrong-mode, symlinked, or non-matching files deny the target.
+A NUL byte invalidates only the line that contains it.
 The same check runs again immediately before delivery, so revocation prevents a queued result from being sent without deleting that result.
 
 Firstmate publishes one immutable result per note id.
