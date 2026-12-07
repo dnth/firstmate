@@ -322,6 +322,16 @@ An inherited `data/captain-shared.md` counts in a secondmate's total but remains
 The internal `/stow` skill curates only the editable local files in that case and reports the primary-owned shared file as a concrete exception if it alone exceeds the budget.
 The helper's header owns exact parsing, publication, and report output mechanics.
 
+## Lane capacity (config/lane-capacity)
+
+The optional local, gitignored `config/lane-capacity` file holds one non-negative integer: how many ship and scout lanes this home should run at once.
+`bin/fm-capacity.sh` reads it to report how many lanes are open for queued work, alongside running lanes, 1-, 5-, and 15-minute load against logical cores, free memory, free disk, running `ifc-qa-*` QA stacks, and the UTC time of the reading.
+With the file absent the report prints counts and host figures only, never invents a target, and never advises holding dispatch; a malformed value is reported as invalid rather than guessed.
+Persistent secondmates hold no lane.
+The report adds one row per remote second mate, read on that host through `bin/fm-on.sh` within a short bound, or an explicit `unreachable` row, and `bin/fm-spawn.sh` prints this host's line after every spawn under its own short bound, so a slow or failed reading never blocks or fails the spawn.
+The file is a per-machine choice and is not inherited by secondmate homes.
+The script's header owns the output line, the host-constraint thresholds, the remote timeout, and the probe fallbacks.
+
 ## Secondmate routes (data/secondmates.md)
 
 Persistent secondmate routes live locally in `data/secondmates.md`.

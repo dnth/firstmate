@@ -6253,3 +6253,21 @@ SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"
 DEVIN_CONFIG_PATH=
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT"
+
+# Best-effort dispatch evidence: one fresh capacity line for this host beside
+# the spawn (bin/fm-capacity.sh owns the line). The spawn has already
+# committed, so the read is bounded and its failure is reported, never fatal.
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
+SPAWN_CAPACITY_RC=0
+SPAWN_CAPACITY_OUT=$(fm_run_timed 3 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+  FM_CONFIG_OVERRIDE="$CONFIG" FM_DATA_OVERRIDE="$DATA" \
+  "$SCRIPT_DIR/fm-capacity.sh" --local 2>/dev/null </dev/null) || SPAWN_CAPACITY_RC=$?
+SPAWN_CAPACITY_LINE=$(printf '%s\n' "$SPAWN_CAPACITY_OUT" | sed -n '/^capacity: /{p;q;}')
+if [ -n "$SPAWN_CAPACITY_LINE" ]; then
+  printf '%s\n' "$SPAWN_CAPACITY_LINE"
+elif fm_timed_out "$SPAWN_CAPACITY_RC"; then
+  echo "capacity: unavailable (no answer within 3s)"
+else
+  echo "capacity: unavailable (exit $SPAWN_CAPACITY_RC)"
+fi

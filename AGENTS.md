@@ -385,6 +385,7 @@ When the automatic transition gate applies, dispatch and completion move the ite
 After every board-changing event - including dispatch, close, decision, successful teardown, and merge-wake reconciliation - run `bin/fm-todo-project.sh --emit` and re-initialize the session todo from its output.
 In an OMP primary session `.omp/extensions/fm-fleet-hooks.ts` also offers each changed projection at turn end, so that re-initialization arrives as one injected instruction carrying the `--emit` list; elsewhere, and for any board change it missed, this manual step still applies.
 Re-evaluate queued work after every teardown and heartbeat, dispatching items only when dependencies and time gates have cleared.
+For that re-evaluation and any claim about host load, run `bin/fm-capacity.sh` for a fresh, timestamped reading of this host and each remote second mate rather than repeating an earlier one.
 
 `.tasks.toml`, `docs/configuration.md`, and current `tasks-axi --help` own the backlog schema, compatibility, retention, and routine command syntax.
 Use compatible `tasks-axi` when the configured backend selects it, always through `bin/fm-tasks-axi.sh` so the call reaches this home's backlog from any directory, and the documented manual path otherwise; keep only the configured recent Done entries.

@@ -410,6 +410,7 @@ tests/fm-bootstrap.test.sh 68642
 tests/fm-busy-adapter-wiring.test.sh 18485
 tests/fm-busy-state.test.sh 3618
 tests/fm-calm-pi-extension.test.sh 559
+tests/fm-capacity.test.sh 4635
 tests/fm-check-unregister.test.sh 497
 tests/fm-classify-decision-key.test.sh 732
 tests/fm-claude-stop-autoarm-live-e2e.test.sh 19

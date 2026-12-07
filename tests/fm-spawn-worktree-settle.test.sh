@@ -426,6 +426,50 @@ test_sandbox_marker_refusal_removes_endpoint() {
   pass "sandbox marker refusal removes the endpoint before agent launch"
 }
 
+# Spawn prints one fresh capacity line for its home right after the success
+# line, and a hung or failing capacity read can neither block nor fail a spawn
+# that has already committed. Driven at the real boundary: a df that never
+# answers hangs bin/fm-capacity.sh, and a zero remote bound makes it refuse.
+test_spawn_prints_bounded_capacity_line() {
+  local rec id out status start elapsed line_after
+  id=capacity-line-z9
+  rec=$(make_settle_case capacity-line "$id" 0)
+  read_settle_record "$rec"
+  out=$(run_settle_spawn "$id")
+  status=$?
+  expect_code 0 "$status" "spawn with a healthy capacity read"
+  line_after=$(printf '%s\n' "$out" | awk -v want="spawned $id " 'found {print; exit} index($0, want) == 1 {found = 1}')
+  assert_contains "$line_after" 'capacity: free_lanes=unknown reason=no-target lanes=1 target=none secondmates=0 ' \
+    "spawn must follow its success line with this home's capacity line, counting the new lane"
+
+  id=capacity-hung-z10
+  rec=$(make_settle_case capacity-hung "$id" 0)
+  read_settle_record "$rec"
+  printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$FAKEBIN_DIR/df"
+  chmod +x "$FAKEBIN_DIR/df"
+  start=$(date +%s)
+  out=$(run_settle_spawn "$id")
+  status=$?
+  elapsed=$(( $(date +%s) - start ))
+  expect_code 0 "$status" "a hung capacity read must not fail the spawn"
+  assert_contains "$out" "spawned $id " "a hung capacity read must not hide the spawn's success"
+  assert_contains "$out" 'capacity: unavailable (no answer within 3s)' "a hung capacity read must be reported"
+  [ "$elapsed" -le 15 ] || fail "a hung capacity read held the spawn for ${elapsed}s"
+  assert_present "$HOME_DIR/state/$id.meta" "a hung capacity read lost the spawn's record"
+
+  id=capacity-failed-z11
+  rec=$(make_settle_case capacity-failed "$id" 0)
+  read_settle_record "$rec"
+  export FM_CAPACITY_REMOTE_TIMEOUT=0
+  out=$(run_settle_spawn "$id")
+  status=$?
+  unset FM_CAPACITY_REMOTE_TIMEOUT
+  expect_code 0 "$status" "a failing capacity read must not fail the spawn"
+  assert_contains "$out" 'capacity: unavailable (exit 2)' "a failing capacity read must be reported"
+  assert_present "$HOME_DIR/state/$id.meta" "a failing capacity read lost the spawn's record"
+  pass "spawn prints a bounded capacity line and never blocks or fails on it"
+}
+
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_sleep
 test_spawn_refuses_secondmate_marked_worktree
@@ -435,5 +479,6 @@ test_ship_relaunch_reuses_recorded_worktree_without_project_positional
 test_ship_relaunch_restores_recorded_profile_without_flags
 test_ship_relaunch_refuses_raw_worktree_command
 test_ship_relaunch_refuses_active_tmux_endpoint
+test_spawn_prints_bounded_capacity_line
 
 echo "# all fm-spawn-worktree-settle tests passed"
