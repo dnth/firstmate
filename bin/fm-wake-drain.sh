@@ -3,7 +3,9 @@
 # consume, and the folded OPEN DECISIONS and unread informational-status
 # sections, fail closed if that presentation cannot complete, optionally
 # acknowledge handled records, annotate every unread line for validated signal
-# status keys, then assert liveness.
+# status keys, then assert liveness. A main presentation also records the rows
+# its WAKE_ACK_REQUIRED line covers, bound to the session lock, so the guard
+# reports them as awaiting acknowledgement rather than as undrained.
 #
 # Usage:
 #   fm-wake-drain.sh
@@ -106,6 +108,13 @@ ELIGIBLE_ROWS_FILE="$STATE/.branch-eligible-rows"
 ELIGIBLE_STATUS_FILE="$STATE/.branch-eligible-status"
 ELIGIBLE_OWNER_FILE="$STATE/.branch-eligible-owner"
 MAIN_ROWS_FILE="$STATE/.main-eligible-rows"
+# The rows main was actually shown with their WAKE_ACK_REQUIRED line, and the
+# session-lock stamp of the session that saw them (fm_wake_main_session_stamp).
+# bin/fm-guard.sh reports these as awaiting acknowledgement instead of telling
+# main to drain them again. Written for every main presentation, scoped or not,
+# and never read by decide_scoped_locked, so they do not engage actor scoping.
+MAIN_PRESENTED_FILE="$STATE/.main-presented-rows"
+MAIN_PRESENTED_SESSION_FILE="$STATE/.main-presented-session"
 SCOPED=false
 
 rows_file_valid() { fm_wake_grant_rows_valid "$1"; }
@@ -196,6 +205,29 @@ claim_main_rows_locked() {
   DRAIN_TMP=
 }
 
+# record_main_presented_rows_locked: after main's WAKE_ACK_REQUIRED line is
+# printed, record the rows it covered as presented to the current session: the
+# claimed set when scoped, every consumable queued row otherwise. Until then
+# nothing proves main saw them, so the guard keeps its drain warning. The
+# session stamp is written first, so a record never pairs these rows with an
+# earlier session's stamp; a failure removes the rows record for the same
+# reason.
+record_main_presented_rows_locked() {
+  local claimed=''
+  [ "$SCOPED" != true ] || claimed=$MAIN_ROWS_FILE
+  DRAIN_TMP=$(mktemp "$STATE/.main-presented-session.tmp.XXXXXX") || return 1
+  fm_wake_main_session_stamp > "$DRAIN_TMP" || return 1
+  chmod 0600 "$DRAIN_TMP" || return 1
+  _fm_atomic_replace "$DRAIN_TMP" "$MAIN_PRESENTED_SESSION_FILE" || return 1
+  DRAIN_TMP=$(mktemp "$STATE/.main-presented-rows.tmp.XXXXXX") || return 1
+  awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$claimed" '
+    BEGIN { if (seqs != "") while ((getline line < seqs) > 0) keep[line] = 1 }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && $2 <= cutoff && (seqs == "" || ($2 in keep)) { print $2 }
+  ' "$FM_WAKE_QUEUE" | LC_ALL=C sort -n -u > "$DRAIN_TMP" || return 1
+  write_rows_file_locked "$MAIN_PRESENTED_FILE" "$DRAIN_TMP" || return 1
+  DRAIN_TMP=
+}
+
 consume_actor_rows_locked() { # <rows-file> <cutoff>
   local rows=$1 cutoff=$2
   if [ ! -e "$rows" ] && [ ! -L "$rows" ]; then
@@ -276,7 +308,7 @@ esac
 # persistent-watcher models, the guard also requires the live identity-matched
 # watcher. Never let a guard hiccup change the drain's exit status.
 assert_watcher_liveness() {
-  "$SCRIPT_DIR/fm-guard.sh" || true
+  FM_GUARD_CALLER=wake-drain "$SCRIPT_DIR/fm-guard.sh" || true
 }
 
 # Print still-unread informational status lines (note: answers and pending-reply
@@ -938,6 +970,12 @@ if [ -n "$ACK_THROUGH" ]; then
       consume_actor_rows_locked "$MAIN_ROWS_FILE" "$ACK_THROUGH" || exit 1
     fi
   fi
+  # Acknowledged rows no longer await acknowledgement. A stale entry left by a
+  # failed trim names no queued row, so it never counts; it is not worth
+  # failing an acknowledgement that already consumed the queue.
+  if [ "$ACTOR" = main ]; then
+    consume_actor_rows_locked "$MAIN_PRESENTED_FILE" "$ACK_THROUGH" || rm -f -- "$MAIN_PRESENTED_FILE" || true
+  fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
   if [ "$ACK_REMOVED" -eq 0 ] && [ "$PRESENTED_MAX" -gt "$ACK_THROUGH" ]; then
@@ -1075,10 +1113,15 @@ case "$RECOVERY_MARKER_TOKEN" in
   pending:*|announced:*|acked:*) ;;
   *) echo "wake drain: durable wakes have no recovery generation" >&2; exit 1 ;;
 esac
+# Record main's rows as presented only once their acknowledgement line is out,
+# still under the queue lock so the record matches the rows that line covers;
+# a failed print or record only keeps the guard on its ordinary drain warning.
+if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
+  "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2 && [ "$ACTOR" = main ]; then
+  record_main_presented_rows_locked || rm -f -- "$MAIN_PRESENTED_FILE" || true
+fi
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
-printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
-  "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2
 
 (print_status_presentation "$RAW_ROWS") || {
   echo "wake drain: status could not be presented safely" >&2

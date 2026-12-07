@@ -106,6 +106,7 @@ state/               volatile runtime signals; gitignored
   public-followup/   generated private transport for promised public replies: commitment registrations, typed terminal-result inbox, accepted/rejected ledgers (AGENTS.md section 14; bin/fm-public-followup.sh)
   x-poll.error x-poll.claim-error  generated X-mode relay and offer-claim diagnostic dedupe markers
   .wake-queue        durable queued wakes retained until post-handling acknowledgement: epoch<TAB>seq<TAB>kind<TAB>key<TAB>payload
+  .main-presented-rows .main-presented-session  rows main was shown with their WAKE_ACK_REQUIRED line and the session-lock stamp of the session that saw them, written by fm-wake-drain.sh and trimmed by its acknowledgement; docs/watcher-continuity.md "Presented rows awaiting acknowledgement" owns the contract; never touch
   .watcher-down      private generation-bound recovery state coupling watcher downtime, durable wake presentation, and post-handling acknowledgement; never touch
   .watcher-down.resurface  private unacknowledged-announcement streak sidecar ("count<TAB>first-unacked-epoch<TAB>surfaced") bounding and deduplicating the downtime resurface; deleted by the generation-bound acknowledgement; never touch
   .omp-primary-extension-loaded  this home's OMP primary adapter identity marker; published by the adapter, validated by fm-session-start.sh, never hand-edited (docs/configuration.md "Harness support")

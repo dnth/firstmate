@@ -2,8 +2,8 @@
 # Watcher liveness and worktree-tangle guard, called by supervision scripts, by
 # fm-wake-drain.sh after it presents queued wakes, and by fm-session-start.sh in
 # read-only advisory mode whenever session-lock ownership was not verified.
-# Presented records stay queued until their post-handling acknowledgement, so the
-# queued-wakes warning below can still fire during the handling turn itself.
+# Presented records stay queued until their post-handling acknowledgement; the
+# guard reports those as awaiting that acknowledgement, not as undrained.
 # First, always warn if the firstmate primary checkout (FM_ROOT) is on a named
 # non-default branch, because that means firstmate-on-itself work landed in the
 # primary instead of an isolated worktree.
@@ -27,7 +27,11 @@
 # wake and the next supervision resume) stays inside the grace window and stays
 # silent. The queued-wakes warning counts only the rows the calling actor can
 # itself present or retire (fm_wake_actor_pending_count), so it is never an
-# instruction to run a drain with nothing to present. A row reserved by a live
+# instruction to run a drain with nothing to present. Rows main already
+# presented to this session and has not yet acknowledged
+# (fm_wake_main_presented_count) are reported as awaiting the WAKE_ACK_REQUIRED
+# command instead, and not at all when the drain itself is the caller
+# (FM_GUARD_CALLER=wake-drain). A row reserved by a live
 # supervision-branch grant is never a drain instruction for main; instead of
 # going silent about a visibly non-empty queue, main gets a distinct advisory
 # naming the branch as the holder and saying not to drain those rows.
@@ -203,9 +207,24 @@ fi
 # fm-wake-lib.sh owns that per-actor classification. A non-empty queue with
 # nothing for main is the branch-held case: keep the raw pending signal visible
 # there as its own advisory rather than dropping it.
+# Rows main already presented to this session and has not yet acknowledged are
+# not undrained: telling main to drain them contradicts the WAKE_ACK_REQUIRED
+# line it holds, and a drain would only present them again. When every
+# main-pending row is such a row, report that they await acknowledgement
+# instead; any row that arrived after the presentation keeps the drain warning.
+queue_presented=0
 if [ -s "$FM_WAKE_QUEUE" ]; then
-  if [ "$(fm_wake_actor_pending_count "$GUARD_ACTOR")" -gt 0 ]; then
+  queue_actor_pending=$(fm_wake_actor_pending_count "$GUARD_ACTOR")
+  if [ "$queue_actor_pending" -gt 0 ]; then
     queue_pending=true
+    if [ "$GUARD_ACTOR" != branch ] && [ "$READ_ONLY" -ne 1 ]; then
+      queue_presented=$(fm_wake_main_presented_count)
+      if [ "$queue_presented" -ge "$queue_actor_pending" ]; then
+        queue_pending=false
+      else
+        queue_presented=0
+      fi
+    fi
   elif [ "$GUARD_ACTOR" != branch ] && [ "$(fm_wake_actor_pending_count branch)" -gt 0 ]; then
     queue_branch_held=true
   fi
@@ -286,6 +305,9 @@ if "$queue_pending"; then
   elif [ "$GUARD_ACTOR" != branch ]; then
     echo "WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else." >&2
   fi
+elif [ "$queue_presented" -gt 0 ]; then
+  [ "${FM_GUARD_CALLER:-}" = wake-drain ] \
+    || echo "NOTICE: $queue_presented presented wake row(s) await acknowledgement - finish handling them, then run the WAKE_ACK_REQUIRED command the drain printed; if this conversation did not see them, run bin/fm-wake-drain.sh to present them again." >&2
 elif "$queue_branch_held"; then
   echo "NOTICE: wake rows held by the live supervision branch - it presents and acknowledges them; do not drain them from here." >&2
 fi
