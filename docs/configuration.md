@@ -866,13 +866,13 @@ See [verification/public-followup.md](verification/public-followup.md) for the c
 
 ## Trusted-local inbox results (config/inbox-result-targets)
 
-The trusted-local inbox remains plain ingress unless a sender explicitly supplies both `--reply-target` and `--correlation-id`.
-A well-formed pair whose target is not authorized is refused at note time with `reply target is not authorized: <target>; ask the captain to approve it`, and no note is written, so a sender never believes a reply channel exists when it does not.
-Reply options form a leading pair in either order, with distinct flag names and nonempty values.
-Repeated names or empty values in the leading pair are refused without writing a note.
-The rest of the arguments are message text, even when they look like reply flags.
-Other malformed flag pairs and ordinary messages keep the legacy plain-text behavior.
-A linked note is one mode-0600, versioned JSON record; legacy notes without those options remain plain text and keep the existing list, drain, and acknowledgement behavior.
+To request a reply, start the `note` arguments with `--reply-target` and `--correlation-id` and their values, in either order.
+The correlation ID is read as a value even if it is spelled `--reply-target` or `--correlation-id`.
+An authorized, well-formed pair creates a mode-0600, versioned JSON record using the remaining arguments as message text, even when they look like reply flags.
+A well-formed pair with an unapproved target fails before writing a note and reports `reply target is not authorized: <target>; ask the captain to approve it`.
+A leading reply flag with an empty supplied value, or the same flag in both leading option positions, also fails before writing a note.
+Other malformed pairs and ordinary messages are stored as plain text.
+Put `--` before a plain message to skip reply option parsing.
 
 Reply targets use `hermes:<platform>:<chat>[:<thread>]`.
 The Hermes sender should derive the target from its current session origin.
