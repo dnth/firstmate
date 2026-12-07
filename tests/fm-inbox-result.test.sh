@@ -276,7 +276,7 @@ HERMES
 }
 
 test_allowlist_rejects_nul_bytes() {
-  local home allowlist id payload format
+  local home allowlist id payload format out
   home="$TMP_ROOT/binary-allowlist"
   setup_home "$home"
   allowlist="$home/config/inbox-result-targets"
@@ -290,11 +290,10 @@ test_allowlist_rejects_nul_bytes() {
   payload="$home/state/inbox-results/$id.result.json"
   write_recording_hermes "$home"
 
-  for format in exact chat-wide unrelated-line; do
+  for format in exact chat-wide; do
     case "$format" in
       exact) printf 'hermes:\000telegram:-1001234567890:77\n' > "$allowlist" ;;
       chat-wide) printf 'hermes:telegram:-1001234567890:\000*\n' > "$allowlist" ;;
-      unrelated-line) printf '%s\n# corrupted\000 comment\n' "$TARGET" > "$allowlist" ;;
     esac
     if home_env "$home" "$INBOX" note --reply-target "$TARGET" \
         --correlation-id malformed-approval "refused note" >"$home/intake.out" 2>"$home/intake.err"; then
@@ -319,7 +318,25 @@ test_allowlist_rejects_nul_bytes() {
   assert_grep 'reply target is not authorized' "$home/delivery.err" \
     "durable delivery must refuse malformed bytes at authorization"
   assert_absent "$home/hermes.called" "a malformed allowlist must not reach Hermes"
-  pass "intake and delivery reject NUL bytes anywhere in the allowlist"
+
+  printf '# corrupted\000 comment\n%s\n' "$TARGET" > "$allowlist"
+  out=$(home_env "$home" "$INBOX" note --reply-target "$TARGET" \
+    --correlation-id valid-approval "accepted note") \
+    || fail "a valid approval after a NUL-bearing comment must authorize intake"
+  jq -e --arg target "$TARGET" '.reply_target == $target' \
+    "$home/state/inbox/${out#noted }.note" >/dev/null \
+    || fail "the valid approval must authorize a linked note"
+  HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+    home_env "$home" "$ROOT/bin/fm-inbox-hermes-adapter.sh" \
+    --target "$TARGET" --idempotency-key "$id" --payload-file "$payload" >/dev/null \
+    || fail "a valid approval after a NUL-bearing comment must authorize the adapter"
+  assert_present "$home/hermes.called" "the adapter must reach Hermes"
+  rm -f "$home/hermes.called"
+  HERMES_BIN="$home/fakebin/hermes" FM_HERMES_CALLED="$home/hermes.called" \
+    home_env "$home" "$RESULT" retry --note-id "$id" --force >/dev/null \
+    || fail "a valid approval after a NUL-bearing comment must authorize durable delivery"
+  assert_present "$home/hermes.called" "durable delivery must reach Hermes"
+  pass "a NUL byte invalidates only its own allowlist line"
 }
 
 test_publish_deliver_and_duplicate_suppression() {

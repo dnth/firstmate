@@ -145,16 +145,18 @@ assert_reply_flag_refused() {
 }
 
 test_authorized_reply_target_envelope_and_unauthorized_refusal() {
-  local home id
+  local home id correlation order out
+  local approved='hermes:telegram:-1001234567890:17585'
+  local -a flags
   home="$TMP_ROOT/reply-target-refusal"
   mkdir -p "$home/config"
-  printf '%s\n' 'hermes:telegram:-1001234567890:17585' > "$home/config/inbox-result-targets"
+  printf '%s\n' "$approved" > "$home/config/inbox-result-targets"
   chmod 0600 "$home/config/inbox-result-targets"
 
   if home_env "$home" "$INBOX" note \
       --reply-target 'hermes:telegram:-999:1' --correlation-id corr-denied \
-      "refused note" >"$home/denied.out" 2>"$home/denied.err"; then
-    fail "a well-formed but unauthorized reply target must be refused"
+      --reply-target "$approved" "refused note" >"$home/denied.out" 2>"$home/denied.err"; then
+    fail "message text must not replace a well-formed but unauthorized reply target"
   fi
   assert_grep 'reply target is not authorized: hermes:telegram:-999:1' "$home/denied.err" \
     "the refusal must name the unauthorized target"
@@ -166,31 +168,36 @@ test_authorized_reply_target_envelope_and_unauthorized_refusal() {
     "a refused note must not append a wake row"
 
   assert_reply_flag_refused "$home" 'repeated --reply-target' \
-    --reply-target 'hermes:telegram:-999:1' --correlation-id corr-denied \
-    --reply-target 'hermes:telegram:-1001234567890:17585' "refused replacement"
-  assert_reply_flag_refused "$home" 'repeated --reply-target' \
-    --reply-target 'hermes:telegram:-1001234567890:17585' --correlation-id corr-ok \
-    --reply-target '' --correlation-id '' "refused plain fallback"
+    --reply-target 'hermes:telegram:-999:1' --reply-target "$approved" "refused replacement"
   assert_reply_flag_refused "$home" 'repeated --correlation-id' \
-    --correlation-id corr-ok --reply-target 'hermes:telegram:-1001234567890:17585' \
-    --correlation-id '' "refused empty replacement"
-  assert_reply_flag_refused "$home" 'repeated --reply-target' \
-    --reply-target --reply-target 'hermes:telegram:-1001234567890:17585' "refused adjacent flags"
+    --correlation-id corr-ok --correlation-id '' "refused empty replacement"
   assert_reply_flag_refused "$home" 'empty value for --reply-target' \
     --reply-target '' --correlation-id corr-ok "refused empty target"
   assert_reply_flag_refused "$home" 'empty value for --correlation-id' \
-    --correlation-id '' --reply-target 'hermes:telegram:-1001234567890:17585' "refused empty correlation"
+    --correlation-id '' --reply-target "$approved" "refused empty correlation"
+  assert_reply_flag_refused "$home" 'empty value for --reply-target' \
+    --correlation-id corr-ok --reply-target '' "refused empty target"
+  assert_reply_flag_refused "$home" 'empty value for --correlation-id' \
+    --reply-target "$approved" --correlation-id '' "refused empty correlation"
 
-  id=$(home_env "$home" "$INBOX" note \
-    --reply-target 'hermes:telegram:-1001234567890:17585' \
-    --correlation-id corr-ok "authorized note" | sed 's/^noted //') \
-    || fail "an authorized reply target must still write a note"
-  jq -e --arg id "$id" \
-    '.schema == "firstmate.inbox-note.v1" and .note_id == $id and
-     .correlation_id == "corr-ok" and
-     .reply_target == "hermes:telegram:-1001234567890:17585"' \
-    "$home/state/inbox/$id.note" >/dev/null \
-    || fail "an authorized target must persist a reply envelope"
+  for correlation in --reply-target --correlation-id; do
+    for order in target-first correlation-first; do
+      case "$order" in
+        target-first) flags=(--reply-target "$approved" --correlation-id "$correlation") ;;
+        correlation-first) flags=(--correlation-id "$correlation" --reply-target "$approved") ;;
+      esac
+      out=$(home_env "$home" "$INBOX" note "${flags[@]}" --reply-target '' \
+        --correlation-id '' "authorized note") \
+        || fail "an authorized pair must accept a flag-shaped correlation and message"
+      id=${out#noted }
+      jq -e --arg id "$id" --arg correlation "$correlation" --arg target "$approved" \
+        '.schema == "firstmate.inbox-note.v1" and .note_id == $id and
+         .correlation_id == $correlation and .reply_target == $target and
+         .message == "--reply-target  --correlation-id  authorized note"' \
+        "$home/state/inbox/$id.note" >/dev/null \
+        || fail "the envelope must preserve the leading pair and the flag-shaped message"
+    done
+  done
   pass "authorized reply targets persist an envelope while unauthorized ones are refused"
 }
 

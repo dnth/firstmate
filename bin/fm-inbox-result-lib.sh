@@ -85,10 +85,10 @@ fm_inbox_reply_target_authorized() {
     path_identity=$(stat -L -c '%d:%i' "$FM_INBOX_RESULT_TARGETS_FILE") || { exec {fd}<&-; return 1; }
   fi
   [ "$fd_identity" = "$path_identity" ] || { exec {fd}<&-; return 1; }
-  if IFS= read -r -d '' contents <&"$fd"; then
+  contents=$(LC_ALL=C tr '\000' '\001' <&"$fd") || {
     exec {fd}<&-
     return 1
-  fi
+  }
   exec {fd}<&-
   while IFS= read -r line; do
     case "$line" in ''|'#'*) continue ;; esac
