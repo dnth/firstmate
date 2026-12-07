@@ -11,7 +11,8 @@
 # that finishes (or stops and waits) is never silently swallowed. A declared
 # external-wait pause is the separate idle absorb case and re-surfaces only on its
 # long bounded cadence, although its initial no-verb status signal still surfaces
-# in normal mode.
+# in normal mode. A home that opts in with config/paused-recheck-silent lets a
+# live agent's unchanged paused declaration take later rechecks without a wake.
 # While state/.afk exists, the daemon owns triage and this watcher queues and exits
 # on every wake. Printed reason lines:
 #   signal: <file>...      status/turn-end signals, surfaced when a listed status
@@ -1842,11 +1843,42 @@ idle_open_work_tick() {  # <window> <task>
   wake "$reason"
 }
 
+# 0 when config/paused-recheck-silent opts this home in and a due recheck of an
+# unchanged `paused:` declaration may run without a wake. The declaration must
+# already have surfaced once (this window's .paused-resurfaced-<key> marker holds
+# it and its PAUSE_RESURFACE_SECS cadence has elapsed), the task must have no open
+# needs-decision or blocked record, and the agent must be confirmed alive: the
+# backend verdict for a crew, the home-watcher beacon for a secondmate. On success
+# it advances the marker, so the cadence is unchanged and the next recheck asks
+# again. A first sight, a changed declaration, a captain-held transfer, an open
+# decision, and an exited or unprovable agent return 1 and keep the existing wake.
+# The flag and marker reads run first, so the decision fold and the liveness probe
+# run only when silence would replace a wake.
+paused_recheck_silent() {  # <window> <status-file> <key> <declaration>
+  local win=$1 statusf=$2 key=$3 declaration=$4 marker meta remote_host
+  marker="$STATE/.paused-resurfaced-$key"
+  [ -e "$CONFIG/paused-recheck-silent" ] || return 1
+  [ "$(cat "$marker" 2>/dev/null || true)" = "$declaration" ] || return 1
+  [ "$(age_of "$marker")" -ge "$PAUSE_RESURFACE_SECS" ] || return 1
+  status_is_paused "$(last_status_line "$statusf")" || return 1
+  [ -z "$(status_open_decisions "$statusf")" ] || return 1
+  if [ "$(window_kind "$win")" = secondmate ]; then
+    meta=$(fm_backend_meta_for_window "$win" "$STATE" 2>/dev/null || true)
+    [ -n "$meta" ] || return 1
+    remote_host=$(grep '^remote_host=' "$meta" | cut -d= -f2- || true)
+    secondmate_supervision_is_alive "$win" "$meta" "$remote_host" || return 1
+  else
+    [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null || true)" = alive ] || return 1
+  fi
+  printf '%s' "$declaration" > "$marker"
+}
+
 # Absorb a stale pane under a declared external-wait pause (paused:) or a
 # dead-agent captain-held transfer, and re-surface it once every
 # PAUSE_RESURFACE_SECS for a recheck so it cannot rot invisibly. Called on any
 # stale poll once pause_state_class permits the bounded cadence, so it must be
-# cheap: it NEVER re-reads crew state. The re-surface age is anchored on the
+# cheap: it NEVER re-reads crew state, and paused_recheck_silent probes liveness
+# only when a recheck is due. The re-surface age is anchored on the
 # status file mtime, not a per-hash marker, so a churny idle pane (a ticking
 # clock, a token counter) cannot keep resetting the cadence the way a hash-tied
 # timer would. The bounded re-surface itself is the shared resurface_absorbed
@@ -1865,6 +1897,10 @@ handle_paused_stale() {  # <window> <task> <hash>
   age=$(( $(date +%s) - mtime ))
   reason="paused ${age}s, awaiting external - declared pause, rechecked on a long cadence not a wedge; confirm the wait still holds"
   declaration="declared:$(stat_sig "$statusf" || true)"
+  if paused_recheck_silent "$win" "$statusf" "$key" "$declaration"; then
+    triage_log "absorbed stale (paused, unchanged declaration rechecked without a wake, age ${age}s): $win"
+    return 0
+  fi
   resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration"
   triage_log "absorbed stale (paused, awaiting external, age ${age}s): $win"
 }
@@ -2005,10 +2041,13 @@ pause_state_class() {  # <window> <task>
 # without that bound one declared wait re-alarms firstmate for its whole duration.
 # The FIRST sight still wakes, keeping the inspect-an-inconclusive-state intent,
 # and the throttle is read BEFORE anything is queued and advanced only by a wake
-# that really fires - a throttle written by the wake it should have prevented, or
-# read after that wake was already appended, bounds nothing.
+# that really fires (or by paused_recheck_silent, which may absorb a due
+# re-surface of an unchanged `paused:` declaration where the home opted in) - a
+# throttle written by the wake it should have prevented, or read after that wake
+# was already appended, bounds nothing.
 surface_nonterminal_stale() {  # <window> <hash>
   local win=$1 h=$2 key task last declaration='' declared=1 throttled=1
+  local absorbed='declared wait already re-surfaced this window'
   key=$(window_key "$win")
   task=$(window_to_task "$win" "$STATE")
   # A run-step-done crew finished its pipeline while its board row still sits
@@ -2029,6 +2068,9 @@ surface_nonterminal_stale() {  # <window> <hash>
     if [ "$(cat "$STATE/.paused-resurfaced-$key" 2>/dev/null || true)" = "$declaration" ] \
       && [ "$(age_of "$STATE/.paused-resurfaced-$key")" -lt "$PAUSE_RESURFACE_SECS" ]; then
       throttled=0
+    elif paused_recheck_silent "$win" "$STATE/$task.status" "$key" "$declaration"; then
+      throttled=0
+      absorbed='unchanged paused declaration rechecked without a wake'
     fi
   fi
   if [ "$throttled" -ne 0 ]; then
@@ -2045,7 +2087,7 @@ surface_nonterminal_stale() {  # <window> <hash>
     clear_pause_state "$key"
   fi
   if [ "$throttled" -eq 0 ]; then
-    triage_log "absorbed non-terminal stale (declared wait already re-surfaced this window): $win"
+    triage_log "absorbed non-terminal stale ($absorbed): $win"
     return 0
   fi
   wake "stale: $win"

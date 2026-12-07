@@ -1790,13 +1790,17 @@ test_absorbed_replacement_wait_does_not_inherit_the_old_throttle() {
 # <mode> `exit` requires the watcher to surface and exit; `absorb` requires it to
 # survive whole poll cycles - enough to see the new hash, count it stable, and
 # reach the stale path. Returns 1 when the watcher does the other thing.
-parked_watch_round() {  # <state> <fakebin> <out> <capture> <window> <exit|absorb>
-  local state=$1 fakebin=$2 out=$3 capture=$4 window=$5 mode=$6 pid cycles=0
+# [current-command] defaults to the recorded harness (a live agent); `zsh` makes
+# the backend report the agent exited. Config is the case's own directory, so a
+# home's local opt-in flags never leak into a round.
+parked_watch_round() {  # <state> <fakebin> <out> <capture> <window> <exit|absorb> [current-command]
+  local state=$1 fakebin=$2 out=$3 capture=$4 window=$5 mode=$6 cmd=${7:-grok} pid cycles=0
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
-    FM_FAKE_TMUX_CURRENT_COMMAND=grok \
+    FM_FAKE_TMUX_CURRENT_COMMAND="$cmd" \
     FM_FAKE_CREW_STATE='state: paused · source: status-log · parked' \
     FM_WATCH_HANDLING_SUCCESSOR=1 \
-    FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
+    FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="${state%/state}/config" \
+    FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_PAUSE_RESURFACE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" >> "$out" &
   pid=$!
@@ -1910,6 +1914,112 @@ test_live_declared_wait_churn_honors_the_resurface_throttle() {
     [ "$bare" -eq 1 ] || fail "[$name] elapsed re-surface changed the wake identity: $(cat "$state/.wake-queue")"
   done
   pass "a parked live worker surfaces once, absorbs pane churn for the whole re-surface window, then re-surfaces when it elapses"
+}
+
+# --- opt-in silent recheck of an unchanged paused declaration ----------------
+# config/paused-recheck-silent lets a live worker's unchanged `paused:` wait take
+# its later rechecks without waking firstmate, after the first surface. Each row
+# surfaces the wait once, ages the re-surface throttle past the cadence, then
+# runs the due recheck. An unchanged pane reaches handle_paused_stale and a
+# ticking pane reaches surface_nonterminal_stale, so both re-surface sites are
+# pinned. With the flag absent the recheck must still wake; with it present a
+# changed declaration, an exited agent, an open needs-decision or blocked record,
+# a captain-held transfer, and a secondmate whose home-watcher beacon went stale
+# must each still wake, while a secondmate with a fresh beacon is silent.
+test_paused_recheck_silent_is_opt_in_and_bounded() {
+  local spec name flag pane change expect dir state fakebin out capture_file statusf
+  local window key throttle sig cmd wakes before text
+  for spec in \
+    'off-same|off|same|none|wake' \
+    'off-tick|off|tick|none|wake' \
+    'on-same|on|same|none|silent' \
+    'on-tick|on|tick|none|silent' \
+    'on-changed|on|same|changed|wake' \
+    'on-dead|on|same|dead|wake' \
+    'on-needs-decision|on|same|needs-decision|wake' \
+    'on-blocked|on|same|blocked|wake' \
+    'on-captain-held|on|same|captain-held|wake' \
+    'on-secondmate|on|same|secondmate|silent' \
+    'on-secondmate-stale|on|same|secondmate-stale|wake'
+  do
+    IFS='|' read -r name flag pane change expect <<EOF
+$spec
+EOF
+    dir=$(make_case "paused-recheck-silent-$name"); state="$dir/state"; fakebin="$dir/fakebin"
+    out="$dir/watch.out"; capture_file="$dir/pane.txt"; statusf="$state/parked.status"
+    window="test:fm-parked"
+    case "$change" in
+      secondmate*)
+        mkdir -p "$dir/sm-home/state"
+        : > "$dir/sm-home/state/.last-watcher-beat"
+        [ "$change" = secondmate ] || set_mtime "$(( $(date +%s) - 2000 ))" "$dir/sm-home/state/.last-watcher-beat"
+        printf 'window=%s\nkind=secondmate\nhome=%s\n' "$window" "$dir/sm-home" > "$state/parked.meta"
+        ;;
+      *) printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/parked.meta" ;;
+    esac
+    case "$change" in
+      needs-decision) printf 'needs-decision [key=route]: which route to take\n' > "$statusf" ;;
+      blocked) printf 'blocked [key=creds]: the vendor credential is missing\n' > "$statusf" ;;
+      *) : > "$statusf" ;;
+    esac
+    if [ "$change" = captain-held ]; then
+      printf 'captain-held [key=route]: awaiting the captain on the routing call\n' >> "$statusf"
+    else
+      printf 'paused: waiting on the vendor reply\n' >> "$statusf"
+    fi
+    set_mtime "$(( $(date +%s) - 2000 ))" "$statusf"
+    sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-parked_status"
+    [ "$flag" = off ] || : > "$dir/config/paused-recheck-silent"
+    key=$(printf '%s' "$window" | tr ':/.' '___')
+    throttle="$state/.paused-resurfaced-$key"
+
+    # The first sight always surfaces, flag or not.
+    text='parked, elapsed 1s'
+    printf '%s' "$text" > "$capture_file"
+    printf '%s' "$(hash_text "$text")" > "$state/.hash-$key"
+    printf '1\n' > "$state/.count-$key"
+    parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" exit \
+      || fail "[$name] first sight of the declared wait did not surface"
+    ack_stopped_cycle "$state" || fail "[$name] could not acknowledge the first surface"
+    [ -e "$throttle" ] || fail "[$name] the first surface recorded no re-surface throttle"
+
+    # The recheck is now due.
+    set_mtime "$(( $(date +%s) - 2000 ))" "$throttle"
+    before=$(cat "$throttle")
+    cmd=grok
+    case "$change" in
+      changed)
+        printf 'paused: waiting on a different vendor\n' >> "$statusf"
+        sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-parked_status"
+        ;;
+      dead) cmd=zsh ;;
+    esac
+    if [ "$pane" = tick ]; then
+      text='parked, elapsed 2s'
+      printf '%s' "$text" > "$capture_file"
+      printf '%s' "$(hash_text "$text")" > "$state/.hash-$key"
+      printf '1\n' > "$state/.count-$key"
+    fi
+    if [ "$expect" = wake ]; then
+      parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" exit "$cmd" \
+        || fail "[$name] the due recheck did not wake: $(tail -5 "$state/.watch-triage.log" 2>/dev/null)"
+      wakes=$(awk -F '\t' -v w="$window" '$3 == "stale" && $4 == w { n++ } END { print n + 0 }' \
+        "$state/.wake-queue" 2>/dev/null || echo 0)
+      [ "$wakes" -eq 1 ] || fail "[$name] the due recheck queued $wakes stale wakes instead of one"
+    else
+      parked_watch_round "$state" "$fakebin" "$out" "$capture_file" "$window" absorb "$cmd" \
+        || fail "[$name] the unchanged paused recheck woke firstmate: $(cat "$state/.wake-queue" 2>/dev/null)"
+      wakes=$(awk -F '\t' -v w="$window" '$3 == "stale" && $4 == w { n++ } END { print n + 0 }' \
+        "$state/.wake-queue" 2>/dev/null || echo 0)
+      [ "$wakes" -eq 0 ] || fail "[$name] the unchanged paused recheck queued $wakes stale wakes"
+      grep -F 'rechecked without a wake' "$state/.watch-triage.log" >/dev/null \
+        || fail "[$name] the silent recheck never ran: $(tail -5 "$state/.watch-triage.log" 2>/dev/null)"
+      [ "$(cat "$throttle")" = "$before" ] || fail "[$name] the silent recheck changed the declaration scope"
+      [ "$(file_mtime "$throttle")" -gt "$(( $(date +%s) - 999 ))" ] \
+        || fail "[$name] the silent recheck did not advance the re-surface throttle"
+    fi
+  done
+  pass "paused-recheck-silent is off by default, silences only an unchanged live paused wait with no open decision, and advances its cadence"
 }
 
 test_secondmate_paused_resurfaces_in_normal_mode() {
@@ -6006,6 +6116,7 @@ test_watcher_pause_default_is_2700_and_override_wins
 test_exited_declared_pause_is_bounded_but_live_gate_surfaces
 test_absorbed_replacement_wait_does_not_inherit_the_old_throttle
 test_live_declared_wait_churn_honors_the_resurface_throttle
+test_paused_recheck_silent_is_opt_in_and_bounded
 test_secondmate_paused_resurfaces_in_normal_mode
 test_secondmate_nonpaused_stale_remains_suppressed
 test_remote_secondmate_beacon_is_bounded

@@ -213,6 +213,18 @@ The flag is a home-local supervision-noise preference and is not inherited by se
 Away mode remains daemon-owned: the watcher does not emit these bounded wait rechecks while `state/.afk` exists.
 `bin/fm-watch.sh`'s `wedge_wait_evidence` owns the exact derivation and its fail-closed boundaries.
 
+### Silent paused rechecks (config/paused-recheck-silent)
+
+The optional local, gitignored `config/paused-recheck-silent` presence flag opts this home into a default-off quiet form of the declared-wait recheck.
+With it present, a worker's `paused:` declaration still wakes firstmate at its first recheck, and each later `FM_PAUSE_RESURFACE_SECS` recheck queues no wake while the declaration is unchanged since the last recheck, the agent is confirmed alive, and the task has no open `needs-decision` or `blocked` record.
+Liveness is the backend's agent verdict for a crew and the home-watcher beacon for a secondmate; an exited or unprovable agent wakes.
+The watcher records each silent recheck in the declaration's existing re-surface marker and in `state/.watch-triage.log`, so the recheck cadence is unchanged.
+A changed status line, a dead agent, and an open decision still wake, and captain-held transfers are not affected.
+With the flag absent, every recheck wakes as before.
+Away mode remains daemon-owned and keeps its own pause cadence.
+The flag is a home-local supervision-noise preference and is not inherited by secondmate homes.
+`bin/fm-watch.sh`'s `paused_recheck_silent` owns the exact condition.
+
 ### Echo batching (config/wake-echo-batch)
 
 Eligible status-only and bare turn-ended `signal:` wakes share a batching window so the supervisor can review them in one turn.
