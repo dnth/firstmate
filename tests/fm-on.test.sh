@@ -218,6 +218,13 @@ DEFAULT_WINDOW=$((DEFAULT_INTERVAL * DEFAULT_COUNT))
 [ "$DEFAULT_WINDOW" -le 120 ] \
   || fail "the default dead-peer detection window is not bounded to a sane ceiling (got ${DEFAULT_WINDOW}s = ${DEFAULT_INTERVAL}s x $DEFAULT_COUNT)"
 pass "fm-on arms bounded SSH connect and dead-peer detection windows by default (connect=${DEFAULT_CONNECT_TIMEOUT}s, dead-peer=${DEFAULT_INTERVAL}s x $DEFAULT_COUNT = ${DEFAULT_WINDOW}s)"
+# The connect bound joins, never replaces, the transport's own forwarding and
+# environment protections; a hand-merged option block that drops one would
+# silently forward the agent or local environment to the remote host.
+assert_contains "$LAST_SSH_ARGV" 'ForwardAgent=no' "the ssh transport no longer disables agent forwarding"
+assert_contains "$LAST_SSH_ARGV" 'ClearAllForwardings=yes' "the ssh transport no longer clears forwarding setup"
+assert_contains "$LAST_SSH_ARGV" 'SendEnv=-*' "the ssh transport no longer clears configured SendEnv patterns"
+pass "fm-on keeps its forwarding and SendEnv protections alongside the connect timeout"
 
 : > "$SSH_LOG"
 FM_SSH_CONNECT_TIMEOUT=5 FM_SSH_ALIVE_INTERVAL=7 FM_SSH_ALIVE_COUNT_MAX=2 fm_on ios fm-probe-two.sh >/dev/null
