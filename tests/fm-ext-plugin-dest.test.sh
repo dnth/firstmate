@@ -360,7 +360,7 @@ with patch.object(plugin, "start_outbox_watcher") as watcher:
     ctx = Mock()
     ctx.manifest.path = Path(sys.argv[3]) / "plugin.yaml"
     plugin.register(ctx)
-    ctx.register_command.assert_called_once()
+    assert ctx.register_command.call_args_list[0].args == ("fm",)
     ctx.register_hook.assert_called_once_with("pre_gateway_dispatch", plugin.pre_gateway_dispatch_hook)
     watcher.assert_called_once_with()
 print("registration errors propagate; successful registration starts watcher")
@@ -918,10 +918,126 @@ PY
     "a profile-cached image must be staged while paths outside the profile caches are refused"
   pass "a profile-cached image is staged and paths outside the profile caches are refused"
 }
+# --- skill commands: one slash command per user-invocable skill -------------
+#
+# The plugin registers /<name> for every .agents/skills or skills SKILL.md whose
+# frontmatter says user-invocable: true, first name wins, and skips a name that
+# Hermes or another plugin already owns with a log line naming it. Hermes's
+# command registry is stood in by a fixture hermes_cli.commands module.
+
+skill_md() {  # <root> <dir> <name> <user-invocable|-> <description...>
+  local root=$1 dir=$2 name=$3 invocable=$4
+  shift 4
+  mkdir -p "$root/$dir/$name"
+  {
+    printf -- '---\nname: %s\ndescription: >-\n' "$name"
+    printf '  %s\n' "$@"
+    [ "$invocable" = - ] || printf 'user-invocable: %s\n' "$invocable"
+    printf -- '---\n\n# %s\n' "$name"
+  } > "$root/$dir/$name/SKILL.md"
+}
+
+test_skill_commands_come_from_user_invocable_frontmatter() {
+  local root out
+  root="$TMP_ROOT/skill-root"
+  skill_md "$root" .agents/skills alpha true \
+    "Alpha does the first thing the captain asks for when he types the alpha command in Discord." \
+    "Its second sentence pushes the description well past Discord's one hundred character limit."
+  skill_md "$root" .agents/skills beta false "Beta is agent-only."
+  skill_md "$root" .agents/skills gamma - "Gamma has no user-invocable key."
+  skill_md "$root" .agents/skills shared true "Runtime copy of shared."
+  skill_md "$root" .agents/skills status true "Status clashes with a built-in Hermes command."
+  skill_md "$root" skills delta true "Delta is a public skill."
+  skill_md "$root" skills shared true "Installer copy of shared."
+  skill_md "$root" skills taken true "Taken clashes with another plugin's command."
+  mkdir -p "$TMP_ROOT/fake-hermes/hermes_cli"
+  : > "$TMP_ROOT/fake-hermes/hermes_cli/__init__.py"
+  printf 'def resolve_command(name):\n    return object() if name == "status" else None\n' \
+    > "$TMP_ROOT/fake-hermes/hermes_cli/commands.py"
+  out=$(FM_ROOT_OVERRIDE="$root" plugin_env "$TMP_ROOT/fake-hermes" 2>&1 <<'PY'
+import importlib.util, sys
+from pathlib import Path
+from unittest.mock import Mock, patch
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_file_location("fm_plugin", Path(sys.argv[3]) / "__init__.py")
+plugin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plugin)
+ctx = Mock()
+ctx.manifest.path = Path(sys.argv[3]) / "plugin.yaml"
+ctx.manifest.name = "firstmate-comms"
+ctx._manager._plugin_commands = {"taken": {"plugin": "other-plugin"}}
+with patch.object(plugin, "start_outbox_watcher"):
+    plugin.register(ctx)
+calls = {c.args[0]: c.kwargs for c in ctx.register_command.call_args_list}
+print("names=" + ",".join(calls))
+for name in ("alpha", "shared", "delta"):
+    print("%s-desc=%s" % (name, calls[name]["description"]))
+PY
+  ) || fail "skill command registration failed: $out"
+  assert_contains "$out" "names=fm,alpha,shared,delta" \
+    "only user-invocable skills, de-duplicated by name, may become commands after /fm"
+  assert_contains "$out" "shared-desc=Runtime copy of shared." "the .agents/skills copy of a name must win"
+  assert_contains "$out" "delta-desc=Delta is a public skill." "a short description must pass through unchanged"
+  assert_contains "$out" "alpha-desc=Alpha does the first thing the captain asks for when he types the alpha command in Discord. Its…" \
+    "a long description must be cut on a word boundary within Discord's limit"
+  assert_contains "$out" "skill command /status skipped: name taken by a built-in Hermes command" \
+    "a built-in Hermes name must be skipped with a log line"
+  assert_contains "$out" "skill command /taken skipped: name taken by a plugin command (other-plugin)" \
+    "another plugin's command name must be skipped with a log line"
+  pass "skill commands come from user-invocable frontmatter, skip clashes, and fit Discord's description limit"
+}
+
+# --- /<skill> text files exactly what /fm /<skill> text files ----------------
+
+test_skill_command_files_the_same_request_as_fm() {
+  local home out
+  home="$TMP_ROOT/skill-intake"
+  setup_home "$home"
+  out=$(plugin_env "$home" <<'PY'
+import json, os, sys
+sys.path.insert(0, os.environ.get("PYTHONPATH", ""))
+sys.path.insert(0, os.environ["FM_EVENTS_DIR"])
+from unittest.mock import Mock
+import fmevents, intake, skill_commands
+os.environ["FM_HOME"] = sys.argv[1]
+os.environ["FM_ROOT_OVERRIDE"] = sys.argv[2]
+ctx = Mock()
+skill_commands.register_skill_commands(ctx)
+handler = {c.args[0]: c.kwargs["handler"] for c in ctx.register_command.call_args_list}["bearings"]
+
+def send(msgid, text, args, run, author=fmevents.A):
+    intake.pre_gateway_dispatch_hook(fmevents.slash(msgid, text, author=author))
+    return run(args)
+
+pairs = [("lavish", "711111111111111111", "811111111111111111"),
+         ("", "722222222222222222", "822222222222222222")]
+for args, skill_id, fm_id in pairs:
+    print(send(skill_id, ("/bearings " + args).strip(), args, handler))
+    print(send(fm_id, ("/fm /bearings " + args).strip(), ("/bearings " + args).strip(), intake.handle_fm_command))
+records = fmevents.inbox(sys.argv[1])
+# Per-request identity: the Discord message, request id, slug, and record time.
+identity = {"message_id", "recorded_at", "request_id", "slug"}
+for args, skill_id, fm_id in pairs:
+    skill, fm = dict(records[skill_id]), dict(records[fm_id])
+    differing = sorted(k for k in set(skill) | set(fm) if k not in identity and skill.get(k) != fm.get(k))
+    print("text=%r differs=%s" % (skill["text"], ",".join(differing) or "none"))
+print(send("733333333333333333", "/bearings", "", handler, author=os.environ["DENIED"]))
+PY
+  ) || fail "skill command intake failed: $out"
+  assert_equals "$(grep -c '^Aye, captain - Firstmate has it.$' <<<"$out")" 4 "every admitted command must get the fast ack"
+  assert_contains "$out" "text='/bearings lavish' differs=none" \
+    "/bearings lavish must file the same request as /fm /bearings lavish"
+  assert_contains "$out" "text='/bearings' differs=none" \
+    "/bearings must file the same request as /fm /bearings"
+  assert_contains "$out" "it is not on the local allowlist" "a skill command must pass the /fm allowlist"
+  pass "/<skill> text files the same inbox request as /fm /<skill> text, under the same allowlist"
+}
 
 test_attachment_injection_never_becomes_trusted_text
 
 
 test_attachment_only_empty_raw_stays_empty_end_to_end
 test_profile_cache_home_admits_the_profile_cache
+test_skill_commands_come_from_user_invocable_frontmatter
+test_skill_command_files_the_same_request_as_fm
 echo "all fm-ext-plugin-dest tests passed"
