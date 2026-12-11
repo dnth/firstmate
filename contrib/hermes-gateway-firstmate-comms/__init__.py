@@ -5,10 +5,11 @@ Do not enable it on a crewmate TUI profile. Crewmate Hermes still launches as
 ``hermes chat --tui`` and is a separate adapter.
 
 This plugin never calls ``ctx.dispatch_tool("terminal", ...)``.
-It execs ``bin/fm-ext-intake.sh`` with ``--text-file`` for /fm, for messages in
-the optional dedicated channel, and for replies to Firstmate's own posts, execs
-``bin/fm-ext-decision.sh`` for clicks on Firstmate's decision buttons, and watches
-the local outbox using ``bin/fm-ext-outbox.sh``.
+It execs ``bin/fm-ext-intake.sh`` with ``--text-file`` for /fm, for the
+per-skill slash commands built from user-invocable SKILL.md frontmatter, for
+messages in the optional dedicated channel, and for replies to Firstmate's own
+posts, execs ``bin/fm-ext-decision.sh`` for clicks on Firstmate's decision
+buttons, and watches the local outbox using ``bin/fm-ext-outbox.sh``.
 """
 
 from __future__ import annotations
@@ -18,10 +19,12 @@ from pathlib import Path
 try:
     from .intake import handle_fm_command, maybe_intake_from_text, pre_gateway_dispatch_hook
     from .outbox_poster import configure_bot_identity, start_outbox_watcher
+    from .skill_commands import register_skill_commands
     from .tool_path import set_plugin_hermes_home
 except ImportError:
     from intake import handle_fm_command, maybe_intake_from_text, pre_gateway_dispatch_hook
     from outbox_poster import configure_bot_identity, start_outbox_watcher
+    from skill_commands import register_skill_commands
     from tool_path import set_plugin_hermes_home
 
 
@@ -41,7 +44,8 @@ def _owning_profile_home(ctx):
 
 
 def register(ctx):
-    """Wire /fm and its required dispatch hook, then start the outbox poster.
+    """Wire /fm and its required dispatch hook, then one slash command per
+    user-invocable skill, then start the outbox poster.
     The hook also routes dedicated-channel messages and replies to Firstmate.
     """
     ctx.register_command(
@@ -51,6 +55,7 @@ def register(ctx):
         args_hint="request",
     )
     ctx.register_hook("pre_gateway_dispatch", pre_gateway_dispatch_hook)
+    register_skill_commands(ctx)
     profile_home = _owning_profile_home(ctx)
     configure_bot_identity(profile_home)
     # The gateway profile caches inbound media under its own home, which is not

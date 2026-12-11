@@ -88,6 +88,18 @@ Outside the dedicated channel, typing `/fm hello` and pressing Enter before the 
 A slash command is a Discord interaction rather than a message, so it cannot take reactions; `/fm` answers with the short text "Aye, captain - Firstmate has it." instead.
 For thread authorization, reply routing, and the exact rules for the channel, replies, and reactions, see the [local bridge configuration reference](../../docs/configuration.md#local-communication-officer-bridge-configext-bridge).
 
+## Skill commands
+
+Each user-invocable Firstmate skill also gets its own slash command beside `/fm`, for example `/bearings`, `/cleanup`, `/reflect`, `/stow`, and `/ahoy`.
+At registration the plugin reads the frontmatter of every `.agents/skills/*/SKILL.md` and `skills/*/SKILL.md` in the Firstmate checkout and registers `/<name>` for each skill with `user-invocable: true`; there is no hand-kept list.
+When both folders hold a skill of the same name, the `.agents/skills` copy wins.
+Each command takes optional text, and `/<skill> <text>` files the request `/<skill> <text>` through the same intake, allowlist, authority, and fast acknowledgement as `/fm`, so it is exactly what `/fm /<skill> <text>` would file.
+A command's Discord description is the skill's `description`, cut on a word boundary to Discord's 100-character limit.
+A skill whose name is not a valid Discord command name, or is already taken by a built-in Hermes command, a Discord gateway command such as `/skill` or `/thread`, or another plugin's command, gets no command, and the gateway log names it with `firstmate-comms: skill command /<name> skipped`.
+The commands are read once at registration, so restart the gateway after updating this plugin or adding, removing, or changing a user-invocable skill.
+Discord accepts at most 100 slash commands per bot, and Hermes drops the commands past that cap with a log warning.
+[The destination regression test](../../tests/fm-ext-plugin-dest.test.sh) covers the derived list, the clash skips, the description cut, and the matching inbox records.
+
 ## Dedicated Firstmate channel
 
 The dedicated channel is off until you set it.
@@ -122,8 +134,8 @@ The captain can still reply to a plain-text decision.
 
 ## How it works
 
-The plugin registers slash command `fm` and the `pre_gateway_dispatch` hook.
-Hermes 0.20.x dispatches plugin commands as `handler(user_args)` with no event, so the hook binds each inbound `/fm` MessageEvent destination task-locally before dispatch and the handler consumes it in the same task.
+The plugin registers slash command `fm`, one slash command per user-invocable skill (see [Skill commands](#skill-commands)), and the `pre_gateway_dispatch` hook.
+Hermes 0.20.x dispatches plugin commands as `handler(user_args)` with no event, so the hook binds each inbound `/fm` or skill command MessageEvent destination task-locally before dispatch and the handler consumes it in the same task.
 Concurrent identical `/fm` texts never share a destination: the binding is task-local, never a shared cache.
 The same hook turns a dedicated-channel message or a reply to a Firstmate post into a request and returns Hermes's skip action for it, so the general agent never answers it as well.
 It recognises Firstmate's posts by the Discord ids the outbox poster recorded, not by the bot's author id, because the general agent posts as the same bot.

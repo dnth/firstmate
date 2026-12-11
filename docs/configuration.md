@@ -1003,7 +1003,7 @@ Its opt-in, request allowlist, authority levels, audit context, correlation, chu
 ## Local Communication Officer bridge (config/ext-bridge)
 
 The sibling local bridge lets a dedicated Hermes Gateway plugin deliver Discord requests into this firstmate home and post replies from a local outbox.
-A request arrives four ways: the `/fm` slash command, an ordinary message in the optional dedicated channel, a Discord reply to one of Firstmate's own posted messages, or a click on one of Firstmate's [decision buttons](#decision-buttons).
+A request arrives four ways: the `/fm` slash command or a per-skill slash command such as `/bearings` (see the [plugin README](../contrib/hermes-gateway-firstmate-comms/README.md#skill-commands)), an ordinary message in the optional dedicated channel, a Discord reply to one of Firstmate's own posted messages, or a click on one of Firstmate's [decision buttons](#decision-buttons).
 It is a different seam from optional X mode.
 It does not use `FMX_PAIRING_TOKEN`, `https://myfirstmate.io`, hosted public-follow-up, or pending-reply.
 Firstmate core contains no Discord library.
@@ -1202,7 +1202,7 @@ In the dedicated channel a reply to anyone else's message is still a request, ju
 
 Only a new, human-written message or reply qualifies, including an attachment-only message: bot and webhook posts (Firstmate's own included), edits, and system messages never become requests, and neither path widens who the allowlist admits.
 A message the plugin turns into a request, or ignores in the dedicated channel, is withheld from the gateway's general agent so it is not answered twice; every other message keeps its normal path.
-Every recorded request carries `origin`: `slash` for `/fm`, `message` for the two message paths, and `button` for a decision-button click.
+Every recorded request carries `origin`: `slash` for `/fm` and the skill commands, `message` for the two message paths, and `button` for a decision-button click.
 The [plugin README](../contrib/hermes-gateway-firstmate-comms/README.md#dedicated-firstmate-channel) owns the Discord and gateway-profile setup that lets plain channel messages reach the plugin.
 
 ### Topic threads (one thread per request)

@@ -27,6 +27,10 @@ except ImportError:  # loaded from sys.path in hermetic tests
 INTAKE_REFUSED = 3
 _SNOWFLAKE = re.compile(r"^[0-9]+$")
 _FM_PREFIX = re.compile(r"^/fm(?:@\S+)?(?:\s+|$)")
+_COMMAND_PREFIX = re.compile(r"^/([^\s@]+)(?:@\S+)?(?:\s+|$)")
+# Skill slash commands this plugin registered, set once by skill_commands at
+# registration. Their events bind a destination exactly like /fm events.
+_skill_commands: frozenset[str] = frozenset()
 # discord.MessageType values for a new text message and a reply. Every other
 # type (joins, pins, boosts, thread starters, ...) is a system message.
 _MESSAGE_DEFAULT = 0
@@ -199,14 +203,14 @@ def destination_from_event(event: object) -> dict[str, str]:
 
 def bind_event_destination(event: object = None) -> object:
     """Bind this turn's destination task-locally. Called from the
-    pre_gateway_dispatch hook on EVERY event: /fm events bind their
-    MessageEvent destination, anything else binds None so a previous
-    turn's destination can never leak into this one. Returns the token
+    pre_gateway_dispatch hook on EVERY event: /fm and registered skill command
+    events bind their MessageEvent destination, anything else binds None so a
+    previous turn's destination can never leak into this one. Returns the token
     so tests can reset it; the gateway task rebinds per event anyway.
     """
     try:
         text = getattr(event, "text", None) or ""
-        dest = destination_from_event(event) if is_fm_text(text) else None
+        dest = destination_from_event(event) if is_command_text(text) else None
         if dest is not None and not destination_valid(dest):
             dest = None
     except Exception:
@@ -428,6 +432,18 @@ def is_fm_text(text: str) -> bool:
     return bool(_FM_PREFIX.match((text or "").lstrip()))
 
 
+def set_skill_commands(names) -> None:
+    """Record the skill slash commands registered for this gateway."""
+    global _skill_commands
+    _skill_commands = frozenset(names)
+
+
+def is_command_text(text: str) -> bool:
+    """True for /fm and for every registered skill slash command."""
+    match = _COMMAND_PREFIX.match((text or "").lstrip())
+    return bool(match) and (match.group(1) == "fm" or match.group(1) in _skill_commands)
+
+
 def fm_request_text(raw_args: str) -> str:
     text = (raw_args or "").strip()
     if is_fm_text(text):
@@ -476,7 +492,20 @@ def handle_fm_command(raw_args: str, context: dict | None = None) -> str:
     pre_gateway_dispatch hook in the same task; an explicit context dict
     still wins when a caller (or a newer Hermes) passes a valid one.
     """
-    dest = resolve_destination(raw_args, context)
+    return _command_intake(fm_request_text(raw_args), context)
+
+
+def handle_skill_command(skill: str, raw_args: str, context: dict | None = None) -> str:
+    """Handler for one skill's slash command, bound per skill at registration.
+    ``/<skill> <text>`` files the request text ``/<skill> <text>``, exactly what
+    ``/fm /<skill> <text>`` files, through the same intake as /fm.
+    """
+    return _command_intake(f"/{skill} {(raw_args or '').strip()}".rstrip(), context)
+
+
+def _command_intake(request_text: str, context: dict | None) -> str:
+    """The one slash-command intake shared by /fm and every skill command."""
+    dest = resolve_destination(request_text, context)
     if not destination_valid(dest):
         try:
             from hermes_cli import __version__ as hermes_version
@@ -487,7 +516,6 @@ def handle_fm_command(raw_args: str, context: dict | None = None) -> str:
             f"(Hermes {hermes_version}). Try again from the channel or thread."
         )
     home = firstmate_home()
-    request_text = fm_request_text(raw_args)
     if not request_text:
         return "Aye. Use `/fm` followed by the order you want Firstmate to take."
     try:
