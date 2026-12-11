@@ -14,8 +14,9 @@
 # user service) runs every TUI turn and imports the plugin once, at its own
 # start. Install therefore writes the current plugin first and then refuses
 # while the gateway named by the profile's gateway.pid record is alive and
-# started before that plugin file was last written, because that gateway's
-# hooks still run the older plugin. The fix is to restart that gateway; this
+# either started before that plugin file was last written or this install run
+# changed the plugin files or config.yaml, because that gateway's hooks still
+# run the older plugin state. The fix is to restart that gateway; this
 # command never restarts it. A record whose process is gone, or whose pid now
 # belongs to a process with a different start time, is not a running gateway.
 #
@@ -45,7 +46,7 @@ set -u
 case "${1:-}" in
   install|remove) ACTION=$1 ;;
   -h|--help)
-    sed -n '2,35{s/^# \{0,1\}//;p;}' "$0"
+    sed -n '2,36{s/^# \{0,1\}//;p;}' "$0"
     exit 0
     ;;
   *)
@@ -785,7 +786,7 @@ def process_start_epoch(pid: int, recorded_ticks):
     return time.mktime(time.strptime(started, "%a %b %d %H:%M:%S %Y"))
 
 
-def refuse_gateway_holding_older_plugin() -> None:
+def refuse_gateway_holding_older_plugin(rewritten) -> None:
     record_path = os.path.join(HERMES_HOME, "gateway.pid")
     try:
         with open(record_path, encoding="utf-8") as stream:
@@ -805,14 +806,18 @@ def refuse_gateway_holding_older_plugin() -> None:
     if started is None:
         return
     written = os.stat(PLUGIN_INIT).st_mtime
-    # One second of slack covers the whole-second boot time and ps start time.
-    if written <= started + 1:
-        return
     import datetime
     stamp = lambda epoch: datetime.datetime.fromtimestamp(epoch).astimezone().isoformat(timespec="seconds")
+    # One second of slack covers the whole-second boot time and ps start time.
+    if written > started + 1:
+        newer = f"{PLUGIN_INIT} (written {stamp(written)})"
+    elif rewritten:
+        newer = f"what this install just wrote to {', '.join(rewritten)}"
+    else:
+        return
     refuse(
-        f"the running Hermes gateway for {HERMES_HOME} (pid {pid}, started {stamp(started)}) loaded an older "
-        f"Firstmate lifecycle plugin than {PLUGIN_INIT} (written {stamp(written)}), so lifecycle hooks cannot "
+        f"the running Hermes gateway for {HERMES_HOME} (pid {pid}, started {stamp(started)}) loaded older "
+        f"Firstmate lifecycle plugin state than {newer}, so lifecycle hooks cannot "
         "reach a new task; restart that gateway (when it runs as the hermes-gateway systemd user service: "
         "systemctl --user restart hermes-gateway), then spawn again. Firstmate never restarts it."
     )
@@ -863,6 +868,7 @@ try:
         else:
             os.makedirs(PLUGIN_DIR, mode=0o700)
         os.chmod(PLUGIN_DIR, 0o700)
+        rewritten = []
         installed_hook = None
         if os.path.exists(HOOK):
             with open(HOOK, "rb") as stream:
@@ -878,11 +884,14 @@ try:
                 regular_not_symlink(path, f"Firstmate Hermes plugin {os.path.basename(path)}")
                 with open(path, "rb") as stream:
                     installed = stream.read()
+            if installed != content:
+                rewritten.append(path)
             if installed != content or stat.S_IMODE(os.stat(path).st_mode) != 0o600:
                 atomic_write(path, content, 0o600)
         if candidate != original:
+            rewritten.append(CONFIG)
             atomic_write(CONFIG, candidate, stat.S_IMODE(config_info.st_mode))
-        refuse_gateway_holding_older_plugin()
+        refuse_gateway_holding_older_plugin(rewritten)
     else:
         validate_owned_files_for_remove()
         candidate = remove_config(original)

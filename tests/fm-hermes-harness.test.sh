@@ -533,6 +533,21 @@ SH
   kill "$restarted" 2>/dev/null
   wait "$restarted" 2>/dev/null
   expect_code 0 "$rc" "Hermes hook install refused a gateway restarted after the plugin was written"
+  # A gateway started with the Firstmate entries missing from config.yaml never
+  # enabled the plugin, even though the plugin file predates it.
+  printf 'model:\n  default: gpt-5.6-sol\n' > "$home/config.yaml"
+  restarted=$(start_fake_gateway "$home")
+  rc=0
+  out=$(HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install 2>&1) || rc=$?
+  kill "$restarted" 2>/dev/null
+  wait "$restarted" 2>/dev/null
+  [ "$rc" -ne 0 ] || fail "Hermes hook install accepted a running gateway that started before it re-enabled the plugin in config.yaml"
+  assert_contains "$out" "running Hermes gateway for $home (pid $restarted" \
+    "config-rewrite refusal did not name the gateway"
+  assert_contains "$out" "restart that gateway" "config-rewrite refusal did not name the fix"
+  assert_contains "$(cat "$home/config.yaml")" "firstmate-lifecycle" \
+    "config-rewrite refusal did not leave the re-enabled plugin in config.yaml for the restart to load"
   pass "Hermes hook install refuses while the profile's running gateway holds an older lifecycle plugin"
 }
 

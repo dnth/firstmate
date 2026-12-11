@@ -6161,9 +6161,11 @@ if [ "$HARNESS" = omp ] && [ "$OMP_LAUNCH_TEMPLATE" -eq 1 ]; then
   OMP_ABORT_CLEANUP=0
 fi
 if [ "$HERMES_LAUNCH_TEMPLATE" -eq 1 ]; then
+  HERMES_FAIL_HINT="inspect window $T"
+  [ "$HERMES_ABORT_CLEANUP" = 1 ] && HERMES_FAIL_HINT="stopping window $T; the cleanup outcome follows"
   if ! hermes_wait_for_ready; then
     printf 'failed: Hermes persistent TUI did not reach its verified ready composer\n' >> "$STATE/$ID.status"
-    echo "error: Hermes persistent TUI did not reach its verified ready composer; inspect window $T" >&2
+    echo "error: Hermes persistent TUI did not reach its verified ready composer; $HERMES_FAIL_HINT" >&2
     exit 1
   fi
   case "$EFFORT" in
@@ -6171,7 +6173,7 @@ if [ "$HERMES_LAUNCH_TEMPLATE" -eq 1 ]; then
       if ! hermes_submit_setup "/reasoning $EFFORT" 1.2 \
         || ! hermes_wait_for_reasoning "$EFFORT"; then
         printf 'failed: Hermes persistent TUI did not apply its session-scoped reasoning effort\n' >> "$STATE/$ID.status"
-        echo "error: Hermes persistent TUI did not apply reasoning=$EFFORT; inspect window $T" >&2
+        echo "error: Hermes persistent TUI did not apply reasoning=$EFFORT; $HERMES_FAIL_HINT" >&2
         exit 1
       fi
       ;;
@@ -6184,7 +6186,7 @@ if [ "$HERMES_LAUNCH_TEMPLATE" -eq 1 ]; then
   rm -f -- "$TURNEND"
   if ! hermes_submit_setup "$HERMES_POINTER" 0.3; then
     printf 'failed: Hermes persistent TUI brief pointer could not be submitted\n' >> "$STATE/$ID.status"
-    echo "error: Hermes persistent TUI brief pointer could not be submitted; inspect window $T" >&2
+    echo "error: Hermes persistent TUI brief pointer could not be submitted; $HERMES_FAIL_HINT" >&2
     exit 1
   fi
   HERMES_ACK_POLLS=${FM_HERMES_LAUNCH_ACK_POLLS:-120}
@@ -6203,7 +6205,7 @@ if [ "$HERMES_LAUNCH_TEMPLATE" -eq 1 ]; then
   done
   if [ "$HERMES_ACKED" -ne 1 ]; then
     printf 'failed: Hermes persistent TUI initial instruction did not publish a resumable session through its lifecycle bridge\n' >> "$STATE/$ID.status"
-    echo "error: Hermes persistent TUI initial instruction did not publish a resumable session through its lifecycle bridge; inspect window $T" >&2
+    echo "error: Hermes persistent TUI initial instruction did not publish a resumable session through its lifecycle bridge; $HERMES_FAIL_HINT" >&2
     exit 1
   fi
 fi
@@ -6336,7 +6338,7 @@ if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   if [ "$AGY_LAUNCH_PENDING" = 1 ]; then
     AGY_ABORT_DETAIL="task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR)"
   elif [ "$HERMES_ABORT_CLEANUP" = 1 ]; then
-    echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR)" >&2
+    echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); spawn stops endpoint $T and removes its record so no worker is left that the backlog does not own (the cleanup outcome follows) - close out local copy $WT by hand, then re-run the spawn" >&2
   elif [ "$RELAUNCH" -eq 0 ]; then
     if spawn_fresh_commit_rollback; then
       echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed so no worker is left that the backlog does not own - close out endpoint $T and local copy $WT by hand, then re-run the spawn" >&2
