@@ -478,6 +478,8 @@ run:
   head: "${FM_FAKE_RUN_HEAD:-abc1234}"
   pr: "https://github.com/o/r/pull/1"
   findings: none
+  steps[1]{step,status,findings,duration_ms}:
+    review,completed,0,0
 outcome: passed-with-override
 ci_override_reason: "live checks not all passed: Lint (fail)"
 EOF
@@ -492,6 +494,8 @@ run:
   head: "${FM_FAKE_RUN_HEAD:-abc1234}"
   pr: "https://github.com/o/r/pull/1"
   findings: none
+  steps[1]{step,status,findings,duration_ms}:
+    review,completed,0,0
 outcome: passed-with-skips
 automatic_skips: "publication skipped: no-mistakes.yaml pr.enabled=false"
 EOF
