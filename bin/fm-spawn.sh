@@ -5708,6 +5708,7 @@ if [ -n "${FM_OMP_AUTH_BROKER_URL:-}" ] || [ -n "${FM_OMP_AUTH_BROKER_TOKEN_FILE
   fi
 fi
 if [ "$KIND" = secondmate ]; then
+  SPAWN_WORKER_FM_HOME=$PROJ_ABS
   sq_home=$(shell_quote "$PROJ_ABS")
   sq_primary_home=$(shell_quote "$FM_HOME")
   if [ "$HARNESS" = omp ]; then
@@ -5730,11 +5731,13 @@ if [ "$KIND" = secondmate ]; then
   # injected carrier and this on/off snapshot are guaranteed to agree.
   LAUNCH="FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$sq_primary_home FM_HOME=$sq_home FM_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE FM_SUPERVISION_MODEL=$supervision_model $LAUNCH"
 else
+  SPAWN_WORKER_FM_HOME=$FM_HOME
   # Defense in depth for ordinary workers: an inherited FM_*_OVERRIDE set would
   # let worker-resident code (e.g. project extensions discovered by ambient
   # OMP loading) resolve the PRIMARY's operational directories and consent
   # files instead of the worker's own. Workers resolve their home from
-  # FM_HOME, which stays inherited; only the override knobs are cleared.
+  # FM_HOME, which is exported explicitly below and by the launch command;
+  # only the override knobs are cleared.
   # FM_TASK_ID stamps the launch command's environment as an ordinary task
   # worker's. bin/fm-primary-scope-lib.sh treats it as the worker-identity
   # boundary: the harness and every subprocess it starts inherit it, so a
@@ -5795,6 +5798,19 @@ else
     exit 1
   fi
 fi
+# Export FM_HOME on the same pre-launch channel as GOTMPDIR so a worker window
+# never inherits another home's FM_HOME from a shared tmux session or a
+# pane-owning daemon environment. Ship and scout panes get the launching home;
+# a secondmate pane gets its own. Herdr binds the value to its atomic launch
+# command instead, because it accepts no separate setup command.
+if [ "$BACKEND" = herdr ]; then
+  HERDR_LAUNCH_ENV="${HERDR_LAUNCH_ENV}FM_HOME=$(shell_quote "$SPAWN_WORKER_FM_HOME") "
+else
+  if ! spawn_send_text_line "$T" "export FM_HOME=$(shell_quote "$SPAWN_WORKER_FM_HOME")"; then
+    echo "error: FM_HOME export could not be submitted safely for $W" >&2
+    exit 1
+  fi
+fi
 # Send through the exact channel that already ships GOTMPDIR, so every backend
 # and harness - ship, scout, and secondmate - gets it before launch. Skipped
 # entirely when trace context is off.
@@ -5803,7 +5819,7 @@ if [ -n "$SPAWN_TRACEPARENT" ]; then
     HERDR_LAUNCH_ENV="${HERDR_LAUNCH_ENV}TRACEPARENT=$(shell_quote "$SPAWN_TRACEPARENT") "
     if ! echo "traceparent=$SPAWN_TRACEPARENT" >> "$STATE/$ID.meta"; then
       HERDR_LAUNCH_ENV=
-      LAUNCH="unset TRACEPARENT; GOTMPDIR=$(shell_quote "$TASK_TMP/gotmp") $LAUNCH"
+      LAUNCH="unset TRACEPARENT; GOTMPDIR=$(shell_quote "$TASK_TMP/gotmp") FM_HOME=$(shell_quote "$SPAWN_WORKER_FM_HOME") $LAUNCH"
     fi
   elif spawn_send_text_line "$T" "export TRACEPARENT=$SPAWN_TRACEPARENT"; then
     if ! echo "traceparent=$SPAWN_TRACEPARENT" >> "$STATE/$ID.meta"; then
@@ -5820,6 +5836,15 @@ fi
 sleep 0.3
 [ "$BACKEND" != herdr ] || LAUNCH="$HERDR_LAUNCH_ENV$LAUNCH"
 [ -z "$OMP_LAUNCH_PATH_GUARD" ] || LAUNCH="$OMP_LAUNCH_PATH_GUARD$LAUNCH"
+# A pane-owning daemon does not inherit this process's environment, so a ship
+# or scout resolves its home explicitly: without this its bin/*.sh scripts fall
+# back to their own code root as the home. The export leads the assembled
+# command, after every backend and OMP prefix, so it also covers a backend that
+# binds its environment to the launch itself (herdr) instead of a pane shell.
+# A secondmate receives its own home in the FM_HOME assignment above.
+if [ "$KIND" != secondmate ]; then
+  LAUNCH="export FM_HOME=$(shell_quote "$FM_HOME"); $LAUNCH"
+fi
 # The full launch is staged to a private script and typed as a short
 # /bin/bash invocation below, so no shell-quoted wrapper is needed here.
 # exec already sits at each template's executable (launch_template), which is
