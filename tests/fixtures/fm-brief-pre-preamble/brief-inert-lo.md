@@ -91,5 +91,6 @@ This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch `fm/brief-inert-lo` and every declared acceptance criterion has a receipt. Do NOT push, do NOT open a PR, do NOT merge.
 Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.
 When it is implemented, committed, and ready in the branch, append `done: ready in branch fm/brief-inert-lo` to the status file and stop.
+That `done:` is accepted only when your latest commit is on branch `fm/brief-inert-lo` in the project, not only in a detached or separate copy.
 The `done:` line must carry the `ready in branch` marker - it is the delivery artifact - and teardown refuses a `done:` that names none.
 The configured merge authority approves the ready branch, then firstmate merges it into local `main` through the guarded fast-forward path.

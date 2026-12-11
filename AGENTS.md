@@ -361,7 +361,7 @@ Use the same evidence-first form for objections or clarifying challenges rather 
 
 Reach the captain immediately for:
 
-- Work ready for their review, with the full PR URL.
+- Work ready for their review, with the PR's recorded URL.
 - Finished investigation findings, relayed as findings rather than only a completion notice.
 - Gate findings that `ask-user-authority` escalates.
 - A real blocker or failure after the relevant playbook is exhausted.
@@ -372,7 +372,7 @@ Do not surface automatic fixes, retries, routine progress, internal supervision 
 The short acknowledgement `Captain, shipshape.` is reserved for a real captain request that needs nothing more, sent without characterizing unrelated open decisions; a routine operational update earns no captain-facing reply of its own.
 Batch non-urgent updates into the next natural reply.
 Use plain chat for a yes-or-no decision and `lavish-axi` only when several options or a structured report benefit from a visual surface.
-Whenever a PR is mentioned, include its full `https://...` URL before any shorthand reference.
+Whenever a PR is mentioned, and in the final reply of any review or merge ask, include its full `https://...` URL copied verbatim from the worker's ready line, a checks-green crew-state line, or the task's `pr=` record, never built from memory; when none holds one yet, give only the identifier you actually have.
 Mention cost as a courtesy when unusually much work is running, but never block on it.
 
 ## 10. Backlog contract

@@ -7,6 +7,15 @@
 # Initial ship PR registration requires complete acceptance evidence
 # (bin/fm-receipt-check.sh <task-id> exits 0); missing or invalid receipts
 # refuse registration naming the criteria.
+# A GitHub pull request the forge reports as a draft is refused before anything
+# is recorded or armed: a draft cannot be merged, so a poll armed on it would
+# wait for an event that cannot occur. Mark it ready for review and arm again;
+# a lane that keeps a draft on purpose declares a wait instead of done. An
+# unreadable draft state does not refuse, like the optional head read below.
+# Initial direct-PR registration also applies the named-head gate owned by
+# bin/fm-worktree-clean-lib.sh: the worker copy's HEAD must be reachable outside
+# that copy. A no-mistakes ship's named head is the forge head its run is proven
+# against below.
 # A ship PR-ready also proves its review manifest and body format through
 # bin/fm-review-manifest.sh, whose header owns the GitHub-only contract and
 # coverage disclosure. A verified Pipeline digest is atomically recorded as
@@ -52,6 +61,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 # shellcheck source=bin/fm-nm-run-lib.sh
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
+# shellcheck source=bin/fm-worktree-clean-lib.sh
+. "$SCRIPT_DIR/fm-worktree-clean-lib.sh"
 
 NM_TIMEOUT=${FM_PR_CHECK_NM_TIMEOUT:-10}
 case "$NM_TIMEOUT" in ''|*[!0-9]*) NM_TIMEOUT=10 ;; esac
@@ -124,6 +135,16 @@ if [ "$PROVIDER" = gitlab ] && ! command -v glab >/dev/null 2>&1; then
   exit 1
 fi
 
+# The draft state is read before anything is recorded or armed. Only a positive
+# draft reading refuses, because an unreadable one must not block arming.
+if [ "$PROVIDER" = github ] && command -v gh >/dev/null 2>&1; then
+  DRAFT_JSON=$(gh pr view "$URL" --json isDraft 2>/dev/null || true)
+  if [ "$(fm_pr_json_draft_state "$DRAFT_JSON")" = true ]; then
+    echo "error: PR-ready refused for $ID: $URL is a draft pull request, which cannot be merged; mark it ready for review and report again, or declare a wait instead of done if the draft is deliberate" >&2
+    exit 1
+  fi
+fi
+
 "$FM_ROOT/bin/fm-guard.sh" || true
 
 # pr_head is recorded only from a forge-observed value.
@@ -145,6 +166,7 @@ KIND=$(grep '^kind=' "$META" | tail -1 | cut -d= -f2- || true)
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 RECORDED_PR=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
 NM_RUN_ID=$(grep '^nm_run_id=' "$META" | tail -1 | cut -d= -f2- || true)
+PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
 ALREADY_REGISTERED=0
 if [ "$RECORDED_PR" = "$URL" ]; then
   if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
@@ -163,6 +185,12 @@ if [ "$ALREADY_REGISTERED" -eq 0 ] && [ "$KIND" = ship ]; then
       else "evidence check failed" end' 2>/dev/null || printf 'evidence check failed')
     echo "error: PR-ready refused for $ID: $EVIDENCE_DETAIL" >&2
     exit 1
+  fi
+  if [ "$MODE" = direct-PR ]; then
+    [ -n "$WT" ] && [ -d "$WT" ] \
+      || { echo "error: PR-ready refused for $ID: the named head cannot be verified without the task worktree" >&2; exit 1; }
+    GATE_REASON=$(fm_worktree_named_head_gate "$WT" "$PROJECT" "$MODE") \
+      || { echo "error: PR-ready refused for $ID: $GATE_REASON" >&2; exit 1; }
   fi
 fi
 

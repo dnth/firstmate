@@ -60,6 +60,7 @@ WATCH="$ROOT/bin/fm-watch.sh"
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
 REGISTER="$ROOT/bin/fm-check-register.sh"
 TMP_ROOT=$(fm_test_tmproot fm-pr-check-security)
+fm_git_identity fmtest fmtest@example.invalid
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 REAL_CP=$(command -v cp)
 REAL_MV=$(command -v mv)
@@ -107,6 +108,11 @@ make_case() {
   fakebin="$dir/fakebin"
   fake_root="$dir/root"
   mkdir -p "$dir/home/state" "$dir/home/data" "$dir/home/config" "$dir/wt" "$fakebin" "$fake_root/bin"
+  # The worker copy's HEAD is already pushed, so direct-PR registration passes
+  # the named-head gate unless a case commits past it.
+  git -C "$dir/wt" init -q
+  git -C "$dir/wt" commit -q --allow-empty -m init
+  git -C "$dir/wt" update-ref refs/remotes/origin/fm/task-a HEAD
   cat > "$fake_root/bin/fm-guard.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'guard\n' >> "$FM_TEST_GUARD_LOG"
@@ -116,6 +122,9 @@ SH
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
 case " $* " in
+  *" isDraft "*)
+    printf '{"isDraft":%s}\n' "${FM_TEST_GH_DRAFT:-false}"
+    ;;
   *" headRefOid "*)
     if [ -n "${FM_TEST_GH_HEAD_READY:-}" ]; then
       : > "$FM_TEST_GH_HEAD_READY"
@@ -520,6 +529,60 @@ test_invalid_entrypoints_have_zero_side_effects() {
   [ ! -s "$dir/guard.log" ] || fail "invalid direct or merge data called the guard"
   [ ! -e "$TMP_ROOT/escape.check.sh" ] || fail "task traversal wrote outside state"
   pass "PR and teardown entrypoints reject invalid arguments before every side effect"
+}
+
+# A draft cannot be merged, so arming a merge poll on one waits for an event
+# that cannot occur. Only a positive draft reading refuses, before anything is
+# recorded or armed; a ready or unreadable one arms as before.
+test_draft_pull_request_is_not_armed() {
+  local dir
+  dir=$(make_case draft-refused)
+  write_task_meta "$dir"
+  cp "$dir/home/state/task-a.meta" "$dir/meta.before"
+  FM_TEST_GH_DRAFT=true run_check_entry "$dir" task-a https://github.com/o/r/pull/9 \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "arming accepted a draft pull request"
+  grep -Fq 'https://github.com/o/r/pull/9 is a draft pull request' "$dir/stderr" \
+    || fail "the refusal did not name the draft pull request: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$dir/home/state/task-a.meta" || fail "a refused draft changed the task metadata"
+  assert_no_final_poll "$dir/home/state"
+  [ ! -s "$dir/guard.log" ] || fail "a refused draft reached the guard"
+
+  dir=$(make_case draft-cleared)
+  write_task_meta "$dir"
+  FM_TEST_GH_DRAFT=false run_check_entry "$dir" task-a https://github.com/o/r/pull/9 \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "arming refused a ready pull request: $(cat "$dir/stderr")"
+  [ -f "$dir/home/state/task-a.check.sh" ] || fail "a ready pull request was not armed"
+
+  dir=$(make_case draft-unreadable)
+  write_task_meta "$dir"
+  FM_TEST_GH_DRAFT=null run_check_entry "$dir" task-a https://github.com/o/r/pull/9 \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "an unreadable draft state blocked arming: $(cat "$dir/stderr")"
+  [ -f "$dir/home/state/task-a.check.sh" ] || fail "an unreadable draft state was not armed"
+  pass "arming refuses a draft pull request, naming it, and arms a ready or unreadable one"
+}
+
+# A direct-PR worker pushes from its own copy: the forge still holds the head
+# pushed when the PR opened, but a later fix committed only in the copy is the
+# head its done names, so initial registration is refused until it is pushed.
+test_direct_pr_head_only_in_worker_copy_refuses_registration() {
+  local dir pushed later
+  dir=$(make_case direct-pr-unpushed)
+  write_task_meta "$dir"
+  pushed=$(git -C "$dir/wt" rev-parse HEAD)
+  git -C "$dir/wt" commit -q --allow-empty -m 'fix only in the copy'
+  later=$(git -C "$dir/wt" rev-parse HEAD)
+  FM_TEST_GH_HEAD=$pushed run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "a direct-PR head with an unpushed later commit was registered"
+  grep -Fq "named head $later exists only in the worker copy" "$dir/stderr" \
+    || fail "the refusal did not name the unpushed commit: $(cat "$dir/stderr")"
+  ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "an unpushed named head still recorded pr="
+  assert_no_final_poll "$dir/home/state"
+
+  git -C "$dir/wt" update-ref refs/remotes/origin/fm/task-a HEAD
+  FM_TEST_GH_HEAD=$later run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "a pushed named head was refused: $(cat "$dir/stderr")"
+  [ -f "$dir/home/state/task-a.check.sh" ] || fail "a pushed named head was not armed"
+  pass "direct-PR registration is refused while its named head exists only in the worker copy"
 }
 
 test_valid_recording_and_merge_derivation() {
@@ -2525,6 +2588,8 @@ test_metadata_identity_parse_is_order_independent
 test_watcher_defers_pre_metadata_poll_during_publication_lock
 test_watcher_surfaces_pre_metadata_poll_after_publication_lock_stales
 test_invalid_entrypoints_have_zero_side_effects
+test_draft_pull_request_is_not_armed
+test_direct_pr_head_only_in_worker_copy_refuses_registration
 test_valid_recording_and_merge_derivation
 test_rejected_metacharacter_bytes_are_inert
 test_bounded_watcher_polls_under_unacked_downtime
