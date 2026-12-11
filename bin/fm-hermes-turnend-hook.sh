@@ -10,6 +10,17 @@
 # writers drop YAML comments, so install accepts its exact hook entries left
 # without markers as already installed, and remove refuses them with the fix.
 #
+# A long-running profile gateway (`hermes gateway run`, for example a systemd
+# user service) runs every TUI turn and imports the plugin once, at its own
+# start. Install therefore writes the current plugin first and then refuses
+# while the gateway named by the profile's gateway.pid record is alive and
+# either started before plugin.yaml or __init__.py was last written or this
+# install run changed the plugin files or config.yaml, because that gateway's
+# hooks still run the older plugin state. A config.yaml rewrite refuses only on
+# the install run that performs it, so a retry before the gateway restarts can
+# pass. The fix is to restart that gateway; this command never restarts it. A record whose process is gone, or whose pid now
+# belongs to a process with a different start time, is not a running gateway.
+#
 # The shell hook remains the one lifecycle-event handler. The enabled
 # firstmate-lifecycle plugin invokes it from persistent TUI gateway turns,
 # while classic/headless Hermes can invoke the same handler through config
@@ -36,7 +47,7 @@ set -u
 case "${1:-}" in
   install|remove) ACTION=$1 ;;
   -h|--help)
-    sed -n '2,26{s/^# \{0,1\}//;p;}' "$0"
+    sed -n '2,38{s/^# \{0,1\}//;p;}' "$0"
     exit 0
     ;;
   *)
@@ -746,6 +757,73 @@ def validate_owned_files_for_remove() -> None:
         validate_plugin_cache()
 
 
+def process_start_epoch(pid: int, recorded_ticks):
+    """Start time of a live pid in epoch seconds, or None when it is not that process.
+
+    Linux reads the kernel start time and also rejects a reused pid whose start
+    does not match the record Hermes wrote; elsewhere ps reports it to the second.
+    """
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as stream:
+            fields = stream.read().rsplit(")", 1)[1].split()
+    except FileNotFoundError:
+        if os.path.isdir("/proc/self"):
+            return None
+        fields = None
+    if fields is not None:
+        ticks = int(fields[19])
+        if isinstance(recorded_ticks, int) and not isinstance(recorded_ticks, bool) and recorded_ticks != ticks:
+            return None
+        with open("/proc/stat", encoding="utf-8") as stream:
+            boot = next(int(line.split()[1]) for line in stream if line.startswith("btime "))
+        return boot + ticks / os.sysconf("SC_CLK_TCK")
+    import subprocess
+    import time
+    result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                            env={**os.environ, "LC_ALL": "C"}, check=False)
+    started = result.stdout.strip()
+    if result.returncode != 0 or not started:
+        return None
+    return time.mktime(time.strptime(started, "%a %b %d %H:%M:%S %Y"))
+
+
+def refuse_gateway_holding_older_plugin(rewritten) -> None:
+    record_path = os.path.join(HERMES_HOME, "gateway.pid")
+    try:
+        with open(record_path, encoding="utf-8") as stream:
+            record = json.load(stream)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as error:
+        print(f"fm-hermes-turnend-hook: warning: cannot read {record_path} ({error}); "
+              "not checking whether the running gateway loaded the current plugin.", file=sys.stderr)
+        return
+    pid = record.get("pid") if isinstance(record, dict) else None
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        print(f"fm-hermes-turnend-hook: warning: {record_path} names no gateway pid; "
+              "not checking whether the running gateway loaded the current plugin.", file=sys.stderr)
+        return
+    started = process_start_epoch(pid, record.get("start_time"))
+    if started is None:
+        return
+    written, newest = max((os.stat(path).st_mtime, path) for path in (PLUGIN_INIT, PLUGIN_MANIFEST))
+    import datetime
+    stamp = lambda epoch: datetime.datetime.fromtimestamp(epoch).astimezone().isoformat(timespec="seconds")
+    # One second of slack covers the whole-second boot time and ps start time.
+    if written > started + 1:
+        newer = f"{newest} (written {stamp(written)})"
+    elif rewritten:
+        newer = f"what this install just wrote to {', '.join(rewritten)}"
+    else:
+        return
+    refuse(
+        f"the running Hermes gateway for {HERMES_HOME} (pid {pid}, started {stamp(started)}) loaded older "
+        f"Firstmate lifecycle plugin state than {newer}, so lifecycle hooks cannot "
+        "reach a new task; restart that gateway (when it runs as the hermes-gateway systemd user service: "
+        "systemctl --user restart hermes-gateway), then spawn again. Firstmate never restarts it."
+    )
+
+
 try:
     if not os.path.isdir(HERMES_HOME) or os.path.islink(HERMES_HOME):
         refuse(f"Hermes home is missing or unexpected at {HERMES_HOME}.")
@@ -791,6 +869,7 @@ try:
         else:
             os.makedirs(PLUGIN_DIR, mode=0o700)
         os.chmod(PLUGIN_DIR, 0o700)
+        rewritten = []
         installed_hook = None
         if os.path.exists(HOOK):
             with open(HOOK, "rb") as stream:
@@ -806,10 +885,14 @@ try:
                 regular_not_symlink(path, f"Firstmate Hermes plugin {os.path.basename(path)}")
                 with open(path, "rb") as stream:
                     installed = stream.read()
+            if installed != content:
+                rewritten.append(path)
             if installed != content or stat.S_IMODE(os.stat(path).st_mode) != 0o600:
                 atomic_write(path, content, 0o600)
         if candidate != original:
+            rewritten.append(CONFIG)
             atomic_write(CONFIG, candidate, stat.S_IMODE(config_info.st_mode))
+        refuse_gateway_holding_older_plugin(rewritten)
     else:
         validate_owned_files_for_remove()
         candidate = remove_config(original)

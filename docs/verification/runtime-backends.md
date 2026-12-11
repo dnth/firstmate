@@ -226,6 +226,36 @@ The installed launcher is a shell chain that execs `python3 -I -c <script> "$@"`
 A fresh `HERMES_HOME` also installs an isolated per-data-root dependency set (about 1.2 GB) on its first launch, which outlasts the 60 s ready gate, so the run reused a profile pre-warmed by one manual launch.
 For the same reason `tests/fm-hermes-live-e2e.test.sh`, which creates a fresh profile, has not been rerun on v0.23.1; its `FM_HERMES_LIVE_MODEL` and `FM_HERMES_LIVE_EFFORT` variables select the provider-qualified model and effort for that run.
 
+On 2026-12-11 the same Hermes Agent v0.23.1 install was verified on Herdr against the owner's real Hermes home (`~/.hermes`, with Discord and Telegram connected to its long-running `hermes-gateway` systemd user service), with a temporary Firstmate home, a throwaway repository, and the named lab session from `fm-herdr-lab.sh`.
+The first real-home attempt had failed because that gateway was restarted before the first post-v0.23.1 spawn rewrote the lifecycle plugin, so it kept running the older plugin, which forwarded the gateway's own working directory (`~/.hermes`) and never matched a worktree.
+The installer now refuses a spawn while the profile's `gateway.pid` names a live gateway that started before `plugin.yaml` or `__init__.py` was last written, or when that install run rewrote `config.yaml`.
+A `config.yaml` rewrite refuses only on the install run that performs it, so a retry before the gateway restarts can pass.
+Against a byte copy of that home with the live gateway record it printed `refused: the running Hermes gateway for <home> (pid 438296, started 2026-12-11T17:03:49+08:00) loaded an older Firstmate lifecycle plugin than <home>/plugins/firstmate-lifecycle/__init__.py (written 2026-12-11T17:05:11+08:00)` and wrote nothing.
+After one gateway restart:
+
+```sh
+HERDR_SESSION="$HERDR_LAB_SESSION" FM_HOME="$FMH" FM_SPAWN_NO_GUARD=1 \
+  bin/fm-spawn.sh "$ID" "$PROJECT" --harness hermes --backend herdr \
+  --model anthropic/claude-opus-5-5 --effort high --mode local-only --yolo off
+HERDR_SESSION="$HERDR_LAB_SESSION" FM_HOME="$FMH" bin/fm-send.sh "$ID" /exit
+HERDR_SESSION="$HERDR_LAB_SESSION" FM_HOME="$FMH" bin/fm-teardown.sh "$ID" --force
+```
+
+```text
+spawned hermes-realhome-2819403 harness=hermes kind=ship mode=local-only yolo=off window=fm-lab-fm-hermes-realho-2819444-26038:w1:p2
+spawn_rc=0 elapsed=21s
+hermes-session: local-0c32688a930122005402a4aac4c7f8467c1df40a603ec36f506ff5f5fe409cf2
+hermes-started: local-0c32688a...09cf2:pre_llm_call:2883663:<nonce>
+turn-ended: hermes-realhome-2819403.turn-ended.s1796981677.2823713.5019
+busy_state: idle hermes-hook event=session-end
+ ·  reasoning: high
+ ┊  HERMES-REALHOME-OK
+ ─ ready │ opus 5.5 high │ 30.5k/1M
+exit_rc=0
+teardown_rc=0
+lab_teardown_rc=0
+```
+
 ### Hermes task-owned process teardown
 
 Hermes Agent v0.20.0 and Herdr 0.7.3 were verified on 2026-08-25 against the ownership selector at head `aa25fee3`.
