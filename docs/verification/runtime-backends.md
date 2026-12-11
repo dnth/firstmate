@@ -308,7 +308,7 @@ The guard checks the real process PID and preserves the provider's exact `errorM
 `tests/fm-omp-primary.test.sh` additionally checks private journal publication and removal after provider recovery; `tests/fm-omp-secondmate.test.sh` checks that the ack refuses a foreign-PID journal and preserves all binding refusals.
 
 The complete tmux role matrix reran on 2026-07-31 against OMP 17.1.8 using separate private tmux sockets, temporary homes, and disposable git worktrees:
-The ordinary-text steering transport described in the dated OMP role-matrix records below was superseded by the local steering inbox; [Local steering inbox](#local-steering-inbox) owns the current record-to-ack proof, while slash commands, keys, explicit targets, and remote secondmates retain the typed transport those records exercise.
+The ordinary-text steering transport described in the dated OMP role-matrix records below was superseded by the local steering inbox; [Local steering inbox](#local-steering-inbox) owns the current record-to-ack proof, while slash commands, keys, explicit targets, and every send to a non-OMP remote secondmate retain the typed transport those records exercise; ordinary text to an OMP remote secondmate lands in its canonical durable inbox.
 
 ```sh
 omp --version
