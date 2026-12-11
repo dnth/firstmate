@@ -72,14 +72,20 @@ test_stop_command_runs_the_declared_action() {
 }
 
 test_escalate_only_escalates_and_lets_the_step_finish() {
-  local done_mark="$TMP_ROOT/esc.done" pid rc=0
+  local done_mark="$TMP_ROOT/esc.done" release="$TMP_ROOT/esc.release" pid rc=0
   : > "$STATUS"
-  run_budget esc -- bash -c "sleep 4; touch '$done_mark'" &
+  # The step runs until the test releases it, so the escalation is observed
+  # while it is still running regardless of host load.
+  run_budget esc -- bash -c "while [ ! -e '$release' ]; do sleep 0.1; done; touch '$done_mark'" &
   pid=$!
-  sleep 3
+  for _ in $(seq 1 300); do
+    [ "$(line_count "$STATUS" 'budget-esc')" -eq 0 ] || break
+    sleep 0.1
+  done
   assert_grep 'blocked [key=budget-esc]: esc over budget 2s; escalate-only (captain-approved), step still running' "$STATUS" \
     "escalate-only must escalate at the budget while the step runs on"
   assert_absent "$done_mark" "the fixture step finished before the escalation was checked"
+  : > "$release"
   wait "$pid" || rc=$?
   expect_code 0 "$rc" "an escalate-only step that finished on its own"
   assert_present "$done_mark" "escalate-only must not stop the step"
