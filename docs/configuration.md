@@ -495,6 +495,15 @@ The card wraps and clips to the available width, falling back to only its header
 The record's `mode` supports `hint` or `off`, and its TypeSafe request is bounded and redacted before transmission.
 The current runtime-API verification and focused regression command are recorded in [`docs/verification/runtime-backends.md`](verification/runtime-backends.md#omp-compact-adviser-runtime-api-addendum).
 
+## OMP worker overlay (.omp/fm-worker-overlay.yml)
+
+Every OMP ship and scout Firstmate launches, fresh or relaunched, passes the tracked `.omp/fm-worker-overlay.yml` through OMP's per-launch `--config`, which layers it over the project and captain config for that session only.
+The overlay pins `composer.predictions: false`, so an unattended worker never draws predicted-next-message ghost text in its composer, where a style-less terminal capture cannot tell the suggestion from a typed draft, and never spends the extra billed request.
+The captain's own primary session and a secondmate's own primary never pass the overlay, so their composer predictions stay as configured.
+Those same launches export `COMPACT_ADVISER_DISABLE=1`, the switch [`.omp/extensions/lib/compact-adviser/disable.ts`](../.omp/extensions/lib/compact-adviser/disable.ts) honors, so an unattended OMP worker never activates the compact adviser.
+No configuration file gates that switch and there is no opt-out; the captain's primary session and a secondmate's own primary never receive it, so their advisory behavior is unchanged.
+`bin/fm-spawn.sh` owns the exact launch carrier for each backend, and `bin/fm-omp-capabilities.sh` refuses an OMP build whose `--help` does not list `--config=`.
+
 ## OMP supervision branch
 
 On an OMP primary, a persistent in-process supervision branch handles eligible task-local wake rows and selected heartbeat reviews while keeping main-only rows on the captain-facing path; [docs/omp-supervision-branch.md](omp-supervision-branch.md) owns row eligibility, mixed-queue dispatch, heartbeat routing, and the pre-drain recheck.

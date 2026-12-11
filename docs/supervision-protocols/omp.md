@@ -5,7 +5,7 @@ When this session owns supervision and away mode is not active:
    After handling all emitted wakes and reconciling open decisions, unread status lines, and any STATUS OUTCOME BACKSTOP entry, run the exact `--ack-through` command printed as `WAKE_ACK_REQUIRED`; until then the work remains durable for idempotent re-handling after interruption.
    Every STATUS OUTCOME BACKSTOP entry stays pending until its printed `bin/fm-branch-outcome.sh deliver` receipt is recorded; relay the event to the captain, then run that exact command.
 2. Confirm plain `omp` auto-loaded `__FM_OMP_PRIMARY_EXT__` from the repository's native `.omp/extensions/` directory.
-3. If native discovery is unavailable, restart with `omp -e __FM_OMP_PRIMARY_EXT__`.
+3. If native discovery is unavailable, __FM_OMP_RESTART_SHORT__ and pass `-e __FM_OMP_PRIMARY_EXT__`.
 4. First cycle only: make the one required `fm_watch_arm_omp` tool call.
    Use `/fm-watch-arm-omp` only as a human-entered fallback.
    Never run `bin/fm-watch-arm.sh` through OMP's bash tool because the primary safety check denies that foreground shape and extension-owned cleanup would be bypassed.
@@ -21,7 +21,7 @@ When this session owns supervision and away mode is not active:
    The re-assertion is the same idempotent ensure the repair tool performs: a live arm child or a scheduled continuity retry is left unchanged, a lock this session does not own is refused, and the home-scoped watcher singleton prevents a second cycle.
 10. Ordinary work, turn completion, and ordinary notification handling must not call `fm_watch_arm_omp` again because continuity is extension-owned.
 11. An unexpected child close enters bounded exponential retry, and an exhausted retry or lost session lock is surfaced as a watcher failure.
-12. Missing, failed, or unhealthy cycle only: drain queued notifications, inspect the failure, call `fm_watch_arm_omp`, and restart with the explicit `-e` fallback if the integration is missing or stale.
+12. Missing, failed, or unhealthy cycle only: drain queued notifications, inspect the failure, call `fm_watch_arm_omp`, and __FM_OMP_RESTART_SHORT__ if the integration is missing or stale.
 13. Never use shell `&` for watcher supervision.
 14. While the supervision branch is active, MAIN must claim the reserved backlog lease before every `tasks-axi` or direct `data/backlog.md` mutation, then release it after the mutation: `bin/fm-lease.sh claim backlog`, mutate, `bin/fm-lease.sh release backlog`.
 15. A turn opened only by a watcher wake, or by an advisor note continuing such a turn, that has nothing captain-facing ends with exactly `…` (one ellipsis character) as its whole final message, never a no-change line; OMP shows nothing for it and, in the default `mechanical` recovery mode, does not re-prompt a final message that has text.
