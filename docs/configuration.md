@@ -502,7 +502,7 @@ The overlay pins `composer.predictions: false`, so an unattended worker never dr
 The captain's own primary session and a secondmate's own primary never pass the overlay, so their composer predictions stay as configured.
 Those same launches export `COMPACT_ADVISER_DISABLE=1`, the switch [`.omp/extensions/lib/compact-adviser/disable.ts`](../.omp/extensions/lib/compact-adviser/disable.ts) honors, so an unattended OMP worker never activates the compact adviser.
 No configuration file gates that switch and there is no opt-out; the captain's primary session and a secondmate's own primary never receive it, so their advisory behavior is unchanged.
-`bin/fm-spawn.sh`'s header owns the exact launch carrier for each backend, and `bin/fm-omp-capabilities.sh` refuses an OMP build whose `--help` does not list `--config=`.
+`bin/fm-spawn.sh` owns the exact launch carrier for each backend, and `bin/fm-omp-capabilities.sh` refuses an OMP build whose `--help` does not list `--config=`.
 
 ## OMP supervision branch
 
