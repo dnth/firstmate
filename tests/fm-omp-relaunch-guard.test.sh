@@ -552,12 +552,13 @@ test_omp_relaunch_isolation() {
 }
 
 
-test_omp_worker_launch_pins_predictions_and_adviser_off() {
-  local rec id out status invocation script launch overlay seen
-  id=$(case_id posture)
-  rec=$(make_relaunch_case relaunch-posture "$id")
+stage_worker_relaunch() {  # <case-tag> <kind> <harness>: relaunch one worker and set LAUNCH_SCRIPT
+  local tag=$1 kind=$2 harness=$3 rec id out status invocation quote
+  id=$(case_id "$tag")
+  rec=$(make_relaunch_case "relaunch-$tag" "$id")
   read_relaunch_record "$rec"
   write_omp_meta "$HOME_DIR/state/$id.meta" "$id" "$WT_DIR" "$PROJ_DIR" "$FAKEBIN_DIR"
+  sed -i -e "s/^kind=ship$/kind=$kind/" -e "s/^harness=omp$/harness=$harness/" "$HOME_DIR/state/$id.meta"
   create_prior_artifacts "$HOME_DIR/state" "$id" "/tmp/fm-$id"
 
   out=$(FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
@@ -572,22 +573,37 @@ test_omp_worker_launch_pins_predictions_and_adviser_off() {
     PATH="$FAKEBIN_DIR:$PATH" \
     "$SPAWN" "$id" --relaunch 2>&1)
   status=$?
-  expect_code 0 "$status" "OMP ship relaunch for the launch-posture test should succeed: $out"
+  expect_code 0 "$status" "$harness $kind relaunch for the launch-posture test should succeed: $out"
 
-  invocation=$(sed -n '1p' "$LAUNCH_LOG")
+  invocation=$(grep -m1 '^/bin/bash .*\.fm-launch-' "$LAUNCH_LOG")
   quote=$(printf '\x27')
-  script=${invocation#/bin/bash }
-  script=${script#"$quote"}
-  script=${script%"$quote"}
-  [ -f "$script" ] || fail "staged OMP launch script is missing"
-  launch=$(cat "$script")
+  LAUNCH_SCRIPT=${invocation#/bin/bash }
+  LAUNCH_SCRIPT=${LAUNCH_SCRIPT#"$quote"}
+  LAUNCH_SCRIPT=${LAUNCH_SCRIPT%"$quote"}
+  [ -f "$LAUNCH_SCRIPT" ] || fail "staged $harness $kind launch script is missing"
+}
+
+test_omp_worker_launch_pins_predictions_and_adviser_off() {  # <kind>
+  local kind=$1 launch overlay seen
+  stage_worker_relaunch "posture-$kind" "$kind" omp
+  launch=$(cat "$LAUNCH_SCRIPT")
 
   overlay="$ROOT/.omp/fm-worker-overlay.yml"
   [ -f "$overlay" ] || fail "tracked OMP worker overlay is missing"
   assert_contains "$launch" "--config '$overlay'" \
-    "OMP worker launch did not pass the worker posture overlay"
-  grep -Eq '^[[:space:]]*predictions:[[:space:]]*false[[:space:]]*$' "$overlay" \
-    || fail "OMP worker overlay does not pin composer predictions off"
+    "OMP $kind launch did not pass the worker posture overlay"
+  python3 - "$overlay" <<'PY' || fail "OMP worker overlay does not pin composer.predictions to false"
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config = yaml.safe_load(stream)
+composer = config.get("composer") if isinstance(config, dict) else None
+if not isinstance(composer, dict) or composer.get("predictions") is not False:
+    raise SystemExit(1)
+PY
+  assert_contains "$(cat "$LAUNCH_LOG")" "export COMPACT_ADVISER_DISABLE=1" \
+    "OMP $kind pane did not receive the compact-adviser switch before launch"
 
   # Execute the launch the pane actually received, with the agent replaced by a
   # probe. A contrary ambient value proves the launch itself sets the kill
@@ -598,11 +614,32 @@ printf '%s\n' "${COMPACT_ADVISER_DISABLE-unset}"
 SH
   chmod +x "$FAKEBIN_DIR/omp"
   seen=$(env -i HOME="$TMP_ROOT/probe-home" PATH="$FAKEBIN_DIR:/usr/bin:/bin" \
-    TERM=xterm COMPACT_ADVISER_DISABLE=0 /bin/bash "$script" 2>&1) \
-    || fail "staged OMP launch failed to run: $seen"
-  assert_equals 1 "$seen" "OMP worker launch did not disable the compact adviser"
+    TERM=xterm COMPACT_ADVISER_DISABLE=0 /bin/bash "$LAUNCH_SCRIPT" 2>&1) \
+    || fail "staged OMP $kind launch failed to run: $seen"
+  assert_equals 1 "$seen" "OMP $kind launch did not disable the compact adviser"
 
-  pass "OMP worker launch pins composer predictions off and disables the compact adviser"
+  pass "OMP $kind launch pins composer predictions off and disables the compact adviser"
+}
+
+test_non_omp_worker_launch_keeps_omp_posture_off() {
+  local seen
+  stage_worker_relaunch posture-claude ship claude
+  assert_not_contains "$(cat "$LAUNCH_LOG")" "--config" \
+    "claude worker launch received the OMP worker overlay"
+  assert_not_contains "$(cat "$LAUNCH_LOG")" "COMPACT_ADVISER_DISABLE" \
+    "claude worker pane or launch received the OMP compact-adviser switch"
+
+  cat > "$FAKEBIN_DIR/claude" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${COMPACT_ADVISER_DISABLE-unset}"
+SH
+  chmod +x "$FAKEBIN_DIR/claude"
+  seen=$(env -i HOME="$TMP_ROOT/probe-home" PATH="$FAKEBIN_DIR:/usr/bin:/bin" \
+    TERM=xterm /bin/bash "$LAUNCH_SCRIPT" 2>&1) \
+    || fail "staged claude launch failed to run: $seen"
+  assert_equals unset "$seen" "claude worker launch set the OMP compact-adviser switch"
+
+  pass "non-OMP worker launch carries neither the OMP overlay nor the compact-adviser switch"
 }
 
 # Run tests in an order that lets each test own its isolated fixture.
@@ -616,7 +653,9 @@ test_omp_relaunch_isolation linked-project-spoof
 test_omp_relaunch_isolation standalone
 test_omp_ship_relaunch_accepts_existing_artifacts
 test_omp_ship_relaunch_preserves_prewalk_and_extension_opt_in
-test_omp_worker_launch_pins_predictions_and_adviser_off
+test_omp_worker_launch_pins_predictions_and_adviser_off ship
+test_omp_worker_launch_pins_predictions_and_adviser_off scout
+test_non_omp_worker_launch_keeps_omp_posture_off
 test_omp_relaunch_refuses_symlinked_runtime_artifact
 test_omp_relaunch_refuses_symlinked_request_directory
 test_omp_relaunch_refuses_symlinked_request_entry

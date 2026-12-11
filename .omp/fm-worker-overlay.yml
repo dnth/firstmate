@@ -1,6 +1,6 @@
-# Per-launch posture overlay for every OMP worker Firstmate spawns, passed with
-# `--config`. It is an overlay, not the captain's own config: the primary session
-# never loads it, so a captain's composer predictions stay untouched.
+# Per-launch posture overlay for every OMP ship and scout Firstmate spawns, passed
+# with `--config`. It is an overlay, not the captain's own config: the primary
+# session and a secondmate's own primary never load it.
 # bin/fm-spawn.sh's header owns the launch mechanics.
 composer:
   # After every completed turn OMP asks the model for the user's likely next

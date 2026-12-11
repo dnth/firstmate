@@ -1773,12 +1773,12 @@ launch_template() {
       # --config layers the tracked worker posture overlay over the project and
       # captain config for this one launch. It pins composer predictions off so a
       # worker pane never draws predicted-next-message ghost text that the
-      # composer reader could mistake for a typed draft. The primary session
-      # never passes it.
+      # composer reader could mistake for a typed draft. The primary session and
+      # a secondmate's own primary never pass it.
       if [ "$kind" = secondmate ]; then
         # The explicit path is the exact same tracked file native project discovery sees.
         # OMP 17.1.8's discoverExtensionPaths path-resolves and deduplicates before loading, so this guarantees the integration without registering it twice.
-        printf '%s' '__OMPENV__exec __OMPBIN__ --session-dir __OMPSESSIONDIR__ __OMPRESUMEFLAG__--auto-approve __MODELFLAG____EFFORTFLAG____PREWALKFLAG__-e __OMPPRIMARY__ --config __OMPWORKEROVERLAY__ __OMPMESSAGE__'
+        printf '%s' '__OMPENV__exec __OMPBIN__ --session-dir __OMPSESSIONDIR__ __OMPRESUMEFLAG__--auto-approve __MODELFLAG____EFFORTFLAG____PREWALKFLAG__-e __OMPPRIMARY__ __OMPMESSAGE__'
       else
         printf '%s' '__OMPENV__exec __OMPBIN__ --session-dir __OMPSESSIONDIR__ --auto-approve __MODELFLAG____EFFORTFLAG____PREWALKFLAG__-e __OMPEXT__ --config __OMPWORKEROVERLAY__ __OMPMESSAGE__'
       fi
@@ -5825,9 +5825,9 @@ fi
 # owns the switch contract). Unattended OMP workers must never run it, so the
 # switch rides the same pre-launch channel as GOTMPDIR for a persistent pane
 # shell, and Herdr's atomic launch environment where no setup command exists.
-# Only OMP launches receive it; other harnesses and the captain's primary
-# session are untouched.
-if [ "$HARNESS" = omp ]; then
+# Only OMP ship and scout launches receive it; other harnesses, the captain's
+# primary session, and a secondmate's own primary are untouched.
+if [ "$HARNESS" = omp ] && [ "$KIND" != secondmate ]; then
   if [ "$BACKEND" = herdr ]; then
     HERDR_LAUNCH_ENV="${HERDR_LAUNCH_ENV}COMPACT_ADVISER_DISABLE=1 "
   elif ! spawn_send_text_line "$T" "export COMPACT_ADVISER_DISABLE=1"; then
@@ -5874,7 +5874,7 @@ fi
 # even from a pane whose pre-launch export never landed. An export statement
 # rather than a command-prefix assignment keeps it in force across a raw
 # compound launch expression too.
-if [ "$HARNESS" = omp ]; then
+if [ "$HARNESS" = omp ] && [ "$KIND" != secondmate ]; then
   LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
 fi
 # The full launch is staged to a private script and typed as a short
