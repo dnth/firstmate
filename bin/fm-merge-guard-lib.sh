@@ -12,7 +12,8 @@
 #     second mate reported with the PR-ready gate: missing or incomplete custody
 #     refuses, and any reported accepted-blocked criterion refuses.
 #     Tasks whose metadata kind is neither ship nor landing are not checked.
-#   - red checks: owned by bin/fm-pr-merge.sh, which adds its own reasons.
+#   - red checks, unreported required checks, and the reviewed-head pin: owned
+#     by bin/fm-pr-merge.sh, which adds its own reasons.
 #
 # Override: --captain-instruction "<words>" carries the captain's concrete
 # merge instruction verbatim; it must be one non-blank line. Standing yolo

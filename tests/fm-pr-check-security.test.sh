@@ -121,6 +121,8 @@ SH
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
+"$FM_TEST_FAKE_GH_PREFLIGHT" "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}" "$@"; rc=$?
+[ "$rc" -eq 99 ] || exit "$rc"
 case " $* " in
   *" isDraft "*)
     printf '{"isDraft":%s}\n' "${FM_TEST_GH_DRAFT:-false}"
@@ -629,9 +631,9 @@ test_valid_recording_and_merge_derivation() {
   [ "$count" -eq 1 ] || fail "duplicate lifecycle metadata was appended"
 
   : > "$dir/gh-axi.log"
-  run_merge_entry "$dir" task-a https://github.com/my-org/repo_name.with-dots/pull/37 -- --merge \
+  FM_TEST_GH_HEAD=$expected run_merge_entry "$dir" task-a https://github.com/my-org/repo_name.with-dots/pull/37 -- --merge \
     >/dev/null 2>/dev/null || fail "valid merge wrapper failed"
-  grep -qxF 'pr merge 37 --repo my-org/repo_name.with-dots --merge' "$dir/gh-axi.log" \
+  grep -qxF "pr merge 37 --repo my-org/repo_name.with-dots --match-head-commit $expected --merge" "$dir/gh-axi.log" \
     || fail "merge wrapper did not preserve repository derivation and method"
   # A merge this home performed leaves its own durable outcome, so the poll's
   # confirmation is no longer the first the captain hears of it. Acknowledge that
@@ -665,6 +667,8 @@ test_valid_recording_and_merge_derivation() {
 
   dir=$(make_case lifecycle-compatible-id)
   write_task_meta "$dir" Task_A.1
+  run_check_entry "$dir" Task_A.1 https://github.com/o/r/pull/3 >/dev/null 2>/dev/null \
+    || fail "safe lifecycle-compatible task ID could not register its PR ready"
   run_merge_entry "$dir" Task_A.1 https://github.com/o/r/pull/3 \
     > "$dir/stdout" 2> "$dir/stderr" \
     || fail "safe lifecycle-compatible task ID could not use the PR merge flow"

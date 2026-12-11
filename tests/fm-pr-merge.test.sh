@@ -7,7 +7,8 @@
 # outcome and refuse rather than report a merge it cannot prove.
 #
 # Matrix:
-#   (a) merge records pr= and pr_head= before merging, and merges
+#   (a) an unregistered PR (no reviewed pr_head=) refuses, and under the
+#       captain's instruction records pr= and pr_head= before merging
 #   (b) merge is refused when gh-axi pr merge itself fails (no silent success)
 #   (c) extra gh-axi pr merge args are forwarded after number and --repo
 #   (d) merge is refused before gh-axi when task meta is missing
@@ -46,6 +47,13 @@
 #       checks, and merges only under the captain's recorded instruction;
 #       all-green PRs merge with no override record; gh-axi reads the checks
 #       when gh is absent
+#   (x) a check the base branch requires through protection or a ruleset that
+#       has not reported refuses naming it, and the override record names it;
+#       an unreadable required-check source refuses naming the source, except
+#       GitHub's plan-gated rules refusal; a base that requires nothing merges
+#   (y) the merge is bound to the reviewed head with --match-head-commit; a head
+#       that moved after PR-ready refuses naming both heads, and a caller's own
+#       --match-head-commit refuses before anything is recorded
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -96,8 +104,9 @@ make_case() {
 # gh-axi mock recording every invocation to a log file and answering its own
 # `pr view` with a merged state unless FM_TEST_GH_MERGE_STATE says otherwise,
 # and a gh mock answering headRefOid for fm-pr-check.sh's pr_head lookup, the
-# GraphQL outcome read from FM_TEST_GH_OUTCOME (a merged PR by default), and
-# the branch-rules read from FM_TEST_GH_RULES. Args: case_dir head_sha
+# pre-merge reads from the shared preflight responder, the GraphQL outcome read
+# from FM_TEST_GH_OUTCOME (a merged PR by default), and the branch-rules read
+# from FM_TEST_GH_RULES. Args: case_dir head_sha
 add_gh_mocks() {
   local case_dir=$1 head=$2
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
@@ -115,6 +124,8 @@ SH
   cat > "$case_dir/fakebin/gh" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\$FM_TEST_GH_LOG"
+"\$FM_TEST_FAKE_GH_PREFLIGHT" '$head' "\$@"; rc=\$?
+[ "\$rc" -eq 99 ] || exit "\$rc"
 case "\${1:-} \${2:-}" in
   "pr view")
     case " \$* " in
@@ -146,8 +157,9 @@ SH
 
 # gh-axi mock that fails the merge call but succeeds everything else, so a
 # real merge failure is distinguishable from the recording step.
+# Args: case_dir [head_sha]
 add_gh_mocks_merge_fails() {
-  local case_dir=$1
+  local case_dir=$1 head=${2:-1313131313131313131313131313131313131313}
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_AXI_LOG"
@@ -156,19 +168,26 @@ case "${1:-} ${2:-}" in
 esac
 exit 0
 SH
-  cat > "$case_dir/fakebin/gh" <<'SH'
+  cat > "$case_dir/fakebin/gh" <<SH
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
-case "${1:-} ${2:-}" in
-  "api graphql")
-    case " $* " in
-      *reviewThreads*) exec "$FM_TEST_FAKE_GH_REVIEW" "" direct-PR ;;
+printf '%s\n' "\$*" >> "\$FM_TEST_GH_LOG"
+"\$FM_TEST_FAKE_GH_PREFLIGHT" '$head' "\$@"; rc=\$?
+[ "\$rc" -eq 99 ] || exit "\$rc"
+case "\${1:-} \${2:-}" in
+  "pr view")
+    case " \$* " in
+      *headRefOid*) printf '%s\n' '$head' ; exit 0 ;;
     esac
-    cat "$FM_TEST_GH_OUTCOME"
+    ;;
+  "api graphql")
+    case " \$* " in
+      *reviewThreads*) exec "\$FM_TEST_FAKE_GH_REVIEW" "" direct-PR ;;
+    esac
+    cat "\$FM_TEST_GH_OUTCOME"
     exit 0
     ;;
   api\ *)
-    cat "$FM_TEST_GH_RULES"
+    cat "\$FM_TEST_GH_RULES"
     exit 0
     ;;
 esac
@@ -187,6 +206,8 @@ add_gh_mock_outcome_read_fails() {
   cat > "$case_dir/fakebin/gh" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\$FM_TEST_GH_LOG"
+"\$FM_TEST_FAKE_GH_PREFLIGHT" '$head' "\$@"; rc=\$?
+[ "\$rc" -eq 99 ] || exit "\$rc"
 case "\${1:-} \${2:-}" in
   "pr view")
     case " \$* " in
@@ -273,6 +294,8 @@ run_pr_merge() {
   FM_TEST_GH_LOG="$case_dir/gh.log" \
   FM_TEST_GH_OUTCOME="$case_dir/github-outcome" \
   FM_TEST_GH_RULES="$case_dir/github-rules" \
+  FM_TEST_GH_BRANCH_JSON="$case_dir/github-branch.json" \
+  FM_TEST_GH_REQUIRED_RULES_JSON="$case_dir/github-required-rules.json" \
   FM_TEST_META_AT_MERGE="$case_dir/meta-at-merge" \
   FM_TEST_REAL_MV="$REAL_MV" \
   PATH="$case_dir/fakebin:$PATH" \
@@ -285,6 +308,16 @@ run_pr_merge() {
   return "$rc"
 }
 
+# The state bin/fm-pr-check.sh leaves when it registers a PR ready: one pr= and
+# the forge head it observed as pr_head=, which fm-pr-merge.sh binds the merge
+# to. Replaces any earlier registration, as a new registration does.
+record_reviewed_head() {  # <case_dir> <url> <head>
+  local meta="$1/state/task-x1.meta"
+  grep -v -e '^pr=' -e '^pr_head=' "$meta" > "$meta.tmp" || true
+  printf 'pr=%s\npr_head=%s\n' "$2" "$3" >> "$meta.tmp"
+  "$REAL_MV" "$meta.tmp" "$meta"
+}
+
 write_github_outcome() {
   local case_dir=$1 state=$2 merged=$3 queued=$4 base=$5
   printf '%s\n' \
@@ -294,8 +327,12 @@ write_github_outcome() {
     "base=$base" > "$case_dir/github-outcome"
 }
 
-test_verified_merge_records_pr_and_head() {
-  local case_dir rc
+# An unregistered PR has no reviewed head to bind the merge to: it refuses
+# naming that, and merges only under the captain's recorded instruction, which
+# still records pr= and pr_head= before the forge call and binds the live head.
+test_unregistered_pr_refuses_then_records_pr_and_head_under_instruction() {
+  local case_dir rc words
+  words='Captain 2026-12-11: merge PR 9, it was never registered ready'
   case_dir=$(make_case records-before-merge)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
@@ -303,18 +340,36 @@ test_verified_merge_records_pr_and_head() {
 
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/9 \
-    > "$case_dir/stdout" 2> "$case_dir/stderr"
+    > "$case_dir/refuse-stdout" 2> "$case_dir/refuse-stderr"
   rc=$?
   set -e
 
-  expect_code 0 "$rc" "records-before-merge: fm-pr-merge should succeed"
+  expect_code 1 "$rc" "records-before-merge: an unregistered PR merged on standing authority"
+  assert_grep 'no reviewed head is recorded for https://github.com/example/repo/pull/9' \
+    "$case_dir/refuse-stderr" "records-before-merge: the refusal did not name the missing reviewed head"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "records-before-merge: the forge merge ran without a reviewed head"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/9 \
+    --captain-instruction "$words" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "records-before-merge: fm-pr-merge should succeed under the captain's instruction"
   assert_grep 'pr=https://github.com/example/repo/pull/9' "$case_dir/state/task-x1.meta" \
     "records-before-merge: pr= was not recorded"
   assert_grep 'pr_head=deadbeefcafefeed0000000000000000deadbeef' "$case_dir/state/task-x1.meta" \
     "records-before-merge: pr_head= was not recorded"
-  grep -qxF 'pr merge 9 --repo example/repo --squash' "$case_dir/gh-axi.log" \
-    || fail "records-before-merge: gh-axi pr merge was not invoked with number, --repo, and default --squash"
-  pass "fm-pr-merge records pr= and pr_head= for a verified GitHub merge"
+  grep -qxF 'pr merge 9 --repo example/repo --squash --match-head-commit deadbeefcafefeed0000000000000000deadbeef' \
+    "$case_dir/gh-axi.log" \
+    || fail "records-before-merge: gh-axi pr merge was not invoked with number, --repo, default --squash, and the live head"
+  jq -e --arg words "$words" \
+    'select(.captain_instruction == $words and (.overridden | length == 1)
+      and (.overridden[0] | test("no reviewed head is recorded")))' \
+    "$case_dir/$OVERRIDE_LOG" >/dev/null \
+    || fail "records-before-merge: the override record did not name the missing reviewed head"
+  pass "fm-pr-merge refuses an unregistered PR and, under the captain's instruction, records pr= and pr_head= and binds the live head"
 }
 
 # The forge call is the point of no return: once gh-axi has merged, nothing this
@@ -325,6 +380,7 @@ test_pr_metadata_is_recorded_before_the_forge_call() {
   case_dir=$(make_case records-ahead-of-forge-call)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 5151515151515151515151515151515151515151
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/62 5151515151515151515151515151515151515151
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_AXI_LOG"
@@ -362,6 +418,7 @@ test_merge_failure_propagates_after_recording() {
   case_dir=$(make_case merge-fails)
   mkdir -p "$case_dir/wt"
   add_gh_mocks_merge_fails "$case_dir"
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/13 1313131313131313131313131313131313131313
   : > "$case_dir/gh-axi.log"
 
   set +e
@@ -385,6 +442,7 @@ test_github_merged_outcome_is_verified() {
   case_dir=$(make_case github-verified-merged)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 1010101010101010101010101010101010101010
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/51 1010101010101010101010101010101010101010
   : > "$case_dir/gh-axi.log"
 
   set +e
@@ -405,6 +463,7 @@ test_github_verified_merge_requires_poll_recording() {
   local case_dir rc
   case_dir=$(make_case github-poll-recording-fails)
   add_gh_mocks "$case_dir" 1111111111111111111111111111111111111111
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/55 1111111111111111111111111111111111111111
   add_failing_poll_publish_mv "$case_dir"
   : > "$case_dir/gh-axi.log"
 
@@ -434,6 +493,7 @@ test_github_open_unqueued_outcome_refuses() {
   case_dir=$(make_case github-open-unqueued)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 2020202020202020202020202020202020202020
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/52 2020202020202020202020202020202020202020
   write_github_outcome "$case_dir" OPEN false false master
   : > "$case_dir/gh-axi.log"
   : > "$case_dir/gh.log"
@@ -461,6 +521,7 @@ test_github_unreadable_outcome_keeps_pr_bookkeeping() {
   case_dir=$(make_case github-outcome-read-fails)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 3131313131313131313131313131313131313131
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/57 3131313131313131313131313131313131313131
   add_gh_mock_outcome_read_fails "$case_dir" 3131313131313131313131313131313131313131
   add_gh_axi_mock_view_fails "$case_dir"
   : > "$case_dir/gh-axi.log"
@@ -494,6 +555,7 @@ test_github_refusal_quotes_the_forge_output() {
   case_dir=$(make_case github-refusal-quotes-forge)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 6161616161616161616161616161616161616161
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/65 6161616161616161616161616161616161616161
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_AXI_LOG"
@@ -539,6 +601,7 @@ test_github_auto_merge_without_queue_refuses_legibly() {
     case_dir=$(make_case "github-auto-no-queue${spelling#--auto}")
     mkdir -p "$case_dir/wt"
     add_gh_mocks "$case_dir" 7171717171717171717171717171717171717171
+    record_reviewed_head "$case_dir" https://github.com/example/repo/pull/66 7171717171717171717171717171717171717171
     write_github_outcome "$case_dir" OPEN false false main
     : > "$case_dir/github-rules"
     : > "$case_dir/gh-axi.log"
@@ -558,7 +621,7 @@ test_github_auto_merge_without_queue_refuses_legibly() {
       "$case_dir/stderr" "github-auto-no-queue: the refusal never explained the armed auto-merge"
     assert_grep 'nothing is merged or in the merge queue yet' "$case_dir/stderr" \
       "github-auto-no-queue: the refusal left the operator to infer the pending state"
-    grep -qxF "pr merge 66 --repo example/repo $spelling --merge" "$case_dir/gh-axi.log" \
+    grep -qxF "pr merge 66 --repo example/repo --match-head-commit 7171717171717171717171717171717171717171 $spelling --merge" "$case_dir/gh-axi.log" \
       || fail "github-auto-no-queue: the attempted merge was changed unexpectedly"
     [ "$(wc -l < "$case_dir/gh-axi.log" | tr -d '[:space:]')" = 1 ] \
       || fail "github-auto-no-queue: the wrapper attempted more than one merge"
@@ -575,6 +638,7 @@ test_github_failed_merge_never_claims_armed_auto_merge() {
   case_dir=$(make_case github-auto-merge-command-fails)
   mkdir -p "$case_dir/wt"
   add_gh_mocks_merge_fails "$case_dir"
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/67 1313131313131313131313131313131313131313
   write_github_outcome "$case_dir" OPEN false false main
   : > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -606,6 +670,7 @@ test_github_failed_merge_with_queue_flags_never_claims_acceptance() {
   case_dir=$(make_case github-failed-merge-queue-flags)
   mkdir -p "$case_dir/wt"
   add_gh_mocks_merge_fails "$case_dir"
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/74 1313131313131313131313131313131313131313
   write_github_outcome "$case_dir" OPEN false false main
   printf 'merge_method=MERGE\n' > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -640,6 +705,7 @@ test_github_accepted_queue_flags_do_not_echo_back_the_same_command() {
   case_dir=$(make_case github-accepted-queue-flags)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 8181818181818181818181818181818181818181
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/68 8181818181818181818181818181818181818181
   write_github_outcome "$case_dir" OPEN false false main
   printf 'merge_method=MERGE\n' > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -671,6 +737,7 @@ test_github_mismatched_queue_flags_still_name_the_retry() {
   case_dir=$(make_case github-mismatched-queue-flags)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 8282828282828282828282828282828282828282
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/69 8282828282828282828282828282828282828282
   write_github_outcome "$case_dir" OPEN false false main
   printf 'merge_method=REBASE\n' > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -695,6 +762,7 @@ test_github_unrecognised_queue_method_still_names_the_queue() {
   case_dir=$(make_case github-unrecognised-queue-method)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 8383838383838383838383838383838383838383
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/70 8383838383838383838383838383838383838383
   write_github_outcome "$case_dir" OPEN false false main
   printf 'merge_method=FASTFORWARD\n' > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -722,10 +790,13 @@ test_github_unreadable_queue_rules_are_not_reported_as_no_queue() {
   case_dir=$(make_case github-unreadable-queue-rules)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 8484848484848484848484848484848484848484
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/71 8484848484848484848484848484848484848484
   write_github_outcome "$case_dir" OPEN false false main
   cat > "$case_dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
+"$FM_TEST_FAKE_GH_PREFLIGHT" 8484848484848484848484848484848484848484 "$@"; rc=$?
+[ "$rc" -eq 99 ] || exit "$rc"
 case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
@@ -766,6 +837,7 @@ test_github_no_queue_rule_says_nothing_about_a_queue() {
   case_dir=$(make_case github-no-queue-rule)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 8585858585858585858585858585858585858585
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/72 8585858585858585858585858585858585858585
   write_github_outcome "$case_dir" OPEN false false main
   : > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -837,6 +909,7 @@ test_github_unreadable_outcome_refusal_quotes_the_forge_output() {
   case_dir=$(make_case github-unreadable-outcome-quotes-forge)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 8787878787878787878787878787878787878787
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/74 8787878787878787878787878787878787878787
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_AXI_LOG"
@@ -879,6 +952,7 @@ test_github_failed_gh_read_falls_back_to_gh_axi() {
   case_dir=$(make_case github-gh-read-falls-back)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 5151515151515151515151515151515151515151
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/63 5151515151515151515151515151515151515151
   add_gh_mock_outcome_read_fails "$case_dir" 5151515151515151515151515151515151515151
   : > "$case_dir/gh-axi.log"
   : > "$case_dir/gh.log"
@@ -904,6 +978,7 @@ test_github_failed_merge_names_an_observed_landed_state() {
   case_dir=$(make_case github-failed-merge-actually-landed)
   mkdir -p "$case_dir/wt"
   add_gh_mocks_merge_fails "$case_dir"
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/64 1313131313131313131313131313131313131313
   write_github_outcome "$case_dir" MERGED true false main
   : > "$case_dir/gh-axi.log"
   : > "$case_dir/gh.log"
@@ -1008,6 +1083,7 @@ test_github_zero_exit_queue_required_refuses_with_exact_retry() {
   case_dir=$(make_case github-zero-exit-queue-required)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 2121212121212121212121212121212121212121
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/56 2121212121212121212121212121212121212121
   write_github_outcome "$case_dir" OPEN false false 'release/2026'
   printf 'merge_method=REBASE\n' > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -1028,7 +1104,7 @@ test_github_zero_exit_queue_required_refuses_with_exact_retry() {
     "github-zero-exit-queue-required: refusal did not name the exact compatible flags"
   assert_grep 'api --paginate repos/example/repo/rules/branches/release%2F2026' "$case_dir/gh.log" \
     "github-zero-exit-queue-required: queue rules were not read with pagination and encoded branch path"
-  grep -qxF 'pr merge 56 --repo example/repo --squash' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 56 --repo example/repo --squash --match-head-commit 2121212121212121212121212121212121212121' "$case_dir/gh-axi.log" \
     || fail "github-zero-exit-queue-required: the attempted merge was changed unexpectedly"
   [ "$(wc -l < "$case_dir/gh-axi.log" | tr -d '[:space:]')" = 1 ] \
     || fail "github-zero-exit-queue-required: the wrapper attempted more than one merge"
@@ -1046,6 +1122,7 @@ test_github_closed_unqueued_outcome_omits_retry_flags() {
   case_dir=$(make_case github-closed-unqueued)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 2323232323232323232323232323232323232323
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/57 2323232323232323232323232323232323232323
   write_github_outcome "$case_dir" CLOSED false false master
   printf 'merge_method=MERGE\n' > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -1076,6 +1153,7 @@ test_github_queued_outcome_is_verified() {
   case_dir=$(make_case github-verified-queued)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 3030303030303030303030303030303030303030
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/53 3030303030303030303030303030303030303030
   write_github_outcome "$case_dir" OPEN false true master
   : > "$case_dir/gh-axi.log"
   : > "$case_dir/gh.log"
@@ -1101,6 +1179,7 @@ test_github_queue_required_refusal_names_retry_flags() {
   case_dir=$(make_case github-queue-required)
   mkdir -p "$case_dir/wt"
   add_gh_mocks_merge_fails "$case_dir"
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/54 1313131313131313131313131313131313131313
   write_github_outcome "$case_dir" OPEN false false master
   printf 'merge_method=MERGE\n' > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -1119,7 +1198,7 @@ test_github_queue_required_refusal_names_retry_flags() {
     "github-queue-required: refusal did not name the queue requirement"
   grep -F -- '-- --auto --merge' "$case_dir/stderr" >/dev/null \
     || fail "github-queue-required: refusal did not name the exact compatible flags"
-  grep -qxF 'pr merge 54 --repo example/repo --squash' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 54 --repo example/repo --squash --match-head-commit 1313131313131313131313131313131313131313' "$case_dir/gh-axi.log" \
     || fail "github-queue-required: the wrapper silently changed the attempted merge semantics"
   assert_present "$case_dir/state/task-x1.check.sh" \
     "github-queue-required: the failed forge call did not leave the merge poll armed"
@@ -1131,6 +1210,7 @@ test_github_agreeing_queue_rules_keep_retry_guidance() {
   case_dir=$(make_case github-agreeing-queue-rules)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 2424242424242424242424242424242424242424
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/58 2424242424242424242424242424242424242424
   write_github_outcome "$case_dir" OPEN false false main
   printf 'merge_method=REBASE\nmerge_method=REBASE\n' > "$case_dir/github-rules"
   : > "$case_dir/gh-axi.log"
@@ -1157,6 +1237,7 @@ test_github_conflicting_queue_rules_report_ambiguity() {
   case_dir=$(make_case github-conflicting-queue-rules)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 2525252525252525252525252525252525252525
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/59 2525252525252525252525252525252525252525
   write_github_outcome "$case_dir" OPEN false false main
   printf 'merge_method=MERGE\nmerge_method=SQUASH\nmerge_method=SQUASH\n' \
     > "$case_dir/github-rules"
@@ -1187,12 +1268,13 @@ test_extra_merge_args_forwarded() {
   case_dir=$(make_case extra-args)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 2222222222222222222222222222222222222222
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/15 2222222222222222222222222222222222222222
   : > "$case_dir/gh-axi.log"
 
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/15 -- --squash --delete-branch \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "extra-args: fm-pr-merge failed"
 
-  grep -qxF 'pr merge 15 --repo example/repo --squash --delete-branch' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 15 --repo example/repo --match-head-commit 2222222222222222222222222222222222222222 --squash --delete-branch' "$case_dir/gh-axi.log" \
     || fail "extra-args: extra gh-axi pr merge flags were not forwarded"
   pass "fm-pr-merge forwards extra flags to gh-axi pr merge after the -- separator"
 }
@@ -1310,12 +1392,13 @@ test_explicit_merge_method_not_overridden() {
   case_dir=$(make_case explicit-merge-method)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 5555555555555555555555555555555555555555
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/22 5555555555555555555555555555555555555555
   : > "$case_dir/gh-axi.log"
 
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/22 -- --merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "explicit-merge-method: fm-pr-merge failed"
 
-  grep -qxF 'pr merge 22 --repo example/repo --merge' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 22 --repo example/repo --match-head-commit 5555555555555555555555555555555555555555 --merge' "$case_dir/gh-axi.log" \
     || fail "explicit-merge-method: caller --merge was not forwarded without an extra default --squash"
   pass "fm-pr-merge does not add default --squash when the caller passes an explicit merge method"
 }
@@ -1325,12 +1408,13 @@ test_method_equals_merge_method_not_overridden() {
   case_dir=$(make_case method-equals-merge-method)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 7777777777777777777777777777777777777777
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/23 7777777777777777777777777777777777777777
   : > "$case_dir/gh-axi.log"
 
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/23 -- --method=merge \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "method-equals-merge-method: fm-pr-merge failed"
 
-  grep -qxF 'pr merge 23 --repo example/repo --method=merge' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 23 --repo example/repo --match-head-commit 7777777777777777777777777777777777777777 --method=merge' "$case_dir/gh-axi.log" \
     || fail "method-equals-merge-method: caller --method=merge was not forwarded without an extra default --squash"
   pass "fm-pr-merge respects --method=<value> as an explicit merge method"
 }
@@ -1340,12 +1424,13 @@ test_parses_pr_url_for_gh_axi() {
   case_dir=$(make_case url-parsing)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 6666666666666666666666666666666666666666
+  record_reviewed_head "$case_dir" https://github.com/my-org/my-repo/pull/126 6666666666666666666666666666666666666666
   : > "$case_dir/gh-axi.log"
 
   run_pr_merge "$case_dir" task-x1 https://github.com/my-org/my-repo/pull/126 \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "url-parsing: fm-pr-merge failed"
 
-  grep -qxF 'pr merge 126 --repo my-org/my-repo --squash' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 126 --repo my-org/my-repo --squash --match-head-commit 6666666666666666666666666666666666666666' "$case_dir/gh-axi.log" \
     || fail "url-parsing: gh-axi pr merge was not invoked as number + --repo + default --squash"
   pass "fm-pr-merge parses a GitHub PR URL into gh-axi number and --repo arguments"
 }
@@ -1385,6 +1470,7 @@ test_secondmate_merge_reports_upward_once() {
   url=https://github.com/example/repo/pull/61
   case_dir=$(make_home_case secondmate-merge-reports remote)
   add_gh_mocks "$case_dir" 5555555555555555555555555555555555555555
+  record_reviewed_head "$case_dir" "$url" 5555555555555555555555555555555555555555
   : >"$case_dir/gh-axi.log"
   replies="$case_dir/state/parent-replies.status"
 
@@ -1413,6 +1499,7 @@ test_secondmate_merge_reports_on_the_local_route() {
   case_dir=$(make_home_case secondmate-merge-local local "$TMP_ROOT/secondmate-merge-local/parent")
   mkdir -p "$TMP_ROOT/secondmate-merge-local/parent/state"
   add_gh_mocks "$case_dir" 6666666666666666666666666666666666666666
+  record_reviewed_head "$case_dir" "$url" 6666666666666666666666666666666666666666
   : >"$case_dir/gh-axi.log"
   parent_status="$TMP_ROOT/secondmate-merge-local/parent/state/mate-x.status"
 
@@ -1430,6 +1517,7 @@ test_failed_merge_reports_nothing() {
   local case_dir rc
   case_dir=$(make_home_case failed-merge-silent remote)
   add_gh_mocks_merge_fails "$case_dir"
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/63 1313131313131313131313131313131313131313
   : >"$case_dir/gh-axi.log"
 
   set +e
@@ -1453,6 +1541,7 @@ test_unproved_merge_reports_nothing() {
   local case_dir rc
   case_dir=$(make_home_case unproved-merge-silent remote)
   add_gh_mocks "$case_dir" 5252525252525252525252525252525252525252
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/70 5252525252525252525252525252525252525252
   write_github_outcome "$case_dir" OPEN false false main
   : >"$case_dir/gh-axi.log"
 
@@ -1478,6 +1567,7 @@ test_main_home_merge_leaves_a_durable_wake() {
   url=https://github.com/example/repo/pull/64
   case_dir=$(make_home_case main-merge-wake)
   add_gh_mocks "$case_dir" 7777777777777777777777777777777777777777
+  record_reviewed_head "$case_dir" "$url" 7777777777777777777777777777777777777777
   : >"$case_dir/gh-axi.log"
 
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
@@ -1502,6 +1592,7 @@ test_queued_github_merge_leaves_the_poll_armed() {
   url=https://github.com/example/repo/pull/66
   case_dir=$(make_home_case queued-github-merge)
   add_gh_mocks "$case_dir" 9999999999999999999999999999999999999999
+  record_reviewed_head "$case_dir" "$url" 9999999999999999999999999999999999999999
   write_github_outcome "$case_dir" OPEN false true main
   : >"$case_dir/gh-axi.log"
 
@@ -1525,6 +1616,7 @@ test_distinct_merged_prs_keep_distinct_wakes() {
   second_url=https://github.com/example/repo/pull/69
   case_dir=$(make_home_case distinct-merge-wakes)
   add_gh_mocks "$case_dir" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  record_reviewed_head "$case_dir" "$first_url" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   : >"$case_dir/gh-axi.log"
 
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$first_url" \
@@ -1533,6 +1625,7 @@ test_distinct_merged_prs_keep_distinct_wakes() {
   rm -f "$case_dir/state/task-x1.check.sh" \
     "$case_dir/state/task-x1.pr-poll" \
     "$case_dir/state/task-x1.pr-poll-registration"
+  record_reviewed_head "$case_dir" "$second_url" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$second_url" \
     >"$case_dir/stdout-2" 2>"$case_dir/stderr-2" \
     || fail "distinct-merge-wakes: second merge failed"
@@ -1556,6 +1649,7 @@ test_uncommitted_marker_retry_is_never_silent() {
   url=https://github.com/example/repo/pull/67
   case_dir=$(make_home_case uncommitted-wake-retry)
   add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  record_reviewed_head "$case_dir" "$url" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   : >"$case_dir/gh-axi.log"
   cat >"$case_dir/fakebin/mv" <<'SH'
 #!/usr/bin/env bash
@@ -1601,6 +1695,7 @@ test_secondmate_without_parent_binding_is_loud() {
   url=https://github.com/example/repo/pull/65
   case_dir=$(make_home_case unbound-secondmate)
   add_gh_mocks "$case_dir" 8888888888888888888888888888888888888888
+  record_reviewed_head "$case_dir" "$url" 8888888888888888888888888888888888888888
   : >"$case_dir/gh-axi.log"
   # A secondmate identity with no parent binding: exactly the seeding gap that
   # lets a real merge land in silence.
@@ -1624,7 +1719,6 @@ test_github_zero_exit_queue_required_refuses_with_exact_retry
 test_github_closed_unqueued_outcome_omits_retry_flags
 test_github_agreeing_queue_rules_keep_retry_guidance
 test_github_conflicting_queue_rules_report_ambiguity
-test_verified_merge_records_pr_and_head
 test_pr_metadata_is_recorded_before_the_forge_call
 test_merge_failure_propagates_after_recording
 test_github_open_unqueued_outcome_refuses
@@ -1750,6 +1844,7 @@ test_accepted_blocked_task_merges_under_recorded_captain_instruction() {
   mkdir -p "$case_dir/wt"
   write_accepted_blocked_evidence "$case_dir"
   add_gh_mocks "$case_dir" 8282828282828282828282828282828282828282
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/82 8282828282828282828282828282828282828282
   : > "$case_dir/gh-axi.log"
 
   set +e
@@ -1760,7 +1855,7 @@ test_accepted_blocked_task_merges_under_recorded_captain_instruction() {
   set -e
 
   expect_code 0 "$rc" "accepted-blocked-override: the captain's instruction did not authorize the merge"
-  grep -qxF 'pr merge 82 --repo example/repo --merge' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 82 --repo example/repo --match-head-commit 8282828282828282828282828282828282828282 --merge' "$case_dir/gh-axi.log" \
     || fail "accepted-blocked-override: the merge was not forwarded unchanged after the flag"
   assert_grep 'verified: https://github.com/example/repo/pull/82 is merged' "$case_dir/stdout" \
     "accepted-blocked-override: the merge was not verified"
@@ -1861,6 +1956,7 @@ test_red_checks_merge_under_recorded_captain_instruction() {
   case_dir=$(make_case red-checks-override)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 8686868686868686868686868686868686868686
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/86 8686868686868686868686868686868686868686
   printf '%s\n' '[{"name":"e2e","bucket":"fail"}]' > "$case_dir/checks.json"
   add_gh_checks_answer "$case_dir" "$case_dir/checks.json"
   : > "$case_dir/gh-axi.log"
@@ -1872,7 +1968,7 @@ test_red_checks_merge_under_recorded_captain_instruction() {
   set -e
 
   expect_code 0 "$rc" "red-checks-override: the captain's instruction did not authorize the merge"
-  grep -qxF 'pr merge 86 --repo example/repo --squash' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 86 --repo example/repo --squash --match-head-commit 8686868686868686868686868686868686868686' "$case_dir/gh-axi.log" \
     || fail "red-checks-override: the merge did not run with its default method"
   jq -e --arg words "$words" \
     'select(.captain_instruction == $words and (.overridden == ["checks are failing: e2e"]))' \
@@ -1886,6 +1982,7 @@ test_all_green_checks_merge_without_override() {
   case_dir=$(make_case checks-green)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 8787878787878787878787878787878787878787
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/87 8787878787878787878787878787878787878787
   printf '%s\n' '[{"name":"lint","bucket":"pass"},{"name":"docs","bucket":"skipping"}]' > "$case_dir/checks.out"
   add_gh_checks_answer "$case_dir" "$case_dir/checks.out"
   : > "$case_dir/gh-axi.log"
@@ -1897,7 +1994,7 @@ test_all_green_checks_merge_without_override() {
   set -e
 
   expect_code 0 "$rc" "checks-green: a PR with passing checks was refused"
-  grep -qxF 'pr merge 87 --repo example/repo --squash' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 87 --repo example/repo --squash --match-head-commit 8787878787878787878787878787878787878787' "$case_dir/gh-axi.log" \
     || fail "checks-green: the merge did not run"
   assert_no_grep 'refusing' "$case_dir/stderr" "checks-green: a guard refused a green PR"
   assert_absent "$case_dir/$OVERRIDE_LOG" "checks-green: a green merge wrote an override record"
@@ -1962,6 +2059,7 @@ test_no_checks_merges_under_recorded_captain_instruction() {
   case_dir=$(make_case no-checks-override)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" 9191919191919191919191919191919191919191
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/91 9191919191919191919191919191919191919191
   printf '%s\n' "no checks reported on the 'feature' branch" > "$case_dir/checks.out"
   add_gh_checks_answer "$case_dir" "$case_dir/checks.out" 1
   : > "$case_dir/gh-axi.log"
@@ -1973,7 +2071,7 @@ test_no_checks_merges_under_recorded_captain_instruction() {
   set -e
 
   expect_code 0 "$rc" "no-checks-override: the captain's instruction did not authorize the merge"
-  grep -qxF 'pr merge 91 --repo example/repo --squash' "$case_dir/gh-axi.log" \
+  grep -qxF 'pr merge 91 --repo example/repo --squash --match-head-commit 9191919191919191919191919191919191919191' "$case_dir/gh-axi.log" \
     || fail "no-checks-override: the merge did not run"
   jq -e --arg words "$words" \
     'select(.captain_instruction == $words and (.overridden | length == 1
@@ -2044,6 +2142,7 @@ test_gh_axi_checks_fallback_accepts_skipped_checks() {
     case_dir=$(make_case "skipped-checks-gh-$reader")
     mkdir -p "$case_dir/wt"
     add_gh_mocks "$case_dir" 9090909090909090909090909090909090909090
+    record_reviewed_head "$case_dir" https://github.com/example/repo/pull/90 9090909090909090909090909090909090909090
     printf '%s\n' 'checks[5]{name,conclusion}:' \
       '  lint,pass' '  docs,skip' '  build,skipping' '  deploy,skipped' '  optional,neutral' \
       > "$case_dir/checks.out"
@@ -2069,7 +2168,7 @@ test_gh_axi_checks_fallback_accepts_skipped_checks() {
     expect_code 0 "$rc" "skipped-checks-gh-$reader: skipped checks refused a green merge"
     assert_grep 'pr checks 90 --repo example/repo' "$case_dir/gh-axi.log" \
       "skipped-checks-gh-$reader: the fallback never read checks"
-    grep -qxF 'pr merge 90 --repo example/repo --squash' "$case_dir/gh-axi.log" \
+    grep -qxF 'pr merge 90 --repo example/repo --squash --match-head-commit 9090909090909090909090909090909090909090' "$case_dir/gh-axi.log" \
       || fail "skipped-checks-gh-$reader: the merge did not run"
     assert_grep 'verified: https://github.com/example/repo/pull/90 is merged' "$case_dir/stdout" \
       "skipped-checks-gh-$reader: the landed merge was not verified"
@@ -2092,6 +2191,241 @@ test_gh_axi_checks_fallback_accepts_skipped_checks() {
   pass "fm-pr-merge accepts skipped checks through both gh-axi fallback paths"
 }
 
+# --- merge guards: required checks and the reviewed-head pin ---------------
+
+# A required check that never started is absent from the PR's checks, so it can
+# only be found by reading what the base branch requires: classic protection
+# contexts, app-bound protection checks, and ruleset rules all count. The
+# refusal names every one that has not reported, and the captain's instruction
+# records exactly those names.
+test_unreported_required_checks_refuse_then_merge_under_instruction() {
+  local case_dir rc words head=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+  local missing='required checks have not reported on https://github.com/example/repo/pull/92 at head a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1: build (linux), e2e, security-scan'
+  words='Captain 2026-12-11: merge 92 without build (linux), e2e and security-scan'
+  case_dir=$(make_case required-unreported)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/92 "$head"
+  printf '%s\n' '[{"name":"lint","bucket":"pass"},{"name":"docs","bucket":"skipping"}]' > "$case_dir/checks.json"
+  add_gh_checks_answer "$case_dir" "$case_dir/checks.json"
+  printf '%s\n' '{"name":"main","protected":true,"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"non_admins","contexts":["lint","build (linux)"],"checks":[{"context":"lint","app_id":null},{"context":"build (linux)","app_id":null},{"context":"e2e","app_id":15368}]}}}' \
+    > "$case_dir/github-branch.json"
+  printf '%s\n' '[{"type":"pull_request","parameters":{"required_approving_review_count":1}},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"security-scan","integration_id":15368},{"context":"docs"}]}}]' \
+    > "$case_dir/github-required-rules.json"
+  : > "$case_dir/gh-axi.log"
+  : > "$case_dir/gh.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/92 \
+    > "$case_dir/refuse-stdout" 2> "$case_dir/refuse-stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "required-unreported: a PR missing required checks was merged"
+  assert_grep 'api repos/example/repo/branches/main' "$case_dir/gh.log" \
+    "required-unreported: the base branch's protection summary was not read"
+  assert_grep 'api --paginate repos/example/repo/rules/branches/main' "$case_dir/gh.log" \
+    "required-unreported: the base branch's ruleset rules were not read"
+  assert_grep "$missing" "$case_dir/refuse-stderr" \
+    "required-unreported: the refusal did not name exactly the unreported required checks at the head"
+  assert_no_grep 'could not be read' "$case_dir/refuse-stderr" \
+    "required-unreported: readable required-check sources were reported as unreadable"
+  assert_grep '--captain-instruction' "$case_dir/refuse-stderr" \
+    "required-unreported: the refusal did not name the override flag"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "required-unreported: the forge merge ran anyway"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/92 \
+    --captain-instruction "$words" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "required-unreported: the captain's instruction did not authorize the merge"
+  grep -qxF "pr merge 92 --repo example/repo --squash --match-head-commit $head" "$case_dir/gh-axi.log" \
+    || fail "required-unreported: the overridden merge did not run bound to the reviewed head"
+  jq -e --arg words "$words" --arg missing "$missing" \
+    'select(.captain_instruction == $words and .overridden == [$missing])' \
+    "$case_dir/$OVERRIDE_LOG" >/dev/null \
+    || fail "required-unreported: the override record did not name the unreported required checks"
+  pass "fm-pr-merge refuses unreported required checks from protection and rulesets, and records them when the captain overrides"
+}
+
+# A base branch whose requirements have all reported merges as before, and so
+# does a protected branch that requires nothing, which is the shape GitHub
+# returns for a branch protected only by review rules.
+test_required_checks_reported_or_absent_merge_without_override() {
+  local case_dir rc shape head=b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+  for shape in all-reported nothing-required; do
+    case_dir=$(make_case "required-$shape")
+    mkdir -p "$case_dir/wt"
+    add_gh_mocks "$case_dir" "$head"
+    record_reviewed_head "$case_dir" https://github.com/example/repo/pull/93 "$head"
+    printf '%s\n' '[{"name":"lint","bucket":"pass"},{"name":"e2e","bucket":"skipping"}]' > "$case_dir/checks.json"
+    add_gh_checks_answer "$case_dir" "$case_dir/checks.json"
+    case "$shape" in
+      all-reported)
+        printf '%s\n' '{"name":"main","protected":true,"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"everyone","contexts":["lint"],"checks":[{"context":"lint","app_id":15368}]}}}' \
+          > "$case_dir/github-branch.json"
+        printf '%s\n' '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"e2e"}]}}]' \
+          > "$case_dir/github-required-rules.json"
+        ;;
+      nothing-required)
+        printf '%s\n' '{"name":"main","protected":true,"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}' \
+          > "$case_dir/github-branch.json"
+        printf '%s\n' '[]' > "$case_dir/github-required-rules.json"
+        ;;
+    esac
+    : > "$case_dir/gh-axi.log"
+
+    set +e
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/93 \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 0 "$rc" "required-$shape: a PR whose required checks all reported was refused"
+    grep -qxF "pr merge 93 --repo example/repo --squash --match-head-commit $head" "$case_dir/gh-axi.log" \
+      || fail "required-$shape: the merge did not run bound to the reviewed head"
+    assert_no_grep 'refusing' "$case_dir/stderr" "required-$shape: a guard refused a satisfied PR"
+    assert_absent "$case_dir/$OVERRIDE_LOG" "required-$shape: a satisfied merge wrote an override record"
+  done
+  pass "fm-pr-merge merges when every required check reported, or when the base requires none"
+}
+
+# Neither source of required checks may read as "nothing required" when it
+# could not be read; GitHub's plan-gated rules refusal alone means no rulesets.
+test_unreadable_required_check_sources_refuse() {
+  local case_dir rc shape head=c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3 expected
+  local branch_error rules_error
+  for shape in branch-error branch-malformed rules-error rules-empty plan-gated; do
+    case_dir=$(make_case "required-unreadable-$shape")
+    mkdir -p "$case_dir/wt"
+    add_gh_mocks "$case_dir" "$head"
+    record_reviewed_head "$case_dir" https://github.com/example/repo/pull/94 "$head"
+    printf '%s\n' '[{"name":"lint","bucket":"pass"}]' > "$case_dir/checks.json"
+    add_gh_checks_answer "$case_dir" "$case_dir/checks.json"
+    branch_error=
+    rules_error=
+    expected='the branch rules of base branch main could not be read, so a required check that has not reported cannot be ruled out'
+    case "$shape" in
+      branch-error)
+        branch_error='gh: Resource not accessible by integration (HTTP 403)'
+        expected='the branch protection of base branch main could not be read, so a required check that has not reported cannot be ruled out'
+        ;;
+      branch-malformed)
+        printf '%s\n' '{"name":"main","protected":true}' > "$case_dir/github-branch.json"
+        expected='the branch protection of base branch main could not be read, so a required check that has not reported cannot be ruled out'
+        ;;
+      rules-error) rules_error='gh: Not Found (HTTP 404)' ;;
+      rules-empty) : > "$case_dir/github-required-rules.json" ;;
+      plan-gated)
+        rules_error='gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)'
+        expected=
+        ;;
+    esac
+    : > "$case_dir/gh-axi.log"
+
+    set +e
+    FM_TEST_GH_BRANCH_ERROR=$branch_error FM_TEST_GH_REQUIRED_RULES_ERROR=$rules_error \
+      run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/94 \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    if [ -z "$expected" ]; then
+      expect_code 0 "$rc" "required-unreadable-$shape: a plan without rulesets was read as an unreadable source"
+      assert_grep 'pr merge 94' "$case_dir/gh-axi.log" \
+        "required-unreadable-$shape: the merge did not run"
+      continue
+    fi
+    expect_code 1 "$rc" "required-unreadable-$shape: an unreadable required-check source let the merge through"
+    assert_grep "$expected" "$case_dir/stderr" \
+      "required-unreadable-$shape: the refusal did not name the unreadable source"
+    assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+      "required-unreadable-$shape: the forge merge ran anyway"
+  done
+  pass "fm-pr-merge refuses when a required-check source cannot be read, except a plan without rulesets"
+}
+
+# A push after PR-ready replaces the commit that was reviewed and went green.
+# The merge refuses naming both heads, leaves the reviewed head recorded, and
+# under the captain's instruction merges bound to the head the captain accepted.
+test_moved_head_refuses_then_binds_the_accepted_head() {
+  local case_dir rc words reviewed=d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4 live=e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5
+  local moved="the head of https://github.com/example/repo/pull/95 moved to $live after bin/fm-pr-check.sh recorded $reviewed as the reviewed head"
+  words='Captain 2026-12-11: merge 95 at its new head, I reviewed the extra commit'
+  case_dir=$(make_case moved-head)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$reviewed"
+  record_reviewed_head "$case_dir" https://github.com/example/repo/pull/95 "$reviewed"
+  : > "$case_dir/gh-axi.log"
+
+  set +e
+  FM_TEST_GH_LIVE_HEAD=$live run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/95 \
+    > "$case_dir/refuse-stdout" 2> "$case_dir/refuse-stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "moved-head: a PR whose head moved after review was merged"
+  assert_grep "$moved" "$case_dir/refuse-stderr" \
+    "moved-head: the refusal did not name the live and reviewed heads"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "moved-head: the forge merge ran anyway"
+  assert_grep "pr_head=$reviewed" "$case_dir/state/task-x1.meta" \
+    "moved-head: the refused merge replaced the reviewed head"
+
+  set +e
+  FM_TEST_GH_LIVE_HEAD=$live run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/95 \
+    --captain-instruction "$words" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "moved-head: the captain's instruction did not authorize the merge"
+  grep -qxF "pr merge 95 --repo example/repo --squash --match-head-commit $live" "$case_dir/gh-axi.log" \
+    || fail "moved-head: the overridden merge was not bound to the head the captain accepted"
+  jq -e --arg words "$words" --arg moved "$moved" \
+    'select(.captain_instruction == $words and (.overridden | length == 1)
+      and (.overridden[0] | startswith($moved)))' \
+    "$case_dir/$OVERRIDE_LOG" >/dev/null \
+    || fail "moved-head: the override record did not name the moved head"
+  pass "fm-pr-merge refuses a head that moved after review and binds an overridden merge to the accepted head"
+}
+
+test_caller_head_match_refuses_before_recording() {
+  local case_dir rc spelling n=0
+  for spelling in '--match-head-commit f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6' \
+    '--match-head-commit=f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6'; do
+    n=$((n + 1))
+    case_dir=$(make_case "caller-head-match-$n")
+    mkdir -p "$case_dir/wt"
+    add_gh_mocks "$case_dir" 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a
+    : > "$case_dir/gh-axi.log"
+
+    set +e
+    # shellcheck disable=SC2086  # Deliberate word-splitting of the flag spelling.
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/96 -- $spelling \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 1 "$rc" "caller-head-match ($spelling): a caller-chosen head match was accepted"
+    assert_grep 'extra merge arguments must not override the head the merge is bound to' "$case_dir/stderr" \
+      "caller-head-match ($spelling): the refusal did not explain the head override"
+    assert_no_grep 'pr=https' "$case_dir/state/task-x1.meta" \
+      "caller-head-match ($spelling): PR metadata was recorded before the refusal"
+    assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+      "caller-head-match ($spelling): the forge merge ran anyway"
+  done
+  pass "fm-pr-merge refuses a caller's own --match-head-commit in either spelling"
+}
+
+test_unregistered_pr_refuses_then_records_pr_and_head_under_instruction
+test_unreported_required_checks_refuse_then_merge_under_instruction
+test_required_checks_reported_or_absent_merge_without_override
+test_unreadable_required_check_sources_refuse
+test_moved_head_refuses_then_binds_the_accepted_head
+test_caller_head_match_refuses_before_recording
 test_accepted_blocked_task_is_refused_without_captain_instruction
 test_accepted_blocked_task_merges_under_recorded_captain_instruction
 test_blank_captain_instruction_is_rejected

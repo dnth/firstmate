@@ -42,6 +42,8 @@ SH
   chmod 0700 "$dir/root/bin/fm-guard.sh"
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
+"$FM_TEST_FAKE_GH_PREFLIGHT" "${FM_TEST_GH_HEAD:-}" "$@"; rc=$?
+[ "$rc" -eq 99 ] || exit "$rc"
 case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
@@ -656,6 +658,8 @@ test_merge_refuses_an_unanswered_review() {
   dir=$(make_case merge-unanswered)
   head=$(head_of "$dir")
   FM_TEST_GH_HEAD=$head
+  # The PR was registered ready at this head, as bin/fm-pr-check.sh leaves it.
+  printf 'pr=%s\npr_head=%s\n' "$URL" "$head" >> "$dir/home/state/$ID.meta"
   body_state "$dir" "$head" "$(sections)" "$AUTHOR_REVIEW_REVIEWS" '[]'
   run_pr_merge "$dir"
   [ "$MERGE_RC" -ne 0 ] || fail "AC3: fm-pr-merge merged with an unanswered review"
@@ -1057,7 +1061,7 @@ test_remote_custody_mode() {
   dir=$(make_case remote-custody)
   head=$(head_of "$dir")
   FM_TEST_GH_HEAD=$head
-  printf 'kind=landing\ncustody_mode=no-mistakes\ncustody_evidence=complete\ncustody_blocked=none\npr=%s\n' "$URL" > "$dir/home/state/$ID.meta"
+  printf 'kind=landing\ncustody_mode=no-mistakes\ncustody_evidence=complete\ncustody_blocked=none\npr=%s\npr_head=%s\n' "$URL" "$head" > "$dir/home/state/$ID.meta"
   body_state "$dir" "$head" "$(sections)"
   run_pr_merge "$dir"
   [ "$MERGE_RC" -ne 0 ] || fail "custody bypassed Pipeline"

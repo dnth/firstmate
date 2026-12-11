@@ -65,6 +65,9 @@ make_home() {  # <name> -> echoes home dir
   # PR, from forge/<number> (OPEN when absent).
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
+# fm-pr-merge.sh's pre-merge reads see the head the mate's custody reports.
+"$FM_TEST_FAKE_GH_PREFLIGHT" 0123456789abcdef0123456789abcdef01234567 "$@"; rc=$?
+[ "$rc" -eq 99 ] || exit "$rc"
 case "${1:-} ${2:-}" in
   "pr view") number=${3##*/} ;;
   "pr checks") echo '[]'; exit 0 ;;
@@ -256,7 +259,7 @@ test_main_merges_through_the_landing_record_and_settles_it() {
   out=$(home_env "$home" "$ROOT/bin/fm-pr-merge.sh" "$id" "$URL7" \
     --captain-instruction "captain: merge this remote PR despite unavailable local Pipeline evidence" -- --squash 2>&1) \
     || fail "fm-pr-merge refused the explicitly authorized landing: $out"
-  grep -qxF 'pr merge 7 --repo acme/alpha --squash' "$home/forge/gh-axi.log" \
+  grep -qxF 'pr merge 7 --repo acme/alpha --match-head-commit 0123456789abcdef0123456789abcdef01234567 --squash' "$home/forge/gh-axi.log" \
     || fail "the merge did not go through the guarded gh-axi call"
   grep -qF "merge landed: $id $URL7" "$home/state/.wake-queue" || fail "the main merge left no durable outcome"
   out=$(home_env "$home" "$PROJECT" --check --reconcile)
@@ -424,7 +427,7 @@ test_custody_survives_the_workers_release_and_the_guards_hold_at_merge() {
   [ ! -s "$home/forge/gh-axi.log" ] || fail "missing Pipeline digest reached the forge"
   out=$(merge_through_the_guards "$home" "$id" --captain-instruction "captain: merge despite unavailable local Pipeline record" -- --squash) \
     || fail "explicit override could not merge after release: $out"
-  grep -qxF 'pr merge 7 --repo acme/alpha --squash' "$home/forge/gh-axi.log" || fail "the guarded merge never reached the forge"
+  grep -qxF 'pr merge 7 --repo acme/alpha --match-head-commit 0123456789abcdef0123456789abcdef01234567 --squash' "$home/forge/gh-axi.log" || fail "the guarded merge never reached the forge"
   # The report is idempotent, and a report that repeats changes nothing.
   FM_HOME="$mate" FM_ROOT_OVERRIDE="$ROOT" "$LANDING" report worker-1 >/dev/null
   [ "$(grep -cF ' custody task=worker-1 ' "$mate/state/parent-replies.status")" -eq 1 ] \
@@ -445,7 +448,7 @@ test_custody_survives_the_workers_release_and_the_guards_hold_at_merge() {
   # Only the captain's explicit word merges it, and the override is recorded.
   out=$(merge_through_the_guards "$home" "$id" --captain-instruction "captain 2026-10-07: merge it despite AC2" -- --squash) \
     || fail "the captain's instruction did not merge the accepted-blocked landing: $out"
-  grep -qxF 'pr merge 7 --repo acme/alpha --squash' "$home/forge/gh-axi.log" || fail "the overridden merge never reached the forge"
+  grep -qxF 'pr merge 7 --repo acme/alpha --match-head-commit 0123456789abcdef0123456789abcdef01234567 --squash' "$home/forge/gh-axi.log" || fail "the overridden merge never reached the forge"
   grep -q 'captain 2026-10-07: merge it despite AC2' "$home/data/$id/captain-merge-instructions.jsonl" \
     || fail "the captain's override left no durable record"
 
