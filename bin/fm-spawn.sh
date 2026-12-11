@@ -60,6 +60,9 @@
 #   axes chosen by firstmate at intake. They are only threaded into harnesses whose
 #   installed CLIs were verified to support that axis; unsupported axes are omitted
 #   from that harness's launch rather than guessed.
+#   Hermes takes its inference provider from a provider-qualified model,
+#   `--model <provider>/<model-id>` split at the first `/` (for example
+#   anthropic/claude-opus-5-5); a bare model id keeps the openai-codex provider.
 #   --prewalk-into <model-spec> opts an OMP profile into native Prewalk and records
 #   the effective target in task metadata. An unusable target falls back with
 #   --no-prewalk when supported. Without that flag, fallback proceeds with no
@@ -1807,15 +1810,19 @@ launch_template() {
       [ "$kind" != secondmate ] || return 1
       printf '%s' 'exec env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --dangerously-skip-permissions --settings __AGYSETTINGS__ __MODELFLAG____EFFORTFLAG__--prompt-interactive "$(printf '"'"'Read the brief at %s and follow it exactly.'"'"' __AGYBRIEF__ | __OPINPUT__ encode launch-brief)"'
       ;;
-    # Hermes v0.20.0's modern TUI is launched bare and receives the brief only
-    # after its structural composer-ready gate below. The CLI --reasoning flag
-    # is retained for forward compatibility, while the same launch gate also
-    # applies the verified session-scoped /reasoning command because v0.20.0's
-    # Python TUI launcher currently drops that flag. --safe-mode is absent
-    # because it disables rules, plugins, and lifecycle supervision.
+    # The Hermes modern TUI is launched bare and receives the brief only after
+    # its structural composer-ready gate below. __MODELFLAG__ carries both
+    # --provider and --model (model_flag_for_harness). No CLI effort flag is
+    # passed: v0.23.1 refuses --reasoning together with --tui (v0.20.0 dropped
+    # it), so the same launch gate applies the verified session-scoped
+    # /reasoning command instead. HERMES_NONINTERACTIVE=1 marks the pane as
+    # unattended, which skips v0.23.1's one-time shared-metrics question on a
+    # profile that never answered it without recording any answer; otherwise
+    # that picker blocks the TUI indefinitely. --safe-mode is absent because
+    # it disables rules, plugins, and lifecycle supervision.
     hermes)
       [ "$kind" != secondmate ] || return 1
-      printf '%s' 'exec __HERMESBIN__ chat --tui --in __HERMESWORKTREE__ --no-restore-cwd --provider openai-codex __MODELFLAG____EFFORTFLAG____HERMESRESUMEFLAG__--accept-hooks --yolo --pass-session-id'
+      printf '%s' 'HERMES_NONINTERACTIVE=1 exec __HERMESBIN__ chat --tui --in __HERMESWORKTREE__ --no-restore-cwd __MODELFLAG____HERMESRESUMEFLAG__--accept-hooks --yolo --pass-session-id'
       ;;
     *) return 1 ;;
   esac
@@ -2274,9 +2281,25 @@ if [ "$KIND" = secondmate ] && [ -z "$ARG3" ]; then
   fi
 fi
 
+# Hermes takes its inference provider as a separate --provider flag. A
+# provider-qualified model `<provider>/<model-id>` splits at the first `/`,
+# the same rule as config/supervision-branch-model, so the model id keeps any
+# later slash; a bare model id keeps the verified openai-codex default.
+hermes_split_model() {  # <model> -> sets HERMES_PROVIDER and HERMES_MODEL_ID
+  case "$1" in
+    */*) HERMES_PROVIDER=${1%%/*}; HERMES_MODEL_ID=${1#*/} ;;
+    *) HERMES_PROVIDER=openai-codex; HERMES_MODEL_ID=$1 ;;
+  esac
+}
+
 if [ "$HARNESS" = hermes ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   if [ -z "$MODEL" ] || [ "$MODEL" = default ]; then
     MODEL=gpt-5.6-sol
+  fi
+  hermes_split_model "$MODEL"
+  if ! [[ "$HERMES_PROVIDER" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || [ -z "$HERMES_MODEL_ID" ]; then
+    echo "error: harness=hermes needs --model <model-id> or --model <provider>/<model-id>; got '$MODEL'" >&2
+    exit 1
   fi
 fi
 if [ "$HARNESS" = hermes ]; then
@@ -2836,8 +2859,12 @@ model_flag_for_harness() {
   local harness=$1 model=$2 effort=${3:-}
   [ -n "$model" ] && [ "$model" != default ] || return 0
   case "$harness" in
-    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|hermes|agy)
+    claude|codex|opencode|pi|pi-signed|omp|grok|kimi|agy)
       printf -- '--model %s ' "$(shell_quote "$model")"
+      ;;
+    hermes)
+      hermes_split_model "$model"
+      printf -- '--provider %s --model %s ' "$(shell_quote "$HERMES_PROVIDER")" "$(shell_quote "$HERMES_MODEL_ID")"
       ;;
     devin)
       case "$effort" in
@@ -2881,14 +2908,6 @@ effort_flag_for_harness() {
         low|medium|high|xhigh|max) printf -- '--thinking %s ' "$(shell_quote "$effort")" ;;
       esac
       ;;
-    hermes)
-      # Hermes v0.20.0 accepts the complete shared profile vocabulary through
-      # --reasoning. Its additional none/minimal/ultra values are outside
-      # Firstmate's shared effort axis and are therefore not synthesized here.
-      case "$effort" in
-        low|medium|high|xhigh|max) printf -- '--reasoning %s ' "$(shell_quote "$effort")" ;;
-      esac
-      ;;
     agy)
       # agy accepts the full shared vocabulary, but each model supports only
       # its own subset. The managed selection is checked before launch.
@@ -2900,7 +2919,9 @@ effort_flag_for_harness() {
     # flag but no verified effort flag. Its `opencode run --variant` flag belongs
     # to a different, non-interactive launch mode, so fm-spawn does not pass it.
     # kimi likewise has no reasoning-effort flag; the requested axis stays in
-    # task metadata but never reaches the launch command.
+    # task metadata but never reaches the launch command. hermes v0.23.1
+    # refuses --reasoning on its TUI launch; spawn applies the effort through
+    # the session-scoped /reasoning command after readiness instead.
   esac
 }
 prewalk_flag_for_harness() {

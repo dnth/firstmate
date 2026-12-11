@@ -581,6 +581,7 @@ A rule `floor` names the quota-axi `provider` and `scope` whose `effectivePercen
 A known percentage below it makes the tool resolve among `default` instead; an absent or unknown row or unmeasured provider makes the floor unverifiable and escalates without authorizing default routing.
 A profile `provider` optionally names the quota-axi provider family whose rows apply to that profile; when present, its ID and any rule-floor provider ID must each match the strict whole-string pattern `^[a-z0-9]+(-[a-z0-9]+)*\z`.
 The opted-in resolver has authoritative single-provider mappings for `claude`, `codex`, `grok`, `kimi`, `hermes`, and `devin`; profiles for `pi`, `pi-signed`, `omp`, `opencode`, and `agy` must declare `provider` explicitly.
+The `hermes` mapping covers a bare model, which runs on OpenAI Codex; a `hermes` profile with a provider-qualified model such as `anthropic/claude-opus-5-5` spends that provider's quota and must declare `provider`, for example `"provider": "claude"`.
 Its single-provider table is owned by `bin/fm-quota-axi-lib.sh` and is separate from the model-prefix resolution in `fm_quota_provider_for_profile`, so typed-resolution additions cannot alter no-key routing.
 The resolver returns an actionable configuration error before any request when such a profile omits `provider`.
 `quota_scope` is an optional non-empty string that names the quota-axi pool a profile spends.

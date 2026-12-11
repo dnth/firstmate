@@ -943,6 +943,7 @@ fm_backend_agent_record_identity() {  # <backend> <target> <meta>
   FM_BACKEND_AGENT_OMP_BIN=
   FM_BACKEND_AGENT_OMP_BUN=
   FM_BACKEND_AGENT_HERMES_BIN=
+  FM_BACKEND_AGENT_HERMES_WORKTREE=
   if [ "$harness" = omp ]; then
     for key in omp_bin omp_bun; do
       [ "$(grep -c "^$key=" "$meta" 2>/dev/null)" -eq 1 ] || return 1
@@ -957,6 +958,12 @@ fm_backend_agent_record_identity() {  # <backend> <target> <meta>
     case "$value" in /*) ;; *) return 1 ;; esac
     [ -x "$value" ] || return 1
     FM_BACKEND_AGENT_HERMES_BIN=$value
+    # The task worktree is the launch's own --in argument, which survives any
+    # Hermes launcher chain; an unusable value only withholds that proof.
+    if [ "$(grep -c '^worktree=' "$meta" 2>/dev/null)" -eq 1 ]; then
+      value=$(fm_meta_get "$meta" worktree)
+      case "$value" in /*) FM_BACKEND_AGENT_HERMES_WORKTREE=$value ;; esac
+    fi
   fi
   return 0
 }
@@ -998,6 +1005,7 @@ fm_backend_agent_state() {  # <backend> <target> [task-meta]
   FM_BACKEND_AGENT_OMP_BIN=
   FM_BACKEND_AGENT_OMP_BUN=
   FM_BACKEND_AGENT_HERMES_BIN=
+  FM_BACKEND_AGENT_HERMES_WORKTREE=
   if [ -n "$meta" ]; then
     [ -f "$meta" ] && [ ! -L "$meta" ] \
       && [ "$(grep -c '^harness=' "$meta" 2>/dev/null)" -eq 1 ] || {
@@ -1012,7 +1020,7 @@ fm_backend_agent_state() {  # <backend> <target> [task-meta]
     fi
   fi
   case "$backend" in
-    tmux) base_state=$(fm_backend_tmux_agent_state "$target" "$FM_BACKEND_AGENT_OMP_BUN" "$FM_BACKEND_AGENT_OMP_BIN" "$FM_BACKEND_AGENT_HERMES_BIN") ;;
+    tmux) base_state=$(fm_backend_tmux_agent_state "$target" "$FM_BACKEND_AGENT_OMP_BUN" "$FM_BACKEND_AGENT_OMP_BIN" "$FM_BACKEND_AGENT_HERMES_BIN" "$FM_BACKEND_AGENT_HERMES_WORKTREE") ;;
     herdr) base_state=$(fm_backend_herdr_agent_state "$target") ;;
     *) base_state=unverified ;;
   esac

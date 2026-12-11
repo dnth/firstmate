@@ -136,7 +136,7 @@ The supported launch-profile flags below are verified locally; each row records 
 | omp | `--model <model>` | `--thinking <low\|medium\|high\|xhigh\|max>` | Native `--prewalk --prewalk-into=<model-spec>` and an effort-qualified target parse were verified 2026-08-11 on OMP 17.2.11, extending the 2026-07-30 exact-worker evidence for all thinking levels on OMP 17.1.8; `docs/verification/runtime-backends.md` records the commands and bounded output. |
 | opencode | `--model <provider/model>` | none for firstmate's interactive launch | Verified on opencode 1.17.6. `opencode run` has `--variant`, but firstmate launches the interactive `opencode --prompt` path, which has no verified effort flag. |
 | kimi | `--model <model>` | none | Verified 2026-07-25 on Kimi Code CLI 0.29.1. |
-| hermes | `--model <model>` | `--reasoning <low\|medium\|high\|xhigh\|max>` plus session-scoped `/reasoning` | Verified 2026-08-25 on Hermes Agent v0.20.0; the TUI launcher drops the CLI value, so spawn applies the session command too. Hermes additionally accepts none/minimal/ultra, but those are outside Firstmate's shared effort vocabulary. |
+| hermes | `--model <provider>/<model-id>` becomes `--provider <provider> --model <model-id>`; a bare id uses `openai-codex` | session-scoped `/reasoning <low\|medium\|high\|xhigh\|max>` only | Verified 2026-12-11 on Hermes Agent v0.23.1, which refuses `--reasoning` on the TUI launch. Hermes additionally accepts none/minimal/ultra, but those are outside Firstmate's shared effort vocabulary. |
 | agy | `--model <id>` | `--effort <low\|medium\|high\|xhigh\|max>` | Check the current catalog and [agy profile rules](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson). |
 
 The concrete `harness` field owns adapter identity independently of the model provider: `harness=pi` with `model=xai/grok-*` is Pi using xAI, not `harness=grok`, and does not require Grok CLI login; `harness=grok` remains the standalone Grok Build CLI adapter.
@@ -493,7 +493,7 @@ Firstmate owns the whole per-task `.devin/config.local.json` file and refuses a 
 The Stop payload has no `cwd`; the hook resolves the task worktree from the documented `DEVIN_PROJECT_DIR` environment variable.
 The exact `devin --permission-mode dangerous --prompt-file <brief>` interactive mode does fire `SessionStart` and `Stop`; ACP is not needed for turn-end notification.
 
-## hermes (CREWMATE/SCOUT ONLY; VERIFIED 2026-08-25, Hermes Agent v0.20.0)
+## hermes (CREWMATE/SCOUT ONLY; VERIFIED 2026-12-11, Hermes Agent v0.23.1)
 
 Hermes is verified only as a crewmate or scout adapter.
 It is not a verified primary-session or secondmate adapter, and `fm-spawn --secondmate --harness hermes` is refused.
@@ -501,8 +501,8 @@ It is not a verified primary-session or secondmate adapter, and `fm-spawn --seco
 | Fact | Value |
 |---|---|
 | Binary | Executable `hermes` from `PATH`, falling back to executable `$HOME/.local/bin/hermes`; spawn records the selected absolute executable and active Hermes home. |
-| Launch | Persistent modern TUI: `hermes chat --tui --in <worktree> --no-restore-cwd --provider openai-codex --model <model> [--reasoning <effort>] [--resume <session>] --accept-hooks --yolo --pass-session-id`; the default model is `gpt-5.6-sol`. |
-| Provider | `openai-codex`, whose human-facing label is OpenAI Codex. |
+| Launch | Persistent modern TUI: `HERMES_NONINTERACTIVE=1 hermes chat --tui --in <worktree> --no-restore-cwd --provider <provider> --model <model-id> [--resume <session>] --accept-hooks --yolo --pass-session-id`; the default model is `gpt-5.6-sol` on `openai-codex`. |
+| Provider | Chosen per spawn by a provider-qualified `--model <provider>/<model-id>`, split at the first `/`, for example `--model anthropic/claude-opus-5-5`; a bare `--model <model-id>` keeps `openai-codex` (OpenAI Codex). Task metadata records the qualified model, so a relaunch keeps the provider. A dispatch profile uses the same model string. |
 | Busy state | The plugin-forwarded lifecycle record first, in both directions; only when no valid record exists does the live TUI footer decide, where the empty-composer placeholder `Ctrl+C to interrupt…` or the status rule's busy-only `· <elapsed>` segment proves busy and the structural `─ ready │` rule proves idle. |
 | Composer | Bare `❯` row; idle suggestions are dim/muted ghost text, with the exact v0.20.0 plain-placeholder list retained as a degraded-capture fallback. |
 | Exit command | `/exit` through the composer; successful exit returns the pane to its shell. |
@@ -512,15 +512,20 @@ It is not a verified primary-session or secondmate adapter, and `fm-spawn --seco
 | Autonomy | `--yolo --accept-hooks`; clarification remains an interactive TUI surface rather than a headless process failure. |
 | Trust | `--accept-hooks` handles Hermes' first-use `(event, command)` consent allowlist for the Firstmate hook. |
 
-Hermes v0.20.0's Python TUI launcher threads model, provider, skills, resume, hook acceptance, yolo, and session-id flags into the gateway process, but it drops the parsed `--reasoning` value.
-Firstmate retains the CLI flag for forward compatibility and also submits the verified session-scoped `/reasoning <low|medium|high|xhigh|max>` command before the launch brief.
+Hermes v0.23.1 refuses `--reasoning` on a `--tui` launch and starts no session (v0.20.0 accepted and dropped it), so the launch carries no CLI effort flag.
+After readiness, spawn submits the verified session-scoped `/reasoning <low|medium|high|xhigh|max>` command before the launch brief, and only when an effort was chosen.
 The adapter refuses the spawn unless Hermes confirms the selected effort and returns to its ready footer.
+`HERMES_NONINTERACTIVE=1` marks the pane unattended: on a profile that never answered v0.23.1's one-time shared-metrics question, Hermes then skips that picker without recording an answer instead of blocking the TUI on it.
 
 Do not add `--safe-mode` to the launch or resume command.
 Hermes documents that safe mode disables user config, rules and AGENTS injection, plugins, MCP servers, and shell hooks, so it would remove both task instructions and the supervised lifecycle bridge.
 
 `bin/fm-hermes-turnend-hook.sh` owns the surgical `config.yaml` integration and the profile-local `firstmate-lifecycle` plugin.
 The plugin is enabled with one marker-delimited `plugins.enabled` entry and forwards TUI gateway lifecycle callbacks into the same guarded shell handler used by compatible classic runs.
+Hermes' own config writers drop YAML comments, including those markers; the installer header owns how it treats its exact entries left without them.
+On v0.23.1 every TUI turn runs in a shared per-profile gateway process that keeps the plugin code it loaded at its own start, and a long-running `hermes gateway run` service for the profile may be that process.
+After the installer changes the plugin, that gateway must be restarted before lifecycle hooks can be trusted; Firstmate never restarts it, so report the restart to the captain.
+[Runtime verification](../../../docs/verification/runtime-backends.md#hermes-v0231-provider-and-launch-addendum) records the v0.23.1 tmux run and what it did not cover.
 This bridge is necessary because v0.20.0 logs config shell hooks as registered in the TUI wrapper but does not invoke them from the gateway worker.
 Each Hermes crew worktree receives a gitignored `.fm-hermes-turnend` pointer; the global hook acts only when that token resolves to the exact task state paths and busy-state generation.
 `on_session_start` binds the newly created task session only while the sidecar is absent.
@@ -546,7 +551,7 @@ A task whose metadata records no owner token, including every persistent-TUI lau
 That degraded path never selects a process by its task token, so a token-bearing process whose cwd sits outside the task roots is left running; restoring the registry entry or installing jq and rerunning teardown reaps the full tree.
 When lsof is unavailable teardown still reaps the tmux pane process group first, for the legacy fallback and for a token-proven task alike, and a process that is already defunct counts as terminated rather than as a survivor.
 The descendant closure is token-proven Hermes only; every other harness keeps the worktree cwd selection unchanged.
-Tmux recovery validates the foreground Hermes process against the recorded executable, while Herdr requires a registered live agent rather than upgrading a shell husk from the session sidecar.
+Tmux recovery attributes the foreground Hermes process by the recorded executable in its argv or, for v0.23.1's launcher chain that leaves no executable path in argv, by the task's own `chat --tui --in <worktree>` arguments, while Herdr requires a registered live agent rather than upgrading a shell husk from the session sidecar.
 A spawn that finds `state/<id>.hermes-session` present but carrying no usable resumable id refuses instead of launching a fresh session against that stale sidecar, because the lifecycle bridge would then never acknowledge a turn; remove the sidecar or run `fm-teardown.sh <id> --force` and respawn.
 `fm-crew-state` remains harness-generic: the Hermes hook's semantic busy/idle record drives its pane-state gate, then an idle worker falls through to the existing status-log or no-mistakes run reconciliation.
 

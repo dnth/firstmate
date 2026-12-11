@@ -1149,6 +1149,20 @@ reason=$(PATH="$FAKEBIN:$BASE_PATH" QUOTA_AXI_FIXTURE="$EXHAUSTED_LANES" bash -c
 assert_equals quota_exhausted "$reason" "the built-in provider still has predictive fallback on exhausted quota"
 pass "other harnesses preserve collapsed dispatch and account models skip predictive family fallback"
 
+# A hermes profile spends the quota of the provider its model names: a bare
+# model runs on the Codex plane, while anthropic/<model> must not fall back
+# because Codex is unavailable.
+HERMES_CODEX_DOWN="$TMP_ROOT/hermes-codex-down.json"
+printf '%s\n' '{"providers":[{"provider":"codex","state":{"status":"auth_required"}},{"provider":"claude","quotaSemantics":{"effectiveAvailability":[{"scope":"all_models","effectivePercentRemaining":80}]}}]}' > "$HERMES_CODEX_DOWN"
+for hermes_case in 'gpt-5.6-sol|provider_unavailable' 'anthropic/claude-opus-5-5|'; do
+  reason=$(PATH="$FAKEBIN:$BASE_PATH" QUOTA_AXI_FIXTURE="$HERMES_CODEX_DOWN" bash -c '
+    . "$1/bin/fm-quota-axi-lib.sh"
+    fm_quota_profile_fallback_reason hermes "$2"
+  ' _ "$ROOT" "${hermes_case%%|*}")
+  assert_equals "${hermes_case#*|}" "$reason" "hermes model ${hermes_case%%|*} reads its own provider's quota for predictive fallback"
+done
+pass "hermes predictive fallback follows the provider its model names"
+
 # The mapping may point a lane straight at the built-in provider id, and then
 # that lane, not the account with the best headroom, carries the profile.
 cat > "$LANES" <<'JSON'
@@ -1400,7 +1414,8 @@ for bad in \
   '{"rules":[{"when":"x","use":{"harness":"grok","effort":"max"}}]}|each use profile effort must be supported by its harness' \
   '{"rules":[{"when":"x","use":{"harness":"opencode","model":"anthropic/claude-sonnet-4-5"}}]}|use profiles whose harness lacks one authoritative provider family require provider: opencode' \
   '{"rules":[{"when":"x","use":{"harness":"pi","model":"anthropic/claude-sonnet-4-5"}}]}|use profiles whose harness lacks one authoritative provider family require provider: pi' \
-  '{"rules":[{"when":"x","use":{"harness":"codex"}}],"default":{"harness":"pi","model":"anthropic/claude-opus-4-8"}}|default profiles whose harness lacks one authoritative provider family require provider: pi'; do
+  '{"rules":[{"when":"x","use":{"harness":"codex"}}],"default":{"harness":"pi","model":"anthropic/claude-opus-4-8"}}|default profiles whose harness lacks one authoritative provider family require provider: pi' \
+  '{"rules":[{"when":"x","use":{"harness":"hermes","model":"anthropic/claude-opus-5-5"}}]}|use profiles with a provider-qualified hermes model require provider: hermes'; do
   printf '%s\n' "${bad%%|*}" > "$RULES"
   TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
   expect_code 2 "$code" "malformed rules exit 2: ${bad#*|}"

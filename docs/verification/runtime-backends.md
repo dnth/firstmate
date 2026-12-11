@@ -185,6 +185,47 @@ The tmux probe also proved that Hermes' busy placeholder must classify as empty 
 The named Herdr lab ran once on 2026-08-25 under the earlier classification ordering and has not been rerun; its verdicts are recorded here as captured. It independently produced `spawned ... window=fm-lab-hermes-tui-adapt-1672570-30455:w1:p6`, `busy hermes-tui`, `idle hermes-tui` (both rendered verdicts predate the record-first precedence change - under the shipped ordering the same samples report `hermes-hook`, as the rerun tmux transcript above shows), `HERMES-HERDR-STEER-OK`, an `interrupted` transcript line after `C-c`, `HERDR-RESUME-825` after relaunch on `w1:p7`, and `HERMES-HERDR-SCOUT-OK` on `w1:p9`.
 The Herdr `/exit` path required a bounded process-exit wait because the TUI can spend tens of seconds shutting down MCP and child resources after the slash command clears its composer.
 
+### Hermes v0.23.1 provider and launch addendum
+
+Hermes Agent v0.23.1 (2026.9.24) was verified on 2026-12-11 on tmux against Anthropic `claude-opus-5-5` at effort `high`.
+The run used a private `TMUX_TMPDIR`, a temporary mode-700 `HERMES_HOME` copied from the live profile without its Firstmate hook markers, a temporary Firstmate home, and a throwaway git repository, all under `/tmp`, with the caller environment cleared (`env -i`) apart from `HOME`, `USER`, `PATH`, `TERM`, and `LANG`.
+
+```sh
+env -i HOME="$HOME" USER="$USER" PATH="$PATH" TERM=xterm-256color LANG=C.UTF-8 \
+  TMUX_TMPDIR="$LAB/tmux" HERMES_HOME="$PROFILE" FM_HOME="$FMH" FM_SPAWN_NO_GUARD=1 \
+  bin/fm-spawn.sh hermes-opus-proof "$PROJECT" --harness hermes --backend tmux \
+  --model anthropic/claude-opus-5-5 --effort high --mode local-only --yolo off
+env -i ... bin/fm-send.sh hermes-opus-proof /exit
+env -i ... bin/fm-teardown.sh hermes-opus-proof --force
+```
+
+Observed bounded output:
+
+```text
+spawned hermes-opus-proof harness=hermes kind=ship mode=local-only yolo=off window=firstmate:fm-hermes-opus-proof
+state: hermes-opus-proof.hermes-session
+state: hermes-opus-proof.hermes-started
+state: hermes-opus-proof.turn-ended.s1796975745.3502043.3400
+hermes-session: local-d3f7f36131f3eedba653cf1a446d86bdac52412aeec8267feb7739c5d1978631
+model=anthropic/claude-opus-5-5
+effort=high
+busy_state: idle hermes-hook
+ ·  reasoning: high
+ ┊  HERMES-OPUS-PROOF-OK
+ ─ ready │ opus 5.5 high │ 20.6k/1M │ 17s
+exit_rc=0
+foreground: zsh
+teardown_rc=0
+```
+
+Four v0.23.1 behaviors differ from the v0.20.0 record above.
+The TUI launcher refuses `--reasoning` with `Error: Unsupported --tui options: --reasoning. No session was started.`, so the launch carries no CLI effort flag and the session-scoped `/reasoning` command alone sets the effort.
+An interactive launch on a profile that never answered the shared-metrics question parks indefinitely on a `Help improve Hermes?` picker; `HERMES_NONINTERACTIVE=1` skips that offer without recording an answer.
+Every TUI turn runs in one shared gateway process whose working directory is the Hermes install tree, not the session's directory, so the lifecycle plugin reads the turn's pinned cwd from `agent.runtime_cwd.resolve_agent_cwd()`; an instrumented plugin recorded `proc_cwd` `/home/dnth/.hermes/hermes-agent` beside the session's `--in` directory.
+The installed launcher is a shell chain that execs `python3 -I -c <script> "$@"`, so the foreground argv no longer names the recorded executable and tmux liveness attributes the process by the task's own `chat --tui --in <worktree>` arguments instead.
+A fresh `HERMES_HOME` also installs an isolated per-data-root dependency set (about 1.2 GB) on its first launch, which outlasts the 60 s ready gate, so the run reused a profile pre-warmed by one manual launch.
+For the same reason `tests/fm-hermes-live-e2e.test.sh`, which creates a fresh profile, has not been rerun on v0.23.1; its `FM_HERMES_LIVE_MODEL` and `FM_HERMES_LIVE_EFFORT` variables select the provider-qualified model and effort for that run.
+
 ### Hermes task-owned process teardown
 
 Hermes Agent v0.20.0 and Herdr 0.7.3 were verified on 2026-08-25 against the ownership selector at head `aa25fee3`.

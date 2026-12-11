@@ -13,7 +13,11 @@ fi
 HERMES_BIN=$(command -v hermes) || fail "Hermes executable not found"
 REAL_HERMES_HOME=${HERMES_HOME:-${HOME:-}/.hermes}
 [ -f "$REAL_HERMES_HOME/config.yaml" ] || fail "Hermes config is missing"
-[ -f "$REAL_HERMES_HOME/auth.json" ] || fail "Hermes OpenAI Codex auth store is missing"
+[ -f "$REAL_HERMES_HOME/auth.json" ] || fail "Hermes auth store is missing"
+# The provider comes from a provider-qualified model, for example
+# FM_HERMES_LIVE_MODEL=anthropic/claude-opus-5-5; a bare model runs on openai-codex.
+LIVE_MODEL=${FM_HERMES_LIVE_MODEL:-gpt-5.6-sol}
+LIVE_EFFORT=${FM_HERMES_LIVE_EFFORT:-low}
 
 LAB=$(fm_test_tmproot fm-hermes-live-e2e)
 PROFILE="$LAB/hermes-home"
@@ -427,9 +431,9 @@ wait_capture() {  # <target> <literal> [polls]
 }
 
 HERMES_VERSION=$($HERMES_BIN --version | head -1)
-printf 'command: fm-spawn %s --harness hermes --backend tmux --model gpt-5.6-sol --effort low\n' "$WORKER"
+printf 'command: fm-spawn %s --harness hermes --backend tmux --model %s --effort %s\n' "$WORKER" "$LIVE_MODEL" "$LIVE_EFFORT"
 run_tmux_env env FM_SPAWN_NO_GUARD=1 "$ROOT/bin/fm-spawn.sh" "$WORKER" "$PROJECT" \
-  --harness hermes --backend tmux --model gpt-5.6-sol --effort low \
+  --harness hermes --backend tmux --model "$LIVE_MODEL" --effort "$LIVE_EFFORT" \
   --mode local-only --yolo off
 wait_turnend "$FM_LIVE_HOME/state" "$WORKER" || fail "initial Hermes TUI turn did not end"
 wait_capture "$WORKER_TARGET" HERMES-TUI-SPAWN-OK || fail "initial Hermes TUI response missing"
@@ -479,7 +483,7 @@ printf 'output: exit=0 foreground=shell\n'
 TMUX_TMPDIR="$TMUX_DIR" tmux kill-window -t "$WORKER_TARGET"
 printf 'command: fm-spawn %s ... --resume %s (from task state)\n' "$WORKER" "$SESSION_ID"
 run_tmux_env env FM_SPAWN_NO_GUARD=1 "$ROOT/bin/fm-spawn.sh" "$WORKER" "$PROJECT" \
-  --harness hermes --backend tmux --model gpt-5.6-sol --effort low \
+  --harness hermes --backend tmux --model "$LIVE_MODEL" --effort "$LIVE_EFFORT" \
   --mode local-only --yolo off
 [ "$(cat "$FM_LIVE_HOME/state/$WORKER.hermes-session")" = "$SESSION_ID" ] \
   || fail "Hermes TUI resume changed the task-bound session"
@@ -494,7 +498,7 @@ run_tmux_env "$ROOT/bin/fm-teardown.sh" "$WORKER" >/dev/null
 
 printf 'command: fm-spawn %s --scout --harness hermes --backend tmux\n' "$SCOUT"
 run_tmux_env env FM_SPAWN_NO_GUARD=1 "$ROOT/bin/fm-spawn.sh" "$SCOUT" "$PROJECT" \
-  --scout --harness hermes --backend tmux --model gpt-5.6-sol --effort medium
+  --scout --harness hermes --backend tmux --model "$LIVE_MODEL" --effort medium
 wait_turnend "$FM_LIVE_HOME/state" "$SCOUT" || fail "Hermes scout TUI turn did not end"
 SCOUT_TARGET=$(sed -n 's/^window=//p' "$FM_LIVE_HOME/state/$SCOUT.meta")
 wait_capture "$SCOUT_TARGET" HERMES-TUI-SCOUT-OK || fail "Hermes scout TUI response missing"
@@ -554,4 +558,4 @@ SCOUT_SURVIVORS=$(live_task_pids "$SCOUT_TOKEN" "$SCOUT_WT") \
 printf 'output: active_teardown=yes pane_root=%s owned_before=%s tracked_survivors=0 survivors=0\n' \
   "$SCOUT_PANE_PID" "$(printf '%s' "$SCOUT_TREE" | tr '\n' ' ' | sed 's/ $//')"
 
-printf 'ok - %s persistent Hermes TUI: crew/scout launch, composer steer, native skill turn, busy->idle, turn-end, interrupt, exit, and exact-session resume\n' "$HERMES_VERSION"
+printf 'ok - %s model=%s effort=%s persistent Hermes TUI: crew/scout launch, composer steer, native skill turn, busy->idle, turn-end, interrupt, exit, and exact-session resume\n' "$HERMES_VERSION" "$LIVE_MODEL" "$LIVE_EFFORT"

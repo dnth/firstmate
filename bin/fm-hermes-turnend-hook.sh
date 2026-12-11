@@ -6,7 +6,9 @@
 # config path, validates the existing YAML, and adds marker-delimited entries
 # to the existing hooks and plugins.enabled mappings without serializing or
 # reformatting foreign config. Missing, malformed, symlinked, partially marked,
-# or surprising config is refused without a config write.
+# or surprising config is refused without a config write. Hermes' own config
+# writers drop YAML comments, so install accepts its exact hook entries left
+# without markers as already installed, and remove refuses them with the fix.
 #
 # The shell hook remains the one lifecycle-event handler. The enabled
 # firstmate-lifecycle plugin invokes it from persistent TUI gateway turns,
@@ -34,7 +36,7 @@ set -u
 case "${1:-}" in
   install|remove) ACTION=$1 ;;
   -h|--help)
-    sed -n '2,23{s/^# \{0,1\}//;p;}' "$0"
+    sed -n '2,26{s/^# \{0,1\}//;p;}' "$0"
     exit 0
     ;;
   *)
@@ -230,6 +232,17 @@ from pathlib import Path
 _EVENTS = ("on_session_start", "pre_llm_call", "on_session_end")
 
 
+def _session_cwd():
+    # A shared v0.23 gateway serves each TUI session from its own process cwd,
+    # so the session's working directory comes from the turn's pinned cwd.
+    # Older Hermes ran the turn in the session's directory.
+    try:
+        from agent.runtime_cwd import resolve_agent_cwd
+        return str(resolve_agent_cwd())
+    except Exception:
+        return str(Path.cwd())
+
+
 def _forward(event):
     def callback(**kwargs):
         home = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
@@ -238,7 +251,7 @@ def _forward(event):
             return None
         payload = dict(kwargs)
         payload["hook_event_name"] = event
-        payload["cwd"] = str(Path.cwd())
+        payload["cwd"] = _session_cwd()
         try:
             subprocess.run(
                 [str(hook)],
@@ -446,8 +459,33 @@ def upgrade_owned_timeouts(original: bytes, regions) -> bytes:
     return "".join(lines).encode()
 
 
+def unmarked_owned_entries(parsed: dict, command: str) -> bool:
+    """True when marker-less config already holds exactly Firstmate's hook entries.
+
+    Hermes' own config writers round-trip config.yaml and drop the comment
+    markers while keeping each hooks entry, so the exact owned entries without
+    markers are this installer's earlier output, not foreign config.
+    """
+    hooks = parsed.get("hooks") or {}
+    owned = {}
+    for event in EVENTS:
+        entries = hooks.get(event)
+        if not isinstance(entries, list):
+            entries = []
+        owned[event] = [entry for entry in entries if isinstance(entry, dict) and entry.get("command") == command]
+    if not any(owned.values()):
+        return False
+    exact = {"command": command, "timeout": HOOK_TIMEOUT}
+    if all(len(found) == 1 and found[0] == exact for found in owned.values()):
+        return True
+    refuse(
+        "config.yaml has Firstmate Hermes hook entries without their markers in an unexpected shape; "
+        f"delete every hooks entry whose command is {command} by hand and rerun this command."
+    )
+
+
 def install_config(original: bytes, command: str) -> bytes:
-    text, _parsed, root = parse_yaml(original, "config.yaml")
+    text, parsed, root = parse_yaml(original, "config.yaml")
     lines = text.splitlines(keepends=True)
     regions = marker_state(lines)
     if regions:
@@ -459,6 +497,8 @@ def install_config(original: bytes, command: str) -> bytes:
             refuse("config.yaml has an unexpected Firstmate Hermes marker shape.")
         verify_installed_config(candidate, command)
         return candidate
+    if unmarked_owned_entries(parsed, command):
+        return original
 
     top = mapping_entries(root)
     if "hooks" not in top:
@@ -597,10 +637,15 @@ def install_plugin_config(original: bytes) -> bytes:
 
 
 def remove_config(original: bytes) -> bytes:
-    text, _parsed, _root = parse_yaml(original, "config.yaml")
+    text, parsed, _root = parse_yaml(original, "config.yaml")
     lines = text.splitlines(keepends=True)
     regions = marker_state(lines)
     if not regions:
+        if unmarked_owned_entries(parsed, HOOK):
+            refuse(
+                "config.yaml has Firstmate Hermes hook entries without their markers; "
+                f"delete every hooks entry whose command is {HOOK} by hand and rerun remove."
+            )
         return original
     owns_newline_at_eof = any(
         OWNS_PRECEDING_NEWLINE in begin and end == len(lines) - 1
