@@ -476,8 +476,11 @@ test_the_mates_pr_check_reports_custody_when_it_passes() {
   local home mate out
   home=$(make_home mate-pr-check)
   mate=$(make_mate_home "$home" no)
-  # An unregistered direct-PR worker: its first PR-ready check runs the real gates.
-  fm_write_meta "$mate/state/worker-1.meta" "kind=ship" "mode=direct-PR" "yolo=0"
+  # An unregistered direct-PR worker: its first PR-ready check runs the real gates,
+  # with its worker copy's head already pushed.
+  fm_git_init_commit "$mate/wt-worker-1"
+  git -C "$mate/wt-worker-1" update-ref refs/remotes/origin/fm/worker-1 HEAD
+  fm_write_meta "$mate/state/worker-1.meta" "kind=ship" "mode=direct-PR" "yolo=0" "worktree=$mate/wt-worker-1"
   sed -i.bak 's/mode=no-mistakes/mode=direct-PR/' "$mate/data/worker-1/brief.md" && rm -f "$mate/data/worker-1/brief.md.bak"
   mkdir -p "$home/root/bin"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$home/root/bin/fm-guard.sh"

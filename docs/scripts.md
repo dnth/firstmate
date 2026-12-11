@@ -138,7 +138,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-check-lib.sh`        | Validate custom-check registrations and prepare private execution snapshots          |
 | `fm-pr-lib.sh`           | Own canonical task and PR validation plus private atomic PR-poll publication and identity-bound retirement |
 | `fm-pr-poll.sh`          | Poll for PR and MR outcomes using validated sidecar data |
-| `fm-pr-check.sh`         | Arm a [merge poll that stays registered across template updates](../bin/fm-pr-lib.sh) and atomically record validated PR-path metadata, including the review-manifest and PR-body gate |
+| `fm-pr-check.sh`         | Arm a [merge poll that stays registered across template updates](../bin/fm-pr-lib.sh) and atomically record validated PR-path metadata, including the review-manifest and PR-body gate; refuses a GitHub draft and a direct-PR head that exists only in the worker copy |
 | `fm-review-manifest.sh`  | Verify GitHub review manifests and PR body format; its header owns the contract, including Pipeline validation through `fm-pipeline-verify.py` |
 | `fm-landing.sh`          | Track a remote second mate's PRs under main-owned landing records, then settle a merge or close |
 | `fm-pr-merge.sh`         | Record PR metadata, merge a task's canonical full GitHub URL, and verify the real outcome |
@@ -147,7 +147,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-merge-outcome-lib.sh` | Publish a confirmed merge's durable, role-routed supervision outcome                 |
 | `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode |
 | `fm-promote-transaction.sh` | Execute the pinned store's recoverable scout-to-ship promotion phases              |
-| `fm-worktree-clean-lib.sh` | Own the shared fail-closed worktree cleanliness predicate                          |
+| `fm-worktree-clean-lib.sh` | Own the shared fail-closed worktree cleanliness predicate and the named-head gate on a ship `done:` |
 | `fm-teardown.sh`         | Fail-closed teardown: return landed ship worktrees, require completed scout deliverables, retire secondmate homes |
 | `fm-pane-autoclose.sh`   | Close a finished task's Herdr pane after its delivery receipt, gated on a terminal done: claim with its artifact and no remaining follow-on work |
 | `fm-harness.sh`          | Detect the running harness and resolve crew or secondmate harness, model, and effort |

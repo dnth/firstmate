@@ -122,6 +122,8 @@ make_task() {  # <id> <mode> -> worktree on fm/<id>
   repo="$TMP_ROOT/repo-$id"
   wt="$TMP_ROOT/wt-$id"
   fm_git_worktree "$repo" "$wt" "fm/$id"
+  # The task branch is pushed, so a direct-PR named head is reachable outside the copy.
+  git -C "$wt" update-ref "refs/remotes/origin/fm/$id" HEAD
   mkdir -p "$HOME_DIR/data/$id"
   cat > "$HOME_DIR/data/$id/brief.md" <<EOF
 # Task

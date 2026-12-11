@@ -813,6 +813,26 @@ EOF
   pass "ci-monitoring run with checks already green surfaces done"
 }
 
+# A green PR the worker never reported has no pr= yet; the line that holds it
+# at the delivery gate must carry the run's own PR URL, or firstmate has no
+# recorded URL to register it with.
+test_unregistered_green_pr_names_run_pr_url() {
+  reset_fakes
+  local d; d=$(new_case ci-green-unregistered)
+  make_repo_on_branch "$d/wt" fm/feat-cigreenunreg
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-cigreenunreg.meta" "window=fm:fm-feat-cigreenunreg" "worktree=$d/wt" \
+    "kind=ship" "mode=no-mistakes"
+  FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/feat-cigreenunreg)"
+  FM_FAKE_CI_LOGS='all CI checks passed - still monitoring until merged or closed'
+  local out; out=$(run_crew_state "$d" feat-cigreenunreg)
+  assert_contains "$out" "state: parked" "an unregistered green PR must wait at the delivery gate"
+  assert_contains "$out" "source: delivery-gate" "the wait must name the delivery gate"
+  assert_contains "$out" "PR not registered; run fm-pr-check on the PR-ready report: https://github.com/o/r/pull/2" \
+    "the delivery-gate line must carry the run's PR URL"
+  pass "an unregistered green PR's crew-state line names the run's PR URL"
+}
+
 test_top_level_ci_checks_green_surfaces_done() {
   reset_fakes
   local d; d=$(new_case top-level-ci-green)
@@ -913,7 +933,10 @@ test_ci_no_ci_then_red_marker_is_not_ready() {
   pass "a red marker after the no_ci sentence reads not ready"
 }
 
-test_ci_monitoring_green_then_rearm_stays_working() {
+# The monitor logs a checks state only when it changes; a base advance re-arms
+# its idle timeout without clearing readiness, so the earlier green marker is
+# still current (real ci logs follow it with the merge, not a new checks state).
+test_ci_monitoring_green_then_rearm_stays_green() {
   reset_fakes
   local d; d=$(new_case ci-green-then-rearm)
   make_repo_on_branch "$d/wt" fm/feat-cirearm
@@ -926,10 +949,9 @@ base branch advanced (aaaaaaa..bbbbbbb), re-arming CI monitor timeout
 EOF
 )
   local out; out=$(run_crew_state "$d" feat-cirearm)
-  assert_contains "$out" "state: working" "base-advance rearm marker -> working"
-  assert_not_contains "$out" "state: done" "base-advance rearm marker must not read as done"
-  assert_not_contains "$out" "checks green" "base-advance rearm marker must not read as checks green"
-  pass "base-advance rearm after green stays working"
+  assert_contains "$out" "state: done" "base-advance rearm after green must stay done"
+  assert_contains "$out" "checks green" "base-advance rearm after green must still read checks green"
+  pass "base-advance rearm after green keeps the green reading"
 }
 
 test_ci_monitoring_no_checks_yet_stays_working() {
@@ -2113,6 +2135,7 @@ test_pr_modes_done_requires_registered_pr() {
     assert_contains "$out" "PR not registered" "$mode PR wait did not say what is missing"
     printf 'pr=https://github.com/o/r/pull/1\n' >> "$d/state/$id.meta"
     [ "$mode" != no-mistakes ] || printf 'nm_run_id=01RUN\n' >> "$d/state/$id.meta"
+    [ "$mode" != direct-PR ] || git -C "$d/wt" update-ref "refs/remotes/origin/fm/$id" HEAD
     out=$(run_crew_state "$d" "$id")
     assert_contains "$out" "state: done" "$mode registered PR did not release done"
     printf 'untracked\n' > "$d/wt/untracked.txt"
@@ -2122,6 +2145,92 @@ test_pr_modes_done_requires_registered_pr() {
     rm -f "$d/wt/untracked.txt"
   done
   pass "PR-mode done requires the PR registered by fm-pr-check and a clean worktree"
+}
+
+# A direct-PR worker pushes from its own copy, so a commit made after the push
+# is the head its done names and exists nowhere else; done must not be accepted
+# until that exact commit reaches a remote-tracking ref.
+test_direct_pr_done_refuses_head_only_in_worker_copy() {
+  reset_fakes
+  local d out id=named-head-direct-pr later
+  d=$(new_case "$id")
+  make_repo_on_branch "$d/wt" "fm/$id"
+  make_fakebin "$d" >/dev/null
+  git -C "$d/wt" update-ref "refs/remotes/origin/fm/$id" HEAD
+  git -C "$d/wt" commit -q --allow-empty -m 'fix only in the copy'
+  later=$(git -C "$d/wt" rev-parse HEAD)
+  fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" "project=$d/wt" "kind=ship" \
+    "harness=claude" "mode=direct-PR" "pr=https://github.com/o/r/pull/1"
+  printf 'done: PR https://github.com/o/r/pull/1\n' > "$d/state/$id.status"
+  arm_idle_record "$d/state" "$id"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: parked" "a done whose head exists only in the worker copy was accepted"
+  assert_contains "$out" "source: delivery-gate" "the named-head refusal did not name the delivery gate"
+  assert_contains "$out" "named head $later exists only in the worker copy" "the refusal did not name the head"
+  git -C "$d/wt" update-ref "refs/remotes/origin/fm/$id" HEAD
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: done" "a pushed named head was still refused"
+  pass "direct-PR done is refused while its named head exists only in the worker copy"
+}
+
+record_merge_outcome() {  # <state> <id> <pr-number>
+  bash -c '. "$1" && fm_pr_poll_merge_mark_notified "$2" "$3" github github.com o/r "$4"' \
+    _ "$ROOT/bin/fm-pr-lib.sh" "$1" "$2" "$3"
+}
+
+# A squash merge with branch deletion leaves the worker head in no remote ref
+# once a pruning fetch drops refs/remotes/origin/fm/<id>; the recorded merge
+# outcome must keep the delivered task done instead of parking it again.
+test_direct_pr_merged_done_survives_pruned_branch() {
+  reset_fakes
+  local d out id=named-head-merged
+  d=$(new_case "$id")
+  make_repo_on_branch "$d/wt" "fm/$id"
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" "project=$d/wt" "kind=ship" \
+    "harness=claude" "mode=direct-PR" "pr=https://github.com/o/r/pull/1"
+  printf 'done: PR https://github.com/o/r/pull/1\n' > "$d/state/$id.status"
+  arm_idle_record "$d/state" "$id"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: parked" "an unmerged head in no remote ref was accepted"
+  record_merge_outcome "$d/state" "$id" 1 || fail "could not record the merge outcome"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: done" "a merged task whose PR branch was pruned flipped to parked"
+  rm -f "$d/state/$id.pr-poll-merge-notified"
+  record_merge_outcome "$d/state" "$id" 2 || fail "could not record another PR's merge outcome"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: parked" "another PR's merge outcome released the named-head gate"
+  pass "a recorded merge keeps a direct-PR task done after its PR branch is pruned"
+}
+
+# A local-only worker copy that is its own clone can commit where the project
+# never sees it; done must wait until that exact commit is on a project branch.
+test_local_only_done_refuses_head_only_in_worker_copy() {
+  reset_fakes
+  local d out id=named-head-local later
+  d=$(new_case "$id")
+  make_repo_on_branch "$d/project" main
+  git clone -q "$d/project" "$d/wt"
+  git -C "$d/wt" checkout -q -b "fm/$id"
+  git -C "$d/wt" commit -q --allow-empty -m 'work only in the clone'
+  later=$(git -C "$d/wt" rev-parse HEAD)
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" "project=$d/project" \
+    "kind=ship" "harness=claude" "mode=local-only"
+  printf 'done: ready in branch fm/%s\n' "$id" > "$d/state/$id.status"
+  FM_FAKE_AXI_STATUS=
+  FM_FAKE_RUNS_LIST=
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" "$id"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: parked" "a local-only head only in the worker copy was accepted"
+  assert_contains "$out" "source: delivery-gate" "the local-only named-head refusal did not name the delivery gate"
+  assert_contains "$out" "named head $later exists only in the worker copy; commit it on branch fm/<id> in the project" \
+    "the local-only refusal did not give its own reason"
+  git -C "$d/project" fetch -q "$d/wt" "fm/$id:fm/$id"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: done" "a local-only head on a project branch was still refused"
+  pass "local-only done is refused while its named head is on no project branch"
 }
 
 test_local_only_done_requires_clean_task_branch() {
@@ -2279,13 +2388,14 @@ test_scalar_gate_parked_not_superseded
 test_gate_block_parked_not_superseded
 test_ci_ready_done_log_beats_monitoring_run
 test_ci_monitoring_checks_green_surfaces_done
+test_unregistered_green_pr_names_run_pr_url
 test_top_level_ci_checks_green_surfaces_done
 test_ci_monitoring_no_checks_stays_working
 test_ci_no_checks_status_log_override_stays_working
 test_ci_monitoring_no_ci_declared_stays_working
 test_ci_no_ci_status_log_override_stays_working
 test_ci_no_ci_then_red_marker_is_not_ready
-test_ci_monitoring_green_then_rearm_stays_working
+test_ci_monitoring_green_then_rearm_stays_green
 test_ci_monitoring_no_checks_yet_stays_working
 test_ci_monitoring_still_waiting_stays_working
 test_ci_monitoring_green_then_new_issue_stays_working
@@ -2339,6 +2449,9 @@ test_missing_run_head_falls_back_to_current_state
 test_ship_done_is_held_until_evidence_is_complete
 test_ship_done_with_malformed_brief_fails_closed
 test_pr_modes_done_requires_registered_pr
+test_direct_pr_done_refuses_head_only_in_worker_copy
+test_direct_pr_merged_done_survives_pruned_branch
+test_local_only_done_refuses_head_only_in_worker_copy
 test_local_only_done_requires_clean_task_branch
 test_done_time_ask_user_audit_uses_recorded_run
 test_fast_modes_skip_no_mistakes_lookup

@@ -102,6 +102,7 @@ Delivery contract: mode=no-mistakes
 The task is complete only when committed on your branch and every declared acceptance criterion has a receipt.
 When you believe it is complete, append `done: {summary}` to the status file and stop.
 Firstmate will then start full No-Mistakes validation on this worker.
+That first `done:` is the handoff that starts the pipeline, which owns the push; never push from this copy.
 
 You drive no-mistakes by responding to its gates, not by implementing fixes.
 Follow the guidance no-mistakes itself provides for the mechanics: it loads when you invoke /no-mistakes, and `no-mistakes axi run --help` plus the `help` lines in each `axi` response are authoritative and version-matched to the installed binary.
@@ -117,5 +118,8 @@ Two firstmate-specific rules layer on top of that guidance:
   When the decision comes back, feed it to the gate with `no-mistakes axi respond` and let the pipeline apply it - do not route the question to "the user" or implement the fix yourself.
 - Avoid `--yes`: it would silently bypass firstmate's authority check and any required captain escalation.
 
-After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), append `done: PR {url} checks green` to the status file and stop. You are finished.
+After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back with `gh-axi pr view <number> --fields isDraft`; if it is a draft, mark it ready with `gh-axi pr ready <number>`, because a draft cannot be merged and PR registration refuses one.
+Then append `done: PR {url} checks green` to the status file and stop. You are finished.
+That CI-ready `done:` names the head the run pushed, so commit nothing after the run.
+If you deliberately keep the PR a draft, append `paused: {why the draft is held}` instead of done.
 The `done:` line must carry the PR URL - it is the delivery artifact - and PR registration and teardown refuse a `done:` that names none.

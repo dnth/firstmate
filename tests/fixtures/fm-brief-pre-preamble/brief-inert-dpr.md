@@ -99,7 +99,10 @@ Do not reply publicly to a review unless this brief authorizes public comments.
 Delivery contract: mode=direct-PR
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch and every declared acceptance criterion has a receipt.
-When it is implemented and committed, push your branch and open a PR with `gh-axi`.
-After the PR opens, append `done: PR {url}` to the status file and stop; Firstmate's canonical PR-ready helper registers the PR.
+When it is implemented and committed, push your branch and open a PR with `gh-axi` that is ready for review, not a draft.
+Before you report done, read the PR back with `gh-axi pr view <number> --fields isDraft`; if it is a draft, mark it ready with `gh-axi pr ready <number>`, because a draft cannot be merged and PR registration refuses one.
+Then append `done: PR {url}` to the status file and stop; Firstmate's canonical PR-ready helper registers the PR.
+That `done:` is accepted only when your latest commit is pushed to the PR branch; the check tests that exact commit, so push every fix before you report.
+If you deliberately keep the PR a draft, append `paused: {why the draft is held}` instead of done.
 The `done:` line must carry the PR URL - it is the delivery artifact - and PR registration and teardown refuse a `done:` that names none.
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.

@@ -21,6 +21,13 @@
 # status log. Re-reading that accepted report preserves the pin and refuses a
 # moved head; a fresh valid ready report can replace the pin.
 # Landing rechecks that exact head.
+# A direct-PR or local-only ship `done` also passes the named-head gate owned by
+# bin/fm-worktree-clean-lib.sh: while the worker copy's HEAD exists only in that
+# copy, the claim reads parked rather than done. A direct-PR task whose PR has
+# a recorded merge outcome (bin/fm-pr-lib.sh's merge-notified marker matching
+# pr=) skips that gate, so a merged task never flips back from done to parked.
+# A checks-green reading names the run's PR URL, so an unregistered green PR
+# can be registered from this line without a worker report.
 # For no-mistakes, it also applies the ask-user decision audit owned by
 # bin/fm-nm-run-lib.sh when a recorded or attributed full run is available;
 # absence of that identity does not itself refuse done. PR-ready registration
@@ -48,7 +55,7 @@
 #      EXCEPT: while
 #      the active step is ci, `axi status` alone cannot tell "still waiting on
 #      checks" from "checks green, waiting on merge" (see nm_ci_checks_state) -
-#      a ci-step log-tail check overrides working -> done once checks read
+#      a full ci-step log check overrides working -> done once checks read
 #      green, so a green PR is never silently read as still-validating.
 #      A log whose last marker reports no CI checks reads working as
 #      no-checks instead, because nothing verified the PR, and the crew's own
@@ -133,7 +140,7 @@ emit() {  # <state> <source> [detail]
         if [ -z "$pr" ]; then
           state=parked
           source=delivery-gate
-          detail='PR not registered; run fm-pr-check on the PR-ready report'
+          detail="PR not registered; run fm-pr-check on the PR-ready report${RUN_PR_URL:+: $RUN_PR_URL}"
         fi
         ;;
       local-only)
@@ -141,6 +148,19 @@ emit() {  # <state> <source> [detail]
           state=parked
           source=delivery-gate
           detail="branch fm/$ID is not checked out"
+        fi
+        ;;
+    esac
+  fi
+  if [ "$state" = 'done' ] && [ "${KIND:-}" = ship ]; then
+    case "$mode" in
+      direct-PR|local-only)
+        if [ "$mode" = local-only ] || ! pr_merge_recorded "$pr"; then
+          gate_detail=$(fm_worktree_named_head_gate "${WT:-}" "$(meta_value project)" "$mode") || {
+            state=parked
+            source=delivery-gate
+            detail=$gate_detail
+          }
         fi
         ;;
     esac
@@ -198,6 +218,14 @@ emit() {  # <state> <source> [detail]
 
 meta_value() {  # <key>
   grep "^$1=" "$META" 2>/dev/null | tail -1 | cut -d= -f2- || true
+}
+
+pr_merge_recorded() {  # <pr-url>
+  # shellcheck source=bin/fm-pr-lib.sh
+  command -v fm_pr_poll_merge_already_notified >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-pr-lib.sh"
+  fm_pr_url_parse "$1" || return 1
+  fm_pr_poll_merge_already_notified "$STATE" "$ID" \
+    "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
 }
 
 pin_local_done_head() (
@@ -519,6 +547,14 @@ nm_ci_checks_state() {
   run_id=$(strip_quotes "$(nm_field id)")
   fm_nm_ci_checks_state "$WT" "$NM_TIMEOUT" "$run_id"
 }
+
+# The attributed run's own PR URL, or nothing when it reports none.
+run_pr_url() {
+  local url
+  url=$(strip_quotes "$(nm_field pr)")
+  case "$url" in https://*) printf '%s' "$url" ;; esac
+}
+
 # Coarse fallback for cross-branch attribution. `no-mistakes axi status` (bare)
 # reports the active-or-most-recent run for the CURRENT branch when one
 # exists, else falls back to some other branch's run purely as informational
@@ -673,7 +709,11 @@ if [ "$HAVE_RUN" = 1 ]; then
       case "$outcome" in
         passed|passed-with-override) RUN_STATE="done"; RUN_DETAIL="run passed: PR merged/closed" ;;
         passed-with-skips) RUN_STATE="done"; RUN_DETAIL="run passed: PR merged/closed (publication/CI verification skipped)" ;;
-        checks-passed) RUN_STATE="done"; RUN_DETAIL="checks green: PR ready for review" ;;
+        checks-passed)
+          RUN_STATE="done"; RUN_DETAIL="checks green: PR ready for review"
+          RUN_PR_URL=$(run_pr_url)
+          [ -z "$RUN_PR_URL" ] || RUN_DETAIL="$RUN_DETAIL: $RUN_PR_URL"
+          ;;
         failed)        RUN_STATE=failed; RUN_DETAIL="run failed" ;;
         cancelled)     RUN_STATE=failed; RUN_DETAIL="run cancelled" ;;
         *)             RUN_STATE=unknown; RUN_DETAIL="outcome: $outcome" ;;
@@ -716,6 +756,10 @@ if [ "$HAVE_RUN" = 1 ]; then
             if [ "$CI_LOG_STATE" = green ]; then
               RUN_STATE="done"
               RUN_DETAIL="checks green: PR ready for review (still monitoring for merge/close)"
+              # The run's own PR URL makes this reading actionable when the
+              # worker never reported it and no pr= is recorded yet.
+              RUN_PR_URL=$(run_pr_url)
+              [ -z "$RUN_PR_URL" ] || RUN_DETAIL="$RUN_DETAIL: $RUN_PR_URL"
             elif [ "$CI_LOG_STATE" = no-checks ]; then
               RUN_DETAIL="no CI checks reported (or repository declares no CI): nothing has verified the PR (still monitoring for merge/close)"
             fi

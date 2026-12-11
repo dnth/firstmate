@@ -211,8 +211,11 @@ Do not reply publicly to a review unless this brief authorizes public comments.
 Delivery contract: mode=direct-PR
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch and every declared acceptance criterion has a receipt.
-When it is implemented and committed, push your branch and open a PR with \`gh-axi\`.
-After the PR opens, append \`done: PR {url}\` to the status file and stop; Firstmate's canonical PR-ready helper registers the PR.
+When it is implemented and committed, push your branch and open a PR with \`gh-axi\` that is ready for review, not a draft.
+Before you report done, read the PR back with \`gh-axi pr view <number> --fields isDraft\`; if it is a draft, mark it ready with \`gh-axi pr ready <number>\`, because a draft cannot be merged and PR registration refuses one.
+Then append \`done: PR {url}\` to the status file and stop; Firstmate's canonical PR-ready helper registers the PR.
+That \`done:\` is accepted only when your latest commit is pushed to the PR branch; the check tests that exact commit, so push every fix before you report.
+If you deliberately keep the PR a draft, append \`paused: {why the draft is held}\` instead of done.
 The \`done:\` line must carry the PR URL - it is the delivery artifact - and PR registration and teardown refuse a \`done:\` that names none.
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 EOF
@@ -225,6 +228,7 @@ This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch \`fm/$task_id\` and every declared acceptance criterion has a receipt. Do NOT push, do NOT open a PR, do NOT merge.
 Keep your branch a clean fast-forward onto the current default branch - if \`main\` has advanced, rebase onto it so the eventual merge stays a fast-forward.
 When it is implemented, committed, and ready in the branch, append \`done: ready in branch fm/$task_id\` to the status file and stop.
+That \`done:\` is accepted only when your latest commit is on branch \`fm/$task_id\` in the project, not only in a detached or separate copy.
 The \`done:\` line must carry the \`ready in branch\` marker - it is the delivery artifact - and teardown refuses a \`done:\` that names none.
 The configured merge authority approves the ready branch, then firstmate merges it into local \`main\` through the guarded fast-forward path.
 EOF
@@ -247,6 +251,7 @@ Delivery contract: mode=no-mistakes
 The task is complete only when committed on your branch and every declared acceptance criterion has a receipt.
 When you believe it is complete, append \`done: {summary}\` to the status file and stop.
 Firstmate will then start full No-Mistakes validation on this worker.
+That first \`done:\` is the handoff that starts the pipeline, which owns the push; never push from this copy.
 
 You drive no-mistakes by responding to its gates, not by implementing fixes.
 Follow the guidance no-mistakes itself provides for the mechanics: it loads when you invoke /no-mistakes, and \`no-mistakes axi run --help\` plus the \`help\` lines in each \`axi\` response are authoritative and version-matched to the installed binary.
@@ -262,7 +267,10 @@ Two firstmate-specific rules layer on top of that guidance:
   When the decision comes back, feed it to the gate with \`no-mistakes axi respond\` and let the pipeline apply it - do not route the question to "the user" or implement the fix yourself.
 - Avoid \`--yes\`: it would silently bypass firstmate's authority check and any required captain escalation.
 
-After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), append \`done: PR {url} checks green\` to the status file and stop. You are finished.
+After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back with \`gh-axi pr view <number> --fields isDraft\`; if it is a draft, mark it ready with \`gh-axi pr ready <number>\`, because a draft cannot be merged and PR registration refuses one.
+Then append \`done: PR {url} checks green\` to the status file and stop. You are finished.
+That CI-ready \`done:\` names the head the run pushed, so commit nothing after the run.
+If you deliberately keep the PR a draft, append \`paused: {why the draft is held}\` instead of done.
 The \`done:\` line must carry the PR URL - it is the delivery artifact - and PR registration and teardown refuse a \`done:\` that names none.
 EOF
       ;;

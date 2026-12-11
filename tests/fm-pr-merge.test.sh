@@ -78,6 +78,8 @@ make_case() {
   case_dir="$TMP_ROOT/$name"
   fakebin="$case_dir/fakebin"
   mkdir -p "$case_dir/state" "$fakebin"
+  fm_git_init_commit "$case_dir/wt"
+  git -C "$case_dir/wt" update-ref refs/remotes/origin/fm/task-x1 HEAD
   fm_write_meta "$case_dir/state/task-x1.meta" \
     "window=fm-task-x1" \
     "worktree=$case_dir/wt" \
@@ -85,9 +87,9 @@ make_case() {
     "kind=ship" \
     "mode=direct-PR"
   write_evidence_contract "$case_dir"
-  # No worktree/project on disk; fm-pr-check.sh tolerates a worktree it cannot
-  # stat and simply skips the pr_head lookup via `gh` in that case, so give it
-  # one that resolves for cases that want pr_head recorded.
+  # The worktree is a git copy whose HEAD is on a remote-tracking ref, as a
+  # pushed direct-PR task's is, so fm-pr-check.sh's named-head gate accepts it.
+  # No project clone exists on disk.
   printf '%s\n' "$case_dir"
 }
 

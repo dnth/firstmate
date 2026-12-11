@@ -137,6 +137,7 @@ SH
   printf 'fixture\n' > "$dir/wt/file.txt"
   git -C "$dir/wt" add file.txt
   git -C "$dir/wt" commit -qm "fixture head"
+  git -C "$dir/wt" update-ref "refs/remotes/origin/fm/$ID" HEAD
   printf '# Task\nFixture.\n\n# Acceptance criteria\n- AC1: Fixture works.\n\n# Definition of done\nDelivery contract: mode=%s\n' \
     "${FM_TEST_MODE:-direct-PR}" > "$dir/home/data/$ID/brief.md"
   printf '%s\n' '{"criterion":"AC1","type":"test","outcome":"success","summary":"fixture","result":"passed"}' \

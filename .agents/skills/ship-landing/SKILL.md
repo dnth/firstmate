@@ -9,14 +9,18 @@ metadata:
 
 # Ship landing
 
-For PR-based ship tasks, the ready signal depends on mode: `no-mistakes` reports `done: PR <url> checks green` after CI is green, while `direct-PR` reports `done: PR <url>` after opening the PR.
-On every PR-ready signal, immediately run `bin/fm-pr-check.sh <id> <PR url>` before reporting the result - it owns the PR-ready gates, metadata publication, and merge-poll arming, while lock-owning reconciliation through `bin/fm-todo-project.sh --check --reconcile` is the recovery backstop for a skipped arm.
-When it refuses, relay its named reason (missing criteria, a run on another branch or PR, a head the pipeline did not validate, an unfinished run, an unmatched ask-user decision, an unanswered review or thread, an unparseable review row, or a missing body section) and steer the worker or decide the finding; never hand-edit task metadata to pass it.
+For PR-based ship tasks, the ready signal depends on mode: `no-mistakes` reports `done: PR <url> checks green` after CI is green, while `direct-PR` reports `done: PR <url>` after opening the PR, each only for a non-draft PR; a worker that deliberately holds a draft declares a `paused:` wait instead.
+On every PR-ready signal, immediately run `bin/fm-pr-check.sh <id> <PR url>` with the URL copied from that ready signal before reporting the result - it owns the PR-ready gates, metadata publication, and merge-poll arming, while lock-owning reconciliation through `bin/fm-todo-project.sh --check --reconcile` is the recovery backstop for a skipped arm.
+A green no-mistakes PR the worker never reported reads parked at the delivery gate in `bin/fm-crew-state.sh` with the run's PR URL; register it with the URL copied from that line rather than waiting for a report.
+When it refuses, relay its named reason (missing criteria, a draft PR, a head that exists only in the worker's copy, a run on another branch or PR, a head the pipeline did not validate, an unfinished run, an unmatched ask-user decision, an unanswered review or thread, an unparseable review row, or a missing body section) and steer the worker or decide the finding; never hand-edit task metadata to pass it.
+The named-head gate in [`bin/fm-worktree-clean-lib.sh`](../../../bin/fm-worktree-clean-lib.sh) refuses a direct-PR or local-only `done:` whose head commit exists only in the worker's copy, and `bin/fm-crew-state.sh` reads that claim parked unless a direct-PR task's merge is already recorded; that is the gate working, not a stuck worker.
+Steer the worker on the commit the refusal names: a direct-PR worker pushes it to its PR branch, and a local-only worker commits it on its `fm/<id>` branch.
+A no-mistakes ship's named head is the forge head its run is proven against, so its worker re-validates with /no-mistakes and never pushes from its copy.
 [`bin/fm-review-manifest.sh`](../../../bin/fm-review-manifest.sh)'s header owns the GitHub review-manifest and body-format contract, including the successful coverage disclosure.
 Carry that disclosure in the captain's PR report; the rows are the author's declaration and nothing machine-checks them against the review text.
 Before saying a review was addressed, read the review against the table yourself: matching rows are evidence, and a row that answers a different item or a vague `declined:` reason is a finding, not coverage.
 That reading is judgment, not a gate.
-Tell the captain the PR's full URL, always the complete `https://...` link rather than a bare `#number`, a concise outcome summary, and the observed CI result when applicable.
+Tell the captain the PR's full `https://...` URL copied from the ready line, a crew-state line that names the run's PR URL, or the task's `pr=` record, never built from memory (`AGENTS.md` section 9 owns that rule), a concise outcome summary, and the observed CI result when applicable.
 When the task's brief carries `Screen change before:` and `Screen change after:` criteria and the local Discord bridge is on, also post its before and after screenshots to the work's Discord thread by the `ext-respond` media procedure.
 When a review wake reports uncovered items, invalid dispositions, or an unreadable review check, steer the worker to resolve the named problem and re-run `bin/fm-pr-check.sh`, never answer the review yourself.
 `bin/fm-pr-merge.sh` re-runs the same verification immediately before merging and refuses an unanswered review or a body whose sections went missing; its `--captain-instruction` override is the only way past it, and only with the captain's exact words.
