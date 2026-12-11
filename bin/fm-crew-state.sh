@@ -23,7 +23,9 @@
 # Landing rechecks that exact head.
 # A direct-PR or local-only ship `done` also passes the named-head gate owned by
 # bin/fm-worktree-clean-lib.sh: while the worker copy's HEAD exists only in that
-# copy, the claim reads parked rather than done.
+# copy, the claim reads parked rather than done. A direct-PR task whose PR has
+# a recorded merge outcome (bin/fm-pr-lib.sh's merge-notified marker matching
+# pr=) skips that gate, so a merged task never flips back from done to parked.
 # A checks-green reading names the run's PR URL, so an unregistered green PR
 # can be registered from this line without a worker report.
 # For no-mistakes, it also applies the ask-user decision audit owned by
@@ -153,11 +155,13 @@ emit() {  # <state> <source> [detail]
   if [ "$state" = 'done' ] && [ "${KIND:-}" = ship ]; then
     case "$mode" in
       direct-PR|local-only)
-        gate_detail=$(fm_worktree_named_head_gate "${WT:-}" "$(meta_value project)" "$mode") || {
-          state=parked
-          source=delivery-gate
-          detail=$gate_detail
-        }
+        if [ "$mode" = local-only ] || ! pr_merge_recorded "$pr"; then
+          gate_detail=$(fm_worktree_named_head_gate "${WT:-}" "$(meta_value project)" "$mode") || {
+            state=parked
+            source=delivery-gate
+            detail=$gate_detail
+          }
+        fi
         ;;
     esac
   fi
@@ -214,6 +218,14 @@ emit() {  # <state> <source> [detail]
 
 meta_value() {  # <key>
   grep "^$1=" "$META" 2>/dev/null | tail -1 | cut -d= -f2- || true
+}
+
+pr_merge_recorded() {  # <pr-url>
+  # shellcheck source=bin/fm-pr-lib.sh
+  command -v fm_pr_poll_merge_already_notified >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-pr-lib.sh"
+  fm_pr_url_parse "$1" || return 1
+  fm_pr_poll_merge_already_notified "$STATE" "$ID" \
+    "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
 }
 
 pin_local_done_head() (

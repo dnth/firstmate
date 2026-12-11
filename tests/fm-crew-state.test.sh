@@ -2173,6 +2173,66 @@ test_direct_pr_done_refuses_head_only_in_worker_copy() {
   pass "direct-PR done is refused while its named head exists only in the worker copy"
 }
 
+record_merge_outcome() {  # <state> <id> <pr-number>
+  bash -c '. "$1" && fm_pr_poll_merge_mark_notified "$2" "$3" github github.com o/r "$4"' \
+    _ "$ROOT/bin/fm-pr-lib.sh" "$1" "$2" "$3"
+}
+
+# A squash merge with branch deletion leaves the worker head in no remote ref
+# once a pruning fetch drops refs/remotes/origin/fm/<id>; the recorded merge
+# outcome must keep the delivered task done instead of parking it again.
+test_direct_pr_merged_done_survives_pruned_branch() {
+  reset_fakes
+  local d out id=named-head-merged
+  d=$(new_case "$id")
+  make_repo_on_branch "$d/wt" "fm/$id"
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" "project=$d/wt" "kind=ship" \
+    "harness=claude" "mode=direct-PR" "pr=https://github.com/o/r/pull/1"
+  printf 'done: PR https://github.com/o/r/pull/1\n' > "$d/state/$id.status"
+  arm_idle_record "$d/state" "$id"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: parked" "an unmerged head in no remote ref was accepted"
+  record_merge_outcome "$d/state" "$id" 1 || fail "could not record the merge outcome"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: done" "a merged task whose PR branch was pruned flipped to parked"
+  rm -f "$d/state/$id.pr-poll-merge-notified"
+  record_merge_outcome "$d/state" "$id" 2 || fail "could not record another PR's merge outcome"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: parked" "another PR's merge outcome released the named-head gate"
+  pass "a recorded merge keeps a direct-PR task done after its PR branch is pruned"
+}
+
+# A local-only worker copy that is its own clone can commit where the project
+# never sees it; done must wait until that exact commit is on a project branch.
+test_local_only_done_refuses_head_only_in_worker_copy() {
+  reset_fakes
+  local d out id=named-head-local later
+  d=$(new_case "$id")
+  make_repo_on_branch "$d/project" main
+  git clone -q "$d/project" "$d/wt"
+  git -C "$d/wt" checkout -q -b "fm/$id"
+  git -C "$d/wt" commit -q --allow-empty -m 'work only in the clone'
+  later=$(git -C "$d/wt" rev-parse HEAD)
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" "project=$d/project" \
+    "kind=ship" "harness=claude" "mode=local-only"
+  printf 'done: ready in branch fm/%s\n' "$id" > "$d/state/$id.status"
+  FM_FAKE_AXI_STATUS=
+  FM_FAKE_RUNS_LIST=
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" "$id"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: parked" "a local-only head only in the worker copy was accepted"
+  assert_contains "$out" "source: delivery-gate" "the local-only named-head refusal did not name the delivery gate"
+  assert_contains "$out" "named head $later exists only in the worker copy; commit it on branch fm/<id> in the project" \
+    "the local-only refusal did not give its own reason"
+  git -C "$d/project" fetch -q "$d/wt" "fm/$id:fm/$id"
+  out=$(run_crew_state "$d" "$id")
+  assert_contains "$out" "state: done" "a local-only head on a project branch was still refused"
+  pass "local-only done is refused while its named head is on no project branch"
+}
+
 test_local_only_done_requires_clean_task_branch() {
   reset_fakes
   local d out id=delivery-gate-local accepted revised base rc
@@ -2390,6 +2450,8 @@ test_ship_done_is_held_until_evidence_is_complete
 test_ship_done_with_malformed_brief_fails_closed
 test_pr_modes_done_requires_registered_pr
 test_direct_pr_done_refuses_head_only_in_worker_copy
+test_direct_pr_merged_done_survives_pruned_branch
+test_local_only_done_refuses_head_only_in_worker_copy
 test_local_only_done_requires_clean_task_branch
 test_done_time_ask_user_audit_uses_recorded_run
 test_fast_modes_skip_no_mistakes_lookup
