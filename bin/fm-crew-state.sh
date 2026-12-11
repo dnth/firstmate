@@ -55,7 +55,7 @@
 #      EXCEPT: while
 #      the active step is ci, `axi status` alone cannot tell "still waiting on
 #      checks" from "checks green, waiting on merge" (see nm_ci_checks_state) -
-#      a ci-step log-tail check overrides working -> done once checks read
+#      a full ci-step log check overrides working -> done once checks read
 #      green, so a green PR is never silently read as still-validating.
 #      A log whose last marker reports no CI checks reads working as
 #      no-checks instead, because nothing verified the PR, and the crew's own
