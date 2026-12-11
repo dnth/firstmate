@@ -37,6 +37,6 @@ After the original worker's fix, return the work to full validation with the upd
 At PR-ready, `bin/fm-pr-check.sh` proves the run from No-Mistakes' own status (task branch, PR URL, full head SHA, passed or CI-green) and records `nm_run_id`; when it refuses a head mismatch, have the worker follow the pipeline's guarded branch-reconciliation guidance and re-report rather than reconciling heads in firstmate.
 
 Judge validation by the currently attributed run step through `bin/fm-crew-state.sh`, not by shell liveness or the last status event.
-Running, fixing, or CI states remain working; parked approval or fix-review states require the worker to follow the active gate help; passed or checks-passed is done; failed or cancelled is failed.
+Running, fixing, or CI states remain working; parked approval or fix-review states require the worker to follow the active gate help; passed, checks-passed, passed-with-override, or passed-with-skips is done; failed or cancelled is failed.
 A worker hand-editing, committing, aborting, or restarting during an active validation run duplicates pipeline ownership outside the supersession or ordinary-finding custody-return sequences above; steer it back to the gate response flow.
 The worker reports the PR when CI first becomes green rather than waiting for merge monitoring to finish.
