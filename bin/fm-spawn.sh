@@ -3745,7 +3745,7 @@ fi
 # Live-ops budget guard, checked before any endpoint exists: a Budget line the
 # bin/fm-budget.sh parser refuses (for example one with no stop action) would
 # otherwise surface only mid-operation, when the worker's wrapper refuses it.
-if ! "$FM_ROOT/bin/fm-budget.sh" parse "$BRIEF" >/dev/null; then
+if ! "$SCRIPT_DIR/fm-budget.sh" parse "$BRIEF" >/dev/null; then
   echo "error: $KIND brief for $ID has an invalid Budget line; fix it before spawn (bin/fm-budget.sh --help)" >&2
   exit 1
 fi

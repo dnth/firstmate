@@ -406,7 +406,7 @@ fi
 
 if [ -n "$BUDGET_LINES" ]; then
   [ "$KIND" != secondmate ] || { echo "error: --budget applies only to crewmate ship or scout briefs" >&2; exit 1; }
-  printf '%s' "$BUDGET_LINES" | "$FM_ROOT/bin/fm-budget.sh" parse - >/dev/null || {
+  printf '%s' "$BUDGET_LINES" | "$SCRIPT_DIR/fm-budget.sh" parse - >/dev/null || {
     echo "error: --budget refused; see bin/fm-budget.sh --help for the Budget line format" >&2
     exit 1
   }
