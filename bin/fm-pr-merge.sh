@@ -41,7 +41,7 @@
 #
 # Extra args must not include --repo or -R in any form, including a bundled
 # short-option cluster such as -yR, because the repository comes only from the
-# URL.
+# URL, nor --match-head-commit, because the head comes only from the pin below.
 #
 # After the pre-merge guards pass, PR metadata recording and merge-poll arming
 # happen once before the forge merge call: they are not a success claim, so
@@ -58,27 +58,57 @@
 #
 # Before recording or merging, pre-merge guards refuse a merge that standing
 # authority does not cover: a ship task with any accepted-blocked acceptance
-# criterion, and a PR whose reported checks are not all green. Checks are read
-# with gh pr checks --json (gh-axi pr checks when gh is absent or its read
-# fails). gh buckets pass and skipping are green, pending is pending, and
-# every other bucket is failing. gh-axi conclusions pass, skip, skipping,
-# skipped, and neutral are green; pending, queued, in_progress, waiting,
-# requested, and expected are pending; every other conclusion is failing.
-# A PR that reports no checks at all refuses: nothing has verified it, which is
-# what a repository with no CI wired to its pull requests looks like, so such a
-# repository cannot merge a firstmate PR until checks exist. A read that fails
-# refuses too. The same guard set re-verifies the review manifest and body format
-# through bin/fm-review-manifest.sh immediately before merging, so a review or
+# criterion, a PR whose head is not the reviewed head, a PR whose reported
+# checks are not all green, and a PR missing a check its base branch requires.
+#
+# The reviewed head is the pr_head= that bin/fm-pr-check.sh recorded for this
+# exact pr= when it registered the pull request ready; it is read from the task
+# metadata before this run's own re-registration can refresh it. The live head
+# and base branch are read with gh pr view --json. A head that moved since that
+# registration, a missing reviewed head, and an unreadable live head each
+# refuse. The forge merge then carries --match-head-commit with the live head
+# read here (the reviewed head itself unless the captain's instruction
+# overrode the pin), so a push that lands after these reads fails the merge
+# instead of landing a commit nothing verified.
+#
+# Checks are read with gh pr checks --json (gh-axi pr checks when gh is absent
+# or its read fails). gh buckets pass and skipping are green, pending is
+# pending, and every other bucket is failing. gh-axi conclusions pass, skip,
+# skipping, skipped, and neutral are green; pending, queued, in_progress,
+# waiting, requested, and expected are pending; every other conclusion is
+# failing. A PR that reports no checks at all refuses: nothing has verified it,
+# which is what a repository with no CI wired to its pull requests looks like,
+# so such a repository cannot merge a firstmate PR until checks exist. A read
+# that fails refuses too.
+#
+# A required check that never started is absent from that list rather than
+# failing, so the base branch's required contexts are read as well, through gh
+# api, from the classic branch-protection summary (repos/<o>/<r>/branches/<b>)
+# and the active ruleset rules (repos/<o>/<r>/rules/branches/<b>); both need
+# only read access. The admin-only .../branches/<b>/protection endpoint is not
+# used, because it answers a token without admin rights with the same 404 an
+# unprotected branch gets. Every required context must appear by name among
+# the PR's reported checks, where the green rule above judges it; a repository
+# that requires nothing keeps that rule alone. A failed or malformed read of
+# either source refuses naming that source, as does an unreadable base branch;
+# the one exception is GitHub's plan-gated 403 on the rules endpoint ("Upgrade
+# to GitHub Pro or make this repository public"), which means the repository
+# can have no rulesets. Requirements match by name only: a same-named check
+# from another app satisfies a requirement GitHub binds to one app.
+#
+# The same guard set re-verifies the review manifest and body format through
+# bin/fm-review-manifest.sh immediately before merging, so a review or
 # unresolved thread that arrived after PR-ready, or a body that lost its
 # required sections, refuses here even though the PR was registered earlier;
 # bin/fm-pr-check.sh skips its own copy of that verification for this run
 # (FM_PR_CHECK_REVIEW_OVERRIDE) because this guard owns the decision, including
 # its override. Each refusal names the failing or pending checks, the missing
-# checks, the unanswered review or thread, the unreadable row, the missing
-# section, or the accepted-blocked criteria, plus --captain-instruction, the
-# only override;
+# checks, the required checks that have not reported, the moved or unrecorded
+# head, the unanswered review or thread, the unreadable row or source, the
+# missing section, or the accepted-blocked criteria, plus --captain-instruction,
+# the only override;
 # bin/fm-merge-guard-lib.sh owns the accepted-blocked guard and the override
-# flag's validation and durable record.
+# flag's validation and durable record, which lists every overridden reason.
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--captain-instruction <words>]
 #          [-- <extra gh-axi pr merge args>]
 set -eu
@@ -180,12 +210,16 @@ caller_requested_auto_merge() {
   return "$requested"
 }
 
-reject_repo_overrides() {
+reject_identity_overrides() {
   local arg
   for arg in "$@"; do
     case "$arg" in
       --repo|--repo=*)
         echo "error: extra merge arguments must not override the repository" >&2
+        return 1
+        ;;
+      --match-head-commit|--match-head-commit=*)
+        echo "error: extra merge arguments must not override the head the merge is bound to" >&2
         return 1
         ;;
       --*) ;;
@@ -199,7 +233,7 @@ reject_repo_overrides() {
   done
 }
 
-reject_repo_overrides "$@" || exit 1
+reject_identity_overrides "$@" || exit 1
 
 # Task-derived paths are constructed only after the canonical ID validation.
 META="$STATE/$ID.meta"
@@ -210,6 +244,12 @@ fi
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 [ -n "$MODE" ] || MODE=$(grep '^custody_mode=' "$META" | tail -1 | cut -d= -f2- || true)
 WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
+# The reviewed head counts only for the PR it was recorded with, and is read
+# here, before record_pr_metadata re-registers the PR and refreshes it.
+REVIEWED_HEAD=
+if [ "$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)" = "$URL" ]; then
+  REVIEWED_HEAD=$(grep '^pr_head=' "$META" | tail -1 | cut -d= -f2- || true)
+fi
 
 # Read one live GitHub pull request view after gh-axi returns. The selected
 # fields distinguish a landed pull request from a merge-queue entry and retain
@@ -501,7 +541,10 @@ github_report_unmerged_outcome() {
 # The PR's reported checks, read before anything is recorded or merged. A read
 # that fails is not green, and a PR that reports no checks at all refuses: no
 # check has verified it, which is exactly the state of a repository with no CI
-# wired to its pull requests.
+# wired to its pull requests. FM_PR_CHECKS_NAMES keeps every reported name for
+# the required-check comparison.
+FM_PR_CHECKS_READ=
+FM_PR_CHECKS_NAMES=
 FM_PR_CHECKS_FAILING=
 FM_PR_CHECKS_PENDING=
 FM_PR_CHECKS_NONE=
@@ -523,6 +566,7 @@ github_read_checks_with_gh() {
     | map(select(.bucket != "pass" and .bucket != "skipping" and .bucket != "pending") | .name)
     | join(", ")' 2>/dev/null) || return 1
   FM_PR_CHECKS_PENDING=$(printf '%s' "$output" | jq -r 'map(select(.bucket == "pending") | .name) | join(", ")')
+  FM_PR_CHECKS_NAMES=$(printf '%s' "$output" | jq -r '.[].name')
 }
 
 github_read_checks_with_gh_axi() {
@@ -553,6 +597,7 @@ github_read_checks_with_gh_axi() {
   FM_PR_CHECKS_PENDING=$(printf '%s\n' "$rows" | awk -F '\t' '
     $1 ~ /^(pending|queued|in_progress|waiting|requested|expected)$/ { out = out sep $2; sep=", " }
     END { print out }')
+  FM_PR_CHECKS_NAMES=$(printf '%s\n' "$rows" | cut -f2-)
 }
 
 github_check_checks_green() {
@@ -561,9 +606,144 @@ github_check_checks_green() {
     fm_merge_guard_add_reason "the checks on $URL could not be read, so a failing or pending check cannot be ruled out"
     return 0
   fi
+  FM_PR_CHECKS_READ=1
   [ -z "$FM_PR_CHECKS_NONE" ] || fm_merge_guard_add_reason "no checks ran on $URL, so nothing has verified the pull request; a repository with no CI wired to its pull requests stays unverified until checks exist"
   [ -z "$FM_PR_CHECKS_FAILING" ] || fm_merge_guard_add_reason "checks are failing: $FM_PR_CHECKS_FAILING"
   [ -z "$FM_PR_CHECKS_PENDING" ] || fm_merge_guard_add_reason "checks are still pending: $FM_PR_CHECKS_PENDING"
+}
+
+# The live head and base branch, read once before the guards that need them.
+FM_PR_LIVE_HEAD=
+FM_PR_LIVE_BASE=
+github_read_head_and_base() {
+  local fields line head='' base='' total=0
+  command -v gh >/dev/null 2>&1 || return 1
+  fields=$(gh pr view "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" --json headRefOid,baseRefName \
+    --jq '"head=" + (.headRefOid // ""), "base=" + (.baseRefName // "")' 2>/dev/null) || return 1
+  while IFS= read -r line; do
+    total=$((total + 1))
+    case "$line" in
+      head=*) head=${line#head=} ;;
+      base=*) base=${line#base=} ;;
+      *) return 1 ;;
+    esac
+  done <<FIELDS
+$fields
+FIELDS
+  [ "$total" -eq 2 ] && fm_pr_head_valid "$head" && [ -n "$base" ] || return 1
+  FM_PR_LIVE_HEAD=$head
+  FM_PR_LIVE_BASE=$base
+}
+
+github_check_reviewed_head() {
+  if [ -z "$REVIEWED_HEAD" ]; then
+    fm_merge_guard_add_reason "no reviewed head is recorded for $URL: bin/fm-pr-check.sh records pr_head= when it registers the pull request ready, so this merge cannot be bound to a reviewed commit"
+  elif [ -z "$FM_PR_LIVE_HEAD" ]; then
+    fm_merge_guard_add_reason "the live head of $URL could not be read, so it cannot be matched to the reviewed head $REVIEWED_HEAD"
+  elif [ "$FM_PR_LIVE_HEAD" != "$REVIEWED_HEAD" ]; then
+    fm_merge_guard_add_reason "the head of $URL moved to $FM_PR_LIVE_HEAD after bin/fm-pr-check.sh recorded $REVIEWED_HEAD as the reviewed head, so nothing has reviewed the commit that would merge"
+  fi
+}
+
+# One gh api read through a --jq filter. Leaves the output lines in
+# FM_PR_API_OUT on success and the forge's error text in FM_PR_API_ERROR.
+FM_PR_API_OUT=
+FM_PR_API_ERROR=
+github_api_read() {  # <jq-filter> <gh api args...>
+  local filter=$1 err rc=0
+  shift
+  FM_PR_API_OUT=
+  FM_PR_API_ERROR=
+  command -v gh >/dev/null 2>&1 || return 1
+  err=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-api.XXXXXX") || return 1
+  FM_PR_API_OUT=$(gh api "$@" --jq "$filter" 2>"$err") || rc=$?
+  FM_PR_API_ERROR=$(cat "$err" 2>/dev/null || true)
+  rm -f "$err"
+  [ "$rc" -eq 0 ]
+}
+
+# Both filters print one sentinel line per response page, so an empty answer
+# reads as malformed rather than as nothing required, then one context= line
+# per required context. Any unexpected shape is a jq error, which gh reports as
+# a failed read.
+# shellcheck disable=SC2016  # jq programs, not shell expansions.
+GITHUB_BRANCH_REQUIRED_JQ='
+  if type != "object" or (.protected | type) != "boolean" then error("unreadable branch")
+  elif .protected == false then "protected=false"
+  elif (.protection.required_status_checks | type) != "object" then error("unreadable protection summary")
+  else "protected=true",
+    (.protection.required_status_checks
+     | ((.contexts // []) | if type == "array" then .[] else error("invalid contexts") end),
+       ((.checks // []) | if type == "array" then .[] | .context else error("invalid checks") end)
+     | if type == "string" and length > 0 then "context=" + . else error("invalid context") end)
+  end'
+GITHUB_RULES_REQUIRED_JQ='
+  if type != "array" then error("unreadable rules")
+  else "rules=read",
+    (.[] | select(type != "object" or .type == "required_status_checks")
+     | if type == "object" and (.parameters.required_status_checks | type) == "array"
+       then .parameters.required_status_checks[] else error("invalid rule") end
+     | if type == "object" and (.context | type) == "string" and (.context | length) > 0
+       then "context=" + .context else error("invalid rule") end)
+  end'
+
+# Appends the context= lines of FM_PR_API_OUT to FM_PR_REQUIRED_CONTEXTS when
+# every line is either a context or the named sentinel, and the sentinel came.
+FM_PR_REQUIRED_CONTEXTS=
+github_collect_required_contexts() {  # <branch|rules>
+  local source=$1 line seen=0 found=''
+  while IFS= read -r line; do
+    case "$source:$line" in
+      *:context=?*) found="$found${line#context=}"$'\n' ;;
+      branch:protected=true|branch:protected=false|rules:rules=read) seen=1 ;;
+      *) return 1 ;;
+    esac
+  done <<OUT
+$FM_PR_API_OUT
+OUT
+  [ "$seen" -eq 1 ] || return 1
+  FM_PR_REQUIRED_CONTEXTS="$FM_PR_REQUIRED_CONTEXTS$found"
+}
+
+# GitHub's plan-gated refusal on the rules endpoint: the repository cannot have
+# rulesets at all, which is not a failed read. Any other failure stays unreadable.
+github_rules_unavailable_on_plan() {
+  case "$FM_PR_API_ERROR" in
+    *"Upgrade to GitHub Pro or make this repository public"*) return 0 ;;
+  esac
+  return 1
+}
+
+github_check_required_checks() {
+  local base=$FM_PR_LIVE_BASE branch_path name missing=''
+  local unruled="so a required check that has not reported cannot be ruled out"
+  if [ -z "$base" ]; then
+    fm_merge_guard_add_reason "the base branch of $URL could not be read, $unruled"
+    return 0
+  fi
+  FM_PR_REQUIRED_CONTEXTS=
+  branch_path=$(github_urlencode_path_segment "$base")
+  if ! github_api_read "$GITHUB_BRANCH_REQUIRED_JQ" "repos/$PR_OWNER/$PR_REPO/branches/$branch_path" \
+    || ! github_collect_required_contexts branch; then
+    fm_merge_guard_add_reason "the branch protection of base branch $base could not be read, $unruled"
+  fi
+  if github_api_read "$GITHUB_RULES_REQUIRED_JQ" --paginate "repos/$PR_OWNER/$PR_REPO/rules/branches/$branch_path"; then
+    github_collect_required_contexts rules \
+      || fm_merge_guard_add_reason "the branch rules of base branch $base could not be read, $unruled"
+  elif ! github_rules_unavailable_on_plan; then
+    fm_merge_guard_add_reason "the branch rules of base branch $base could not be read, $unruled"
+  fi
+  # Unreadable checks already refuse; nothing reported can be compared then.
+  [ -n "$FM_PR_CHECKS_READ" ] || return 0
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    printf '%s\n' "$FM_PR_CHECKS_NAMES" | grep -qxF -- "$name" \
+      || missing="${missing:+$missing, }$name"
+  done <<REQUIRED
+$(printf '%s' "$FM_PR_REQUIRED_CONTEXTS" | LC_ALL=C sort -u)
+REQUIRED
+  [ -z "$missing" ] \
+    || fm_merge_guard_add_reason "required checks have not reported on $URL at head ${FM_PR_LIVE_HEAD:-<unread>}: $missing"
 }
 
 # The review manifest and the PR body format, re-verified from the forge and the
@@ -586,7 +766,10 @@ REVIEW
 
 FM_MERGE_GUARD_DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 fm_merge_guard_check_accepted_blocked "$ID" "$META"
+github_read_head_and_base || true
+github_check_reviewed_head
 github_check_checks_green
+github_check_required_checks
 github_check_review_manifest
 fm_merge_guard_resolve "$ID" fm-pr-merge "$URL" "$CAPTAIN_INSTRUCTION" || exit 1
 
@@ -605,6 +788,10 @@ merge_args=()
 if ! caller_has_merge_method "$@"; then
   merge_args=(--squash)
 fi
+# Bind the forge merge to the head the guards judged: the reviewed head, or the
+# live head the captain's instruction accepted in its place.
+MATCH_HEAD=${FM_PR_LIVE_HEAD:-$REVIEWED_HEAD}
+[ -z "$MATCH_HEAD" ] || merge_args+=(--match-head-commit "$MATCH_HEAD")
 if caller_requested_auto_merge "$@"; then
   FM_PR_GITHUB_AUTO_REQUESTED=true
 fi

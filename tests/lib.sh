@@ -280,6 +280,12 @@ fm_write_secondmate_meta() {
 FM_TEST_FAKE_GH_REVIEW="$ROOT/tests/fake-gh-review.sh"
 export FM_TEST_FAKE_GH_REVIEW
 
+# bin/fm-pr-merge.sh also reads the live head, base branch, and the base
+# branch's required checks before it merges; a fake `gh` driven through it
+# answers those reads from this shared responder (usage in its header).
+FM_TEST_FAKE_GH_PREFLIGHT="$ROOT/tests/fake-gh-merge-preflight.sh"
+export FM_TEST_FAKE_GH_PREFLIGHT
+
 # fm_write_pr_review_state <file> <head> [reviews-json] [threads-json] [mode]
 # Writes the GraphQL envelope the review verifier reads, so a case can pin
 # counted reviews and unresolved threads exactly.

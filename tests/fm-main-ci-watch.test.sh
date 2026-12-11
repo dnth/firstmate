@@ -69,11 +69,14 @@ make_case() {
 }
 
 # gh-axi merges and reports the PR merged; gh answers fm-pr-check.sh's
-# headRefOid lookup, the GraphQL outcome read, the rules read, and the
+# headRefOid lookup, fm-pr-merge.sh's pre-merge reads (through the shared
+# preflight responder), the GraphQL outcome read, the rules read, and the
 # CI-watch reads: `pr view --json baseRefName,mergeCommit`, `run list
-# --commit`, and `run view --json jobs`.
+# --commit`, and `run view --json jobs`. Every case merges PR 9, which the task
+# record shows registered ready at this head, as bin/fm-pr-check.sh leaves it.
 add_forge_mocks() {
   local case_dir=$1 head=$2
+  printf 'pr=https://github.com/example/repo/pull/9\npr_head=%s\n' "$head" >> "$case_dir/state/task-x1.meta"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_AXI_LOG"
@@ -89,6 +92,8 @@ SH
   cat > "$case_dir/fakebin/gh" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\$FM_TEST_GH_LOG"
+"\$FM_TEST_FAKE_GH_PREFLIGHT" '$head' "\$@"; rc=\$?
+[ "\$rc" -eq 99 ] || exit "\$rc"
 case "\${1:-} \${2:-}" in
   "pr view")
     case " \$* " in
@@ -533,9 +538,9 @@ test_direct_arm_and_bad_input() {
   pass "fm-main-ci-watch.sh arms directly and refuses invalid input"
 }
 
-test_verified_merge_records_pr_and_head() {
+test_verified_merge_binds_reviewed_head_and_arms() {
   local case_dir rc
-  case_dir=$(make_case arms-and-records)
+  case_dir=$(make_case head-bound-merge)
   mkdir -p "$case_dir/wt"
   add_forge_mocks "$case_dir" a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0
   : > "$case_dir/gh-axi.log"
@@ -546,14 +551,14 @@ test_verified_merge_records_pr_and_head() {
   rc=$?
   set -e
 
-  expect_code 0 "$rc" "arms-and-records: fm-pr-merge should succeed"
-  assert_grep 'pr=https://github.com/example/repo/pull/9' "$case_dir/state/task-x1.meta" \
-    "arms-and-records: pr= was not recorded"
-  assert_grep 'pr_head=a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0' "$case_dir/state/task-x1.meta" \
-    "arms-and-records: pr_head= was not recorded"
-  grep -qxF 'pr merge 9 --repo example/repo --squash' "$case_dir/gh-axi.log" \
-    || fail "arms-and-records: gh-axi pr merge was not invoked as before"
-  pass "fm-pr-merge records pr= and pr_head= unchanged while arming the watch"
+  expect_code 0 "$rc" "head-bound-merge: fm-pr-merge should succeed"
+  grep -qxF 'pr merge 9 --repo example/repo --squash --match-head-commit a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0' "$case_dir/gh-axi.log" \
+    || fail "head-bound-merge: gh-axi pr merge was not bound to the reviewed head"
+  assert_grep "armed: state/$CHECK_NAME.check.sh" "$case_dir/stdout" \
+    "head-bound-merge: the CI watch was not reported armed"
+  [ -f "$case_dir/state/$CHECK_NAME.check.sh" ] \
+    || fail "head-bound-merge: the armed check file is missing"
+  pass "fm-pr-merge binds the merge to the reviewed head and arms the watch"
 }
 
 test_other_branch_cannot_decide_verdict() {
@@ -789,7 +794,7 @@ test_timed_bound_validation
 test_small_check_budgets
 test_other_branch_cannot_decide_verdict
 test_slow_reads_leave_time_for_verdict
-test_verified_merge_records_pr_and_head
+test_verified_merge_binds_reviewed_head_and_arms
 test_verified_merge_arms_ci_watch
 test_refused_merge_arms_nothing
 test_queued_merge_arms_nothing
