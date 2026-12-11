@@ -96,7 +96,37 @@ test_budget_without_stop_action_is_refused() {
   assert_absent "$mark" "a refused step must not run"
   out=$(printf '%s\n' 'Budget: redis 30m escalate-only' | "$ROOT/bin/fm-budget.sh" parse - 2>&1) && fail "escalate-only without the captain's approval must be refused"
   assert_contains "$out" "escalate-only needs the captain's approval" "the refusal must ask for the captain's approval"
-  pass "a budget with no stop action, or escalate-only with no approval, is refused"
+  out=$(printf '%s\n' 'Budget: redis 30m stop-signal SIGTERM' | "$ROOT/bin/fm-budget.sh" parse - 2>&1) && fail "a SIG-prefixed signal name must be refused"
+  assert_contains "$out" "stop-signal needs one signal name such as TERM" "the refusal must ask for a plain signal name"
+  rc=0
+  out=$(run_budget sig touch "$mark" 2>&1) || rc=$?
+  expect_code 2 "$rc" "running a step without the -- separator"
+  assert_absent "$mark" "a step run without the -- separator must not run"
+  pass "a budget with no stop action, escalate-only with no approval, a SIG-prefixed signal, or a run without -- is refused"
+}
+
+# A step that ended inside its budget after its wrapper was killed: the
+# backstop drops its record and never escalates it.
+test_watcher_drops_step_that_ended_in_budget() {
+  local gone_step gone_wrapper now
+  : > "$STATUS"
+  fm_write_meta "$STATE/live1.meta" "kind=ship" "mode=no-mistakes"
+  mkdir -p "$STATE/live1.budget"
+  bash -c 'exit 0' &
+  gone_step=$!
+  wait "$gone_step"
+  bash -c 'exit 0' &
+  gone_wrapper=$!
+  wait "$gone_wrapper"
+  now=$(date +%s)
+  printf 'task=live1\nstep=redis\nseconds=60\nstarted=%s\noffset=0\npid=%s\nwrapper=%s\nstop=signal\n' \
+    "$((now - 30))" "$gone_step" "$gone_wrapper" > "$STATE/live1.budget/redis"
+  run_watch_tick >/dev/null
+  assert_absent "$STATE/live1.budget/redis" "the record of a step that ended inside its budget must be removed"
+  assert_equals 0 "$(line_count "$STATUS" 'budget-redis')" "a step that ended inside its budget was escalated"
+  rm -f "$STATE/live1.meta"
+  rm -rf "$STATE/live1.budget"
+  pass "watcher: a step that ended inside its budget with its wrapper gone is not escalated"
 }
 
 # Source the watcher with this home's state, run its budget tick once, and
@@ -167,3 +197,4 @@ test_stop_command_runs_the_declared_action
 test_escalate_only_escalates_and_lets_the_step_finish
 test_budget_without_stop_action_is_refused
 test_watcher_escalates_progressing_step_until_resolved
+test_watcher_drops_step_that_ended_in_budget

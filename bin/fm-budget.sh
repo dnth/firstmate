@@ -6,7 +6,7 @@
 # keyed decision, even while the step is still progressing.
 #
 # Usage: fm-budget.sh parse <brief-file|->
-#        fm-budget.sh run <task-id> <step> [--] <command> [args...]
+#        fm-budget.sh run <task-id> <step> -- <command> [args...]
 #        fm-budget.sh backstop
 #
 # Brief format (this header is its one owner). A live-ops brief declares each
@@ -17,8 +17,9 @@
 # <step> is a slug of A-Za-z0-9._- starting with a letter or digit, unique in
 # the brief. <duration> is a positive whole number with an s, m, or h suffix.
 # Every line names the step's safe stop action:
-#   stop-signal   the wrapper sends <SIGNAL> (TERM, INT, HUP, ...; an optional
-#                 SIG prefix is accepted) to the step's whole process group.
+#   stop-signal   the wrapper sends <SIGNAL> (a plain name such as TERM, INT,
+#                 or HUP, without a SIG prefix) to the step's whole process
+#                 group.
 #   stop-command  the wrapper runs the rest of the line with bash -c, with
 #                 FM_BUDGET_STEP_PID set to the step's pid (also its process
 #                 group); use it for an operation a signal cannot stop safely,
@@ -43,8 +44,8 @@
 # state/<task-id>.budget/<step> (key=value lines: task, step, seconds,
 # started, offset - the status file's size at start - pid, wrapper, stop, and
 # stop_started once the stop begins). At the budget, whether or not the step is
-# still progressing, it runs the declared stop action, waits up to
-# FM_BUDGET_STOP_WAIT_SECS (default 60) for the step to exit, and appends
+# still progressing, it runs the declared stop action, waits up to 60s for
+# the step to exit, and appends
 #   blocked [key=budget-<step>]: <step> over budget <n>s; <stop outcome>
 # to state/<task-id>.status. That line opens the keyed decision owned by
 # bin/fm-classify-lib.sh; only the captain's answer, written by firstmate as a
@@ -59,10 +60,11 @@
 # every run record whose task still has state/<task>.meta, past its budget and
 # with no budget-<step> line (blocked, needs-decision, resolved, or
 # captain-held) in the status file since the run started, it appends the same
-# keyed blocked line, naming what it knows of the stop. It waits
-# FM_BUDGET_BACKSTOP_GRACE_SECS (default 120) past the budget while the
-# wrapper is alive, so the wrapper's own line, carrying the stop outcome, wins
-# the ordinary case; a dead wrapper is escalated at the budget itself. The
+# keyed blocked line, naming what it knows of the stop. It waits 120s past
+# the budget while the wrapper is alive, so the wrapper's own line, carrying
+# the stop outcome, wins the ordinary case; a dead wrapper is escalated at the
+# budget itself. A record whose wrapper and step are both gone before the
+# budget is a step that ended in budget: the backstop removes it. The
 # appended line is an ordinary status event, so the watcher's existing signal
 # path surfaces it and the drain's OPEN DECISIONS section keeps it open until
 # resolved. It never runs a stop action itself. Prints one line per escalation.
@@ -94,11 +96,10 @@ budget_seconds() {  # <duration> -> seconds, or fail
   esac
 }
 
-budget_signal() {  # <signal> -> canonical name without SIG, or fail
-  local sig=${1#SIG}
-  case "$sig" in ''|*[!A-Z0-9]*|[0-9]*) return 1 ;; esac
-  kill -l "$sig" >/dev/null 2>&1 || return 1
-  printf '%s' "$sig"
+budget_signal() {  # <signal> -> the plain signal name, or fail
+  case "$1" in ''|SIG*|*[!A-Z0-9]*|[0-9]*) return 1 ;; esac
+  kill -l "$1" >/dev/null 2>&1 || return 1
+  printf '%s' "$1"
 }
 
 # Parse every Budget line from stdin. <label> names the source in errors.
@@ -215,6 +216,9 @@ append_over_budget() {  # <status-file> <step> <seconds> <outcome>
 
 # ---- run -------------------------------------------------------------------
 
+STOP_WAIT_SECS=60
+BACKSTOP_GRACE_SECS=120
+
 ALARM=0
 on_alarm() { ALARM=1; }
 
@@ -257,14 +261,13 @@ run_cleanup() {
 }
 
 cmd_run() {
-  [ "$#" -ge 2 ] || die "run requires <task-id> <step> [--] <command> [args...]"
+  [ "$#" -ge 3 ] && [ "$3" = -- ] || die "run requires <task-id> <step> -- <command> [args...]"
   TASK=$1 STEP=$2
-  shift 2
-  [ "${1:-}" != -- ] || shift
+  shift 3
   [ "$#" -ge 1 ] || die "run requires a command to run under the budget"
   case "$TASK" in ''|.|..|*[!A-Za-z0-9._-]*|[._-]*) die "invalid task id: $TASK" ;; esac
   resolve_dirs
-  local brief="$DATA/$TASK/brief.md" rows row stop_arg outcome stop_rc wait_secs
+  local brief="$DATA/$TASK/brief.md" rows row stop_arg outcome stop_rc
   [ -f "$brief" ] || die "no brief at $brief"
   # shellcheck disable=SC2094  # the first argument is only an error label
   rows=$(budget_parse_stream "$brief" < "$brief") || die "the brief's Budget lines are invalid; refusing to run any step under them"
@@ -273,8 +276,6 @@ cmd_run() {
   SECONDS_BUDGET=$(printf '%s' "$row" | cut -f2)
   STOP_KIND=$(printf '%s' "$row" | cut -f3)
   stop_arg=$(printf '%s' "$row" | cut -f4-)
-  wait_secs=${FM_BUDGET_STOP_WAIT_SECS:-60}
-  case "$wait_secs" in ''|*[!0-9]*) wait_secs=60 ;; esac
 
   local dir="$STATE/$TASK.budget" status="$STATE/$TASK.status" old_pid
   RECORD="$dir/$STEP"
@@ -316,10 +317,10 @@ cmd_run() {
       wait "$STEP_PID" || CHILD_RC=$?
       exit "$CHILD_RC" ;;
   esac
-  if wait_step_until $(($(date +%s) + wait_secs)); then
+  if wait_step_until $(($(date +%s) + STOP_WAIT_SECS)); then
     outcome="$outcome, step exited $CHILD_RC"
   else
-    outcome="$outcome, step still running ${wait_secs}s later"
+    outcome="$outcome, step still running ${STOP_WAIT_SECS}s later"
   fi
   append_over_budget "$status" "$STEP" "$SECONDS_BUDGET" "$outcome"
   exit 124
@@ -330,9 +331,7 @@ cmd_run() {
 cmd_backstop() {
   [ "$#" -eq 0 ] || die "backstop takes no arguments"
   resolve_dirs
-  local grace rec dir task step seconds started offset pid wrapper stop_started now due note status
-  grace=${FM_BUDGET_BACKSTOP_GRACE_SECS:-120}
-  case "$grace" in ''|*[!0-9]*) grace=120 ;; esac
+  local rec dir task step seconds started offset pid wrapper stop_started now due note status wrapper_alive step_alive
   now=$(date +%s)
   for rec in "$STATE"/*.budget/*; do
     [ -f "$rec" ] || continue
@@ -348,14 +347,19 @@ cmd_backstop() {
     wrapper=$(record_get "$rec" wrapper)
     stop_started=$(record_get "$rec" stop_started)
     case "$seconds$started$offset" in ''|*[!0-9]*) continue ;; esac
+    wrapper_alive=0 step_alive=0
+    [ -z "$wrapper" ] || ! kill -0 "$wrapper" 2>/dev/null || wrapper_alive=1
+    [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null || step_alive=1
     due=$((started + seconds))
-    if [ -n "$wrapper" ] && kill -0 "$wrapper" 2>/dev/null; then
-      due=$((due + grace))
+    if [ "$now" -lt "$due" ] && [ "$wrapper_alive" -eq 0 ] && [ "$step_alive" -eq 0 ]; then
+      rm -f "$rec"
+      continue
     fi
+    [ "$wrapper_alive" -eq 0 ] || due=$((due + BACKSTOP_GRACE_SECS))
     [ "$now" -ge "$due" ] || continue
     status="$STATE/$task.status"
     budget_key_seen "$status" "$offset" "budget-$step" && continue
-    if [ -n "$wrapper" ] && kill -0 "$wrapper" 2>/dev/null; then
+    if [ "$wrapper_alive" -eq 1 ]; then
       if [ -n "$stop_started" ]; then
         note="supervisor backstop: stop action running since $((now - stop_started))s ago"
       else
@@ -364,7 +368,7 @@ cmd_backstop() {
     else
       note="supervisor backstop: the deadline wrapper is gone, so no stop action ran"
     fi
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    if [ "$step_alive" -eq 1 ]; then
       note="$note; step pid $pid still running"
     else
       note="$note; step pid ${pid:-unknown} not running"
