@@ -14,10 +14,11 @@
 # user service) runs every TUI turn and imports the plugin once, at its own
 # start. Install therefore writes the current plugin first and then refuses
 # while the gateway named by the profile's gateway.pid record is alive and
-# either started before that plugin file was last written or this install run
-# changed the plugin files or config.yaml, because that gateway's hooks still
-# run the older plugin state. The fix is to restart that gateway; this
-# command never restarts it. A record whose process is gone, or whose pid now
+# either started before plugin.yaml or __init__.py was last written or this
+# install run changed the plugin files or config.yaml, because that gateway's
+# hooks still run the older plugin state. A config.yaml rewrite refuses only on
+# the install run that performs it, so a retry before the gateway restarts can
+# pass. The fix is to restart that gateway; this command never restarts it. A record whose process is gone, or whose pid now
 # belongs to a process with a different start time, is not a running gateway.
 #
 # The shell hook remains the one lifecycle-event handler. The enabled
@@ -46,7 +47,7 @@ set -u
 case "${1:-}" in
   install|remove) ACTION=$1 ;;
   -h|--help)
-    sed -n '2,36{s/^# \{0,1\}//;p;}' "$0"
+    sed -n '2,38{s/^# \{0,1\}//;p;}' "$0"
     exit 0
     ;;
   *)
@@ -805,12 +806,12 @@ def refuse_gateway_holding_older_plugin(rewritten) -> None:
     started = process_start_epoch(pid, record.get("start_time"))
     if started is None:
         return
-    written = os.stat(PLUGIN_INIT).st_mtime
+    written, newest = max((os.stat(path).st_mtime, path) for path in (PLUGIN_INIT, PLUGIN_MANIFEST))
     import datetime
     stamp = lambda epoch: datetime.datetime.fromtimestamp(epoch).astimezone().isoformat(timespec="seconds")
     # One second of slack covers the whole-second boot time and ps start time.
     if written > started + 1:
-        newer = f"{PLUGIN_INIT} (written {stamp(written)})"
+        newer = f"{newest} (written {stamp(written)})"
     elif rewritten:
         newer = f"what this install just wrote to {', '.join(rewritten)}"
     else:

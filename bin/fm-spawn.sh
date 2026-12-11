@@ -6338,7 +6338,7 @@ if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   if [ "$AGY_LAUNCH_PENDING" = 1 ]; then
     AGY_ABORT_DETAIL="task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR)"
   elif [ "$HERMES_ABORT_CLEANUP" = 1 ]; then
-    echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); spawn stops endpoint $T and removes its record so no worker is left that the backlog does not own (the cleanup outcome follows) - close out local copy $WT by hand, then re-run the spawn" >&2
+    echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); spawn stops endpoint $T and removes its record unless the cleanup outcome below preserves it, so no worker is left that the backlog does not own - close out local copy $WT by hand, then re-run the spawn" >&2
   elif [ "$RELAUNCH" -eq 0 ]; then
     if spawn_fresh_commit_rollback; then
       echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed so no worker is left that the backlog does not own - close out endpoint $T and local copy $WT by hand, then re-run the spawn" >&2

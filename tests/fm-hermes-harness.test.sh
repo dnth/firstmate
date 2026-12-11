@@ -548,6 +548,24 @@ SH
   assert_contains "$out" "restart that gateway" "config-rewrite refusal did not name the fix"
   assert_contains "$(cat "$home/config.yaml")" "firstmate-lifecycle" \
     "config-rewrite refusal did not leave the re-enabled plugin in config.yaml for the restart to load"
+  # A plugin.yaml rewrite after the gateway started keeps refusing on a retry
+  # until that gateway restarts and loads it.
+  restarted=$(start_fake_gateway "$home")
+  sleep 2
+  printf 'name: stale\n' > "$home/plugins/firstmate-lifecycle/plugin.yaml"
+  rc=0
+  out=$(HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || { kill "$restarted" 2>/dev/null; fail "Hermes hook install accepted a running gateway that started before it rewrote plugin.yaml"; }
+  assert_contains "$out" "running Hermes gateway for $home (pid $restarted" \
+    "plugin.yaml-rewrite refusal did not name the gateway"
+  rc=0
+  out=$(HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install 2>&1) || rc=$?
+  kill "$restarted" 2>/dev/null
+  wait "$restarted" 2>/dev/null
+  [ "$rc" -ne 0 ] || fail "Hermes hook install accepted a retry while the gateway still predates the plugin.yaml rewrite"
+  assert_contains "$out" "restart that gateway" "plugin.yaml-retry refusal did not name the fix"
   pass "Hermes hook install refuses while the profile's running gateway holds an older lifecycle plugin"
 }
 

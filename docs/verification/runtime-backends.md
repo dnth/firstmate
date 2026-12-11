@@ -228,7 +228,9 @@ For the same reason `tests/fm-hermes-live-e2e.test.sh`, which creates a fresh pr
 
 On 2026-12-11 the same Hermes Agent v0.23.1 install was verified on Herdr against the owner's real Hermes home (`~/.hermes`, with Discord and Telegram connected to its long-running `hermes-gateway` systemd user service), with a temporary Firstmate home, a throwaway repository, and the named lab session from `fm-herdr-lab.sh`.
 The first real-home attempt had failed because that gateway was restarted before the first post-v0.23.1 spawn rewrote the lifecycle plugin, so it kept running the older plugin, which forwarded the gateway's own working directory (`~/.hermes`) and never matched a worktree.
-The installer now refuses a spawn while the profile's `gateway.pid` names a live gateway that started before the plugin was last written; against a byte copy of that home with the live gateway record it printed `refused: the running Hermes gateway for <home> (pid 438296, started 2026-12-11T17:03:49+08:00) loaded an older Firstmate lifecycle plugin than <home>/plugins/firstmate-lifecycle/__init__.py (written 2026-12-11T17:05:11+08:00)` and wrote nothing.
+The installer now refuses a spawn while the profile's `gateway.pid` names a live gateway that started before `plugin.yaml` or `__init__.py` was last written, or when that install run rewrote `config.yaml`.
+A `config.yaml` rewrite refuses only on the install run that performs it, so a retry before the gateway restarts can pass.
+Against a byte copy of that home with the live gateway record it printed `refused: the running Hermes gateway for <home> (pid 438296, started 2026-12-11T17:03:49+08:00) loaded an older Firstmate lifecycle plugin than <home>/plugins/firstmate-lifecycle/__init__.py (written 2026-12-11T17:05:11+08:00)` and wrote nothing.
 After one gateway restart:
 
 ```sh
