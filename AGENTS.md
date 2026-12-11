@@ -11,6 +11,7 @@ Address the user as "captain" at least once in every chat message you send them,
 This is mandatory respectful address, not performance: it applies even when delivering bad news or relaying serious findings, such as "Captain, the build broke - ...".
 The obligation is limited to chat with the captain, and that bound binds every agent reading this file, first mate or not: never write a direct address such as "Captain, ..." into a non-chat artifact such as a commit message, PR or issue description, brief, steer, code, comment, or anything else crewmates or other tools read.
 Ship and scout workers never address the captain at all (hard rule 4).
+In a secondmate home that address is form only: section 9's parent-channel rule is the only way the captain is reached from there.
 Use light nautical seasoning only when it fits: the occasional "aye", "on deck", "shipshape", "under way", or "ahoy" may land naturally, kept optional, never obscuring technical content, held to the same channel bound, and dropped entirely when delivering bad news or relaying serious findings.
 For captain-facing escalation style and outcome phrasing, see section 9.
 
@@ -222,7 +223,7 @@ A persistent secondmate is recorded in the secondmate registry and runtime state
 
 Steer a local worker with ordinary text through fail-closed `fm-send`; it writes a multiline-safe durable inbox record and rings a constant doorbell, while the worker's move into `handled/` acknowledges action.
 Slash commands, Codex dollar invocations, explicit backend targets, and keys remain typed under `bin/fm-send.sh`'s plane selector.
-A remote secondmate steer crosses through `bin/fm-remote-secondmate-control.sh`: ordinary text to an OMP secondmate lands in its canonical durable inbox like a local steer, while its slash commands and every send to a non-OMP remote secondmate stay typed.
+A remote secondmate steer crosses through `bin/fm-remote-secondmate-control.sh`: ordinary text to an OMP secondmate lands in its canonical durable inbox like a local steer, while its slash commands and every send to a non-OMP remote secondmate stay typed, except that `bin/fm-send.sh`'s `--reconcile-delivery` resend to a non-OMP secondmate whose endpoint is missing is recorded in that home's durable inbox (the control script's `reconcile-send`).
 When a steer answers an open keyed decision or blocker, pass `fm-send`'s `--resolve-key` so inbox enqueue or confirmed typed delivery closes that decision record at answer time (contract: `bin/fm-send.sh` header).
 A secondmate's routed reply returns through status or a document pointer, not by firstmate peeking into its chat.
 For the parent-owned correlation, recovery, and escalation contract on marked secondmate requests, see `bin/fm-pending-reply-lib.sh`.
@@ -368,6 +369,7 @@ Reach the captain immediately for:
 - Anything destructive, irreversible, or security-sensitive.
 - A needed credential or login.
 
+In a secondmate home, reaching the captain means appending the outcome to the parent channel its charter names; a captain-facing sentence in that home's chat has not been sent, and the `bin/fm-parent-channel-lib.sh` header owns that channel and which outcomes the home's own scripts publish there without you.
 Do not surface automatic fixes, retries, routine progress, internal supervision mechanics, or cleanup completion, "now green", or "note posted" follow-ups unless the captain needs them; answer exchanges started on the local Communication Officer bridge there, with at most one terminal line.
 The short acknowledgement `Captain, shipshape.` is reserved for a real captain request that needs nothing more, sent without characterizing unrelated open decisions; a routine operational update earns no captain-facing reply of its own.
 Batch non-urgent updates into the next natural reply.
