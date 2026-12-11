@@ -260,8 +260,12 @@ fm_backend_tmux_bun_agent_state() {  # <target> <comm> [bun-realpath] [omp-realp
   fi
 }
 
-fm_backend_tmux_hermes_agent_state() {  # <target> <absolute-hermes-bin> -> alive|ambiguous|unreadable
-  local target=$1 expected=$2 ps_bin=${FM_TMUX_PS_BIN:-ps} pane_pid foreground_pid comm args
+# A Hermes process is attributed by the recorded executable in its argv
+# (v0.20.0's Python script launcher) or, because v0.23.1's shell launcher
+# chain execs `python3 -I -c <script> "$@"` with no executable path left in
+# argv, by this task's own `chat --tui --in <worktree>` launch arguments.
+fm_backend_tmux_hermes_agent_state() {  # <target> <absolute-hermes-bin> [task-worktree] -> alive|ambiguous|unreadable
+  local target=$1 expected=$2 worktree=${3:-} ps_bin=${FM_TMUX_PS_BIN:-ps} pane_pid foreground_pid comm args
   case "$expected" in /*) ;; *) printf 'unreadable'; return 0 ;; esac
   [ -x "$expected" ] || { printf 'unreadable'; return 0; }
   pane_pid=$(tmux display-message -p -t "$target" '#{pane_pid}' 2>/dev/null) || {
@@ -286,9 +290,16 @@ fm_backend_tmux_hermes_agent_state() {  # <target> <absolute-hermes-bin> -> aliv
   }
   case "$comm" in hermes|python|python[0-9]|python[0-9].[0-9]*) ;; *) printf 'ambiguous'; return 0 ;; esac
   case " $args " in
-    *" $expected "*) printf 'alive' ;;
-    *) printf 'ambiguous' ;;
+    *" $expected "*) printf 'alive'; return 0 ;;
   esac
+  case "$worktree" in
+    /*)
+      case " $args " in
+        *" chat --tui --in $worktree "*) printf 'alive'; return 0 ;;
+      esac
+      ;;
+  esac
+  printf 'ambiguous'
 }
 
 # fm_backend_tmux_agent_state: recovery-grade harness-agent state for one
@@ -300,8 +311,8 @@ fm_backend_tmux_hermes_agent_state() {  # <target> <absolute-hermes-bin> -> aliv
 # An omitted window or a definitive missing-session/server response is
 # `missing`; any other inventory or pane read failure is `unreadable`, so a
 # transient tmux problem never licenses a duplicate.
-fm_backend_tmux_agent_state() {  # <target> [bun-realpath] [omp-realpath] [hermes-bin]
-  local target=$1 expected_bun=${2:-} expected_omp=${3:-} expected_hermes=${4:-}
+fm_backend_tmux_agent_state() {  # <target> [bun-realpath] [omp-realpath] [hermes-bin] [hermes-worktree]
+  local target=$1 expected_bun=${2:-} expected_omp=${3:-} expected_hermes=${4:-} expected_hermes_worktree=${5:-}
   local comm session window windows inventory_status
   case "$target" in
     *:*:*|'':*|*:'') printf 'unreadable'; return 0 ;;
@@ -345,7 +356,7 @@ fm_backend_tmux_agent_state() {  # <target> [bun-realpath] [omp-realpath] [herme
     return 0
   fi
   if [ -n "$expected_hermes" ]; then
-    fm_backend_tmux_hermes_agent_state "$target" "$expected_hermes"
+    fm_backend_tmux_hermes_agent_state "$target" "$expected_hermes" "$expected_hermes_worktree"
     return 0
   fi
   case "$comm" in

@@ -307,16 +307,25 @@ rules_err=$(jq -r --argjson verified_harnesses "$VERIFIED_HARNESSES" --arg provi
 
 missing_provider=$(jq -r '
   def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
-  ((.rules // [])[] | profiles(.use)[] | select(has("provider") | not) | "use\t\(.harness)"),
-  (profiles(.default // null)[] | select(has("provider") | not) | "default\t\(.harness)")
-' "$RULES" | while IFS=$'\t' read -r location harness; do
+  def qualified: if ((.model // "") | tostring | contains("/")) then "qualified" else "bare" end;
+  ((.rules // [])[] | profiles(.use)[] | select(has("provider") | not) | "use\t\(.harness)\t\(qualified)"),
+  (profiles(.default // null)[] | select(has("provider") | not) | "default\t\(.harness)\t\(qualified)")
+' "$RULES" | while IFS=$'\t' read -r location harness model_shape; do
   if ! fm_quota_single_provider_for_harness "$harness" >/dev/null; then
-    printf '%s\t%s\n' "$location" "$harness"
+    printf '%s\t%s\tmulti\n' "$location" "$harness"
+    break
+  fi
+  # A provider-qualified hermes model leaves its single Codex quota family.
+  if [ "$harness" = hermes ] && [ "$model_shape" = qualified ]; then
+    printf '%s\t%s\tqualified\n' "$location" "$harness"
     break
   fi
 done)
 if [ -n "$missing_provider" ]; then
-  IFS=$'\t' read -r location harness <<< "$missing_provider"
+  IFS=$'\t' read -r location harness reason <<< "$missing_provider"
+  if [ "$reason" = qualified ]; then
+    die "malformed rules file: $RULES_PATH - $location profiles with a provider-qualified hermes model require provider: $harness"
+  fi
   die "malformed rules file: $RULES_PATH - $location profiles whose harness lacks one authoritative provider family require provider: $harness"
 fi
 

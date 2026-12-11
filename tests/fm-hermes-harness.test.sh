@@ -38,7 +38,7 @@ set -u
 case "$*" in
   '-o tpgid= -p 4100') printf '4200\n' ;;
   '-p 4200 -o comm=') printf '%s\n' "${FM_FAKE_PS_COMMAND:-hermes}" ;;
-  '-p 4200 -o args=') printf 'python3 %s chat --tui\n' "$FM_FAKE_HERMES_BIN" ;;
+  '-p 4200 -o args=') printf '%s\n' "${FM_FAKE_HERMES_ARGS:-python3 $FM_FAKE_HERMES_BIN chat --tui}" ;;
   '-axo pid=,pgid=,ppid=') printf '%s\n' '4100 4100 1' '4200 4200 4100' ;;
   *) exit 1 ;;
 esac
@@ -73,7 +73,12 @@ submit_command() {
   esac
   printf '%s\n' "$command" >> "$FM_FAKE_COMMAND_LOG"
   case "$command" in
-    *hermes*chat*--tui*) printf 'idle\n' > "$FM_FAKE_HERMES_TUI_STATE" ;;
+    # Hermes v0.23.1 refuses --reasoning on a --tui launch and starts no session.
+    *hermes*chat*--tui*--reasoning*) printf 'shell\n' > "$FM_FAKE_HERMES_TUI_STATE" ;;
+    # An attended launch on a profile that never answered the shared-metrics
+    # question parks on that picker instead of the composer.
+    *HERMES_NONINTERACTIVE=1*hermes*chat*--tui*) printf 'idle\n' > "$FM_FAKE_HERMES_TUI_STATE" ;;
+    *hermes*chat*--tui*) printf 'consent\n' > "$FM_FAKE_HERMES_TUI_STATE" ;;
     '/reasoning '*) printf '%s\n' "${command#/reasoning }" > "$FM_FAKE_HERMES_REASONING" ;;
     /exit) printf 'shell\n' > "$FM_FAKE_HERMES_TUI_STATE" ;;
     *)
@@ -161,6 +166,10 @@ case "${1:-}" in
     state=$(cat "$FM_FAKE_HERMES_TUI_STATE" 2>/dev/null || printf 'shell')
     if [ "$state" = shell ]; then
       printf '$ \n'
+      exit 0
+    fi
+    if [ "$state" = consent ]; then
+      printf 'Help improve Hermes?\n  ↑↓ navigate  ENTER/SPACE select  ESC cancel\n   (○) Share with Nous\n → (●) No thanks\n'
       exit 0
     fi
     reasoning=$(cat "$FM_FAKE_HERMES_REASONING" 2>/dev/null || printf 'high')
@@ -376,6 +385,89 @@ PY
   pass "Hermes hook install preserves foreign YAML and is idempotent and removable"
 }
 
+test_hermes_hook_install_accepts_its_unmarked_entries() {
+  local home config stripped fake out timeouts
+  home="$TMP_ROOT/config-unmarked"
+  config="$home/config.yaml"
+  stripped="$home/stripped.yaml"
+  fake="$TMP_ROOT/config-unmarked-hermes"
+  mkdir -p "$home"
+  cat > "$fake" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = 'config path' ] && printf '%s/config.yaml\n' "$HERMES_HOME"
+SH
+  chmod +x "$fake"
+  printf 'model:\n  default: gpt-5.6-sol\nhooks:\n  pre_tool_call:\n    - command: /foreign/hook.sh\n' > "$config"
+  HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install || fail "Hermes hook install failed on a foreign hooks mapping"
+  # Hermes' own config writers round-trip config.yaml and drop every YAML comment,
+  # which strips the Firstmate markers while keeping the hook and plugin entries.
+  grep -v 'FIRSTMATE HERMES' "$config" > "$stripped"
+  cp "$stripped" "$config"
+  HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install || fail "Hermes hook install refused its own exact entries left without markers"
+  cmp -s "$stripped" "$config" || fail "Hermes hook install rewrote its own unmarked entries"
+  timeouts=$(config_hook_timeouts "$config") || fail "Hermes hook install duplicated its unmarked entries"
+  [ "$timeouts" = $'10\n10\n10' ] || fail "Hermes unmarked hook entries lost their timeout"
+
+  out=$(HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" remove 2>&1) && fail "Hermes hook removal left unmarked entries pointing at a deleted script"
+  assert_contains "$out" "delete every hooks entry whose command is $home/fm-turn-end.sh by hand and rerun remove" \
+    "Hermes hook removal refusal did not name the fix"
+  assert_present "$home/fm-turn-end.sh" "refused Hermes hook removal still deleted the script its entries run"
+
+  sed 's/timeout: 10/timeout: 7/' "$stripped" > "$config"
+  out=$(HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install 2>&1) && fail "Hermes hook install accepted unmarked entries in a different shape"
+  assert_contains "$out" "without their markers in an unexpected shape; delete every hooks entry whose command is $home/fm-turn-end.sh by hand" \
+    "Hermes hook install refusal of a changed unmarked entry did not name the fix"
+  pass "Hermes hook install accepts its exact unmarked entries and refuses any other unmarked shape with the fix"
+}
+
+test_hermes_lifecycle_plugin_forwards_session_cwd() {
+  local home fake shim gateway_cwd session_cwd recorded
+  home="$TMP_ROOT/plugin-cwd"
+  fake="$TMP_ROOT/plugin-cwd-hermes"
+  shim="$TMP_ROOT/plugin-cwd-shim"
+  gateway_cwd="$TMP_ROOT/plugin-cwd-gateway"
+  session_cwd="$TMP_ROOT/plugin-cwd-session"
+  mkdir -p "$home" "$shim/agent" "$gateway_cwd" "$session_cwd"
+  cat > "$fake" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = 'config path' ] && printf '%s/config.yaml\n' "$HERMES_HOME"
+SH
+  chmod +x "$fake"
+  printf 'model:\n  default: gpt-5.6-sol\n' > "$home/config.yaml"
+  HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install || fail "Hermes hook install failed for the plugin cwd fixture"
+  # A recorder stands in for the guarded hook so the forwarded payload is observable.
+  printf '#!/usr/bin/env bash\ncat >> %q\n' "$home/forwarded.jsonl" > "$home/fm-turn-end.sh"
+  # Hermes v0.23.1 runs every TUI turn in one shared gateway whose process cwd is
+  # its install tree; the session's directory is the turn's pinned agent cwd.
+  : > "$shim/agent/__init__.py"
+  printf 'def resolve_agent_cwd():\n    return "%s"\n' "$session_cwd" > "$shim/agent/runtime_cwd.py"
+  (cd "$gateway_cwd" && HERMES_HOME="$home" PYTHONPATH="$shim:$home/plugins" "$PYTHON_BIN" - <<'PY'
+import importlib
+
+plugin = importlib.import_module("firstmate-lifecycle")
+hooks = {}
+
+
+class Context:
+    def register_hook(self, event, callback):
+        hooks[event] = callback
+
+
+plugin.register(Context())
+hooks["pre_llm_call"](session_id="local-test")
+PY
+  ) || fail "Hermes lifecycle plugin callback failed"
+  recorded=$(jq -r '.cwd' "$home/forwarded.jsonl") || fail "Hermes lifecycle plugin forwarded no payload"
+  [ "$recorded" = "$session_cwd" ] \
+    || fail "Hermes lifecycle plugin forwarded the gateway process cwd '$recorded' instead of the session cwd"
+  pass "Hermes lifecycle plugin forwards the session's working directory from a shared gateway"
+}
+
 test_hermes_spawn_tui_skill_state_and_teardown() {
   local rec out rc launch meta state_line token registry commands interrupt_state inbox_record inbox_body hermes_gen
   TEST_ID=hermes-lifecycle-x1
@@ -394,9 +486,10 @@ test_hermes_spawn_tui_skill_state_and_teardown() {
   launch=$(grep 'hermes.*chat --tui' "$CASE_DIR/commands.log" | head -1)
   assert_contains "$launch" "chat --tui" "Hermes launch did not use the persistent TUI"
   assert_contains "$launch" "--in '$WORKTREE_DIR' --no-restore-cwd" "Hermes launch did not pin the task worktree"
-  assert_contains "$launch" "--provider openai-codex" "Hermes launch lost its provider"
-  assert_contains "$launch" "--model 'gpt-5.6-sol'" "Hermes launch lost its model"
-  assert_contains "$launch" "--reasoning 'xhigh'" "Hermes launch lost its reasoning effort"
+  assert_contains "$launch" "--provider 'openai-codex' --model 'gpt-5.6-sol'" \
+    "Hermes launch without a provider-qualified model lost its openai-codex default"
+  assert_not_contains "$launch" "--reasoning" "Hermes launch passed --reasoning, which v0.23.1 refuses on the TUI"
+  assert_grep '/reasoning xhigh' "$CASE_DIR/commands.log" "Hermes spawn did not apply its session-scoped reasoning effort"
   assert_contains "$launch" "--accept-hooks --yolo --pass-session-id" "Hermes launch lost autonomy/session flags"
   assert_contains "$launch" "FM_HERMES_TASK_TOKEN='fm." \
     "Hermes launch did not carry its task-unique process owner token"
@@ -430,6 +523,16 @@ test_hermes_spawn_tui_skill_state_and_teardown() {
   # shellcheck disable=SC2016 # Positional parameters expand inside the fixture shell.
   [ "$(fixture_env bash -c '. "$1/bin/fm-backend.sh"; fm_backend_agent_state tmux "$2" "$3"' _ "$ROOT" "firstmate:fm-$TEST_ID" "$meta")" = alive ] \
     || fail "Hermes resumable idle endpoint did not classify alive"
+  # Hermes v0.23.1's shell launcher chain execs `python3 -I -c <script> "$@"`, so
+  # argv names no executable; the task's own --in worktree still attributes it.
+  # shellcheck disable=SC2016 # Positional parameters expand inside the fixture shell.
+  [ "$(fixture_env env FM_FAKE_HERMES_ARGS="python3 -I -c import os, re, sys chat --tui --in $WORKTREE_DIR --no-restore-cwd" \
+    bash -c '. "$1/bin/fm-backend.sh"; fm_backend_agent_state tmux "$2" "$3"' _ "$ROOT" "firstmate:fm-$TEST_ID" "$meta")" = alive ] \
+    || fail "Hermes v0.23.1 launcher-shaped TUI for this worktree did not classify alive"
+  # shellcheck disable=SC2016 # Positional parameters expand inside the fixture shell.
+  [ "$(fixture_env env FM_FAKE_HERMES_ARGS="python3 -I -c import os, re, sys chat --tui --in $WORKTREE_DIR-other --no-restore-cwd" \
+    bash -c '. "$1/bin/fm-backend.sh"; fm_backend_agent_state tmux "$2" "$3"' _ "$ROOT" "firstmate:fm-$TEST_ID" "$meta")" = ambiguous ] \
+    || fail "a Hermes TUI for another worktree was attributed to this task"
 
   fixture_env "$SEND" "$TEST_ID" 'Continue with the adapter.' || fail "Hermes TUI steer failed"
   fixture_env "$SEND" "$TEST_ID" /no-mistakes || fail "Hermes skill steer failed"
@@ -1223,17 +1326,62 @@ test_hermes_scout_defaults_model_and_preserves_every_effort() {
     fixture_env "$SPAWN" "$TEST_ID" "$PROJECT_DIR" --harness hermes --scout \
       --effort "$effort" >/dev/null 2>&1 || fail "Hermes scout spawn was refused for effort=$effort"
     launch=$(grep 'hermes.*chat --tui' "$CASE_DIR/commands.log" | head -1)
-    assert_contains "$launch" "--provider openai-codex" "Hermes scout launch lost its provider"
-    assert_contains "$launch" "--model 'gpt-5.6-sol'" "Hermes scout launch did not default to gpt-5.6-sol"
-    assert_contains "$launch" "--reasoning '$effort'" "Hermes scout launch dropped reasoning effort $effort"
+    assert_contains "$launch" "--provider 'openai-codex' --model 'gpt-5.6-sol'" \
+      "Hermes scout launch did not default to gpt-5.6-sol on openai-codex"
+    assert_not_contains "$launch" "--reasoning" "Hermes scout launch passed --reasoning, which v0.23.1 refuses on the TUI"
+    assert_grep "/reasoning $effort" "$CASE_DIR/commands.log" \
+      "Hermes scout did not apply session-scoped reasoning effort $effort"
     assert_grep "model=gpt-5.6-sol" "$HOME_DIR/state/$TEST_ID.meta" "Hermes scout metadata lost the default model"
     assert_grep "effort=$effort" "$HOME_DIR/state/$TEST_ID.meta" "Hermes scout metadata lost effort $effort"
     fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 || fail "Hermes scout fixture teardown failed"
   done
-  pass "Hermes scouts default to gpt-5.6-sol on openai-codex and preserve low/medium/high/xhigh/max reasoning"
+  pass "Hermes scouts default to gpt-5.6-sol on openai-codex and apply low/medium/high/xhigh/max reasoning per session"
+}
+
+test_hermes_spawn_selects_provider_from_qualified_model() {
+  local rec out launch
+  TEST_ID=hermes-provider-anthropic-x22
+  rec=$(make_case provider-anthropic "$TEST_ID")
+  read_case "$rec"
+  fixture_env "$SPAWN" "$TEST_ID" "$PROJECT_DIR" --harness hermes \
+    --model anthropic/claude-opus-5-5 --effort high --mode no-mistakes --yolo off >/dev/null 2>&1 \
+    || fail "Hermes spawn refused a provider-qualified anthropic model"
+  launch=$(grep 'hermes.*chat --tui' "$CASE_DIR/commands.log" | head -1)
+  assert_contains "$launch" "--provider 'anthropic' --model 'claude-opus-5-5'" \
+    "Hermes launch did not split the provider-qualified model into --provider and --model"
+  assert_not_contains "$launch" "openai-codex" "Hermes launch kept the openai-codex provider beside an explicit provider"
+  assert_not_contains "$launch" "--reasoning" "Hermes launch passed --reasoning, which v0.23.1 refuses on the TUI"
+  assert_grep '/reasoning high' "$CASE_DIR/commands.log" "Hermes spawn did not apply its session-scoped reasoning effort"
+  assert_grep 'model=anthropic/claude-opus-5-5' "$HOME_DIR/state/$TEST_ID.meta" \
+    "Hermes metadata lost the provider-qualified model a relaunch recovers"
+  fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 || fail "Hermes provider fixture teardown failed"
+
+  TEST_ID=hermes-provider-no-effort-x23
+  rec=$(make_case provider-no-effort "$TEST_ID")
+  read_case "$rec"
+  fixture_env "$SPAWN" "$TEST_ID" "$PROJECT_DIR" --harness hermes \
+    --model anthropic/claude-opus-5-5 --mode no-mistakes --yolo off >/dev/null 2>&1 \
+    || fail "Hermes spawn without an effort was refused"
+  assert_no_grep '/reasoning ' "$CASE_DIR/commands.log" "Hermes spawn without an effort submitted a /reasoning command"
+  fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 || fail "Hermes no-effort fixture teardown failed"
+
+  for bad in /claude-opus-5-5 anthropic/ 'bad provider/claude-opus-5-5'; do
+    TEST_ID=hermes-provider-bad-x24
+    rec=$(make_case "provider-bad-${#bad}" "$TEST_ID")
+    read_case "$rec"
+    out=$(fixture_env "$SPAWN" "$TEST_ID" "$PROJECT_DIR" --harness hermes \
+      --model "$bad" --mode no-mistakes --yolo off 2>&1) \
+      && fail "Hermes spawn accepted malformed provider-qualified model '$bad'"
+    assert_contains "$out" "harness=hermes needs --model <model-id> or --model <provider>/<model-id>" \
+      "malformed Hermes model '$bad' was not refused with the accepted shapes"
+    assert_no_grep 'chat --tui' "$CASE_DIR/commands.log" "malformed Hermes model '$bad' still launched"
+  done
+  pass "Hermes spawn selects its provider from a provider-qualified model and refuses malformed ones"
 }
 
 test_hermes_hook_install_is_surgical_idempotent_and_removable
+test_hermes_hook_install_accepts_its_unmarked_entries
+test_hermes_lifecycle_plugin_forwards_session_cwd
 test_hermes_spawn_tui_skill_state_and_teardown
 test_hermes_secondmate_is_refused
 test_secondmates_refuse_every_raw_launch_command
@@ -1259,3 +1407,4 @@ test_hermes_crew_only_is_filtered_from_secondmate_fallback
 test_hermes_herdr_persistent_process_classifies_alive
 test_herdr_reclaim_guard_preserves_hermes_session
 test_hermes_scout_defaults_model_and_preserves_every_effort
+test_hermes_spawn_selects_provider_from_qualified_model

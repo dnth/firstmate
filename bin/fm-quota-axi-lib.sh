@@ -63,7 +63,8 @@ fm_quota_provider_family() {
 
 # Resolve the provider family from the complete launch profile. Standalone
 # harnesses own their aliases; multi-provider harnesses require a qualified
-# model and otherwise remain unresolved.
+# model and otherwise remain unresolved. hermes launches a bare model on the
+# Codex plane and a `<provider>/<model-id>` model on that provider.
 fm_quota_provider_for_profile() {
   local harness=$1 model=$2 prefix
   case "$harness" in
@@ -71,7 +72,7 @@ fm_quota_provider_for_profile() {
     codex) printf '%s\n' codex; return 0 ;;
     grok) printf '%s\n' grok; return 0 ;;
     kimi) printf '%s\n' kimi; return 0 ;;
-    hermes) printf '%s\n' codex; return 0 ;;
+    hermes) case "$model" in */*) ;; *) printf '%s\n' codex; return 0 ;; esac ;;
   esac
   case "$model" in
     */*) prefix=${model%%/*} ;;
@@ -252,10 +253,12 @@ fm_quota_json_valid() {
 }
 
 # The dispatch-verified harnesses with exactly ONE authoritative quota-axi
-# provider family. hermes launches on the Codex plane (see
-# fm_quota_provider_for_profile), and devin has its own quota-axi provider.
-# Multi-provider harnesses (pi, pi-signed, omp, opencode) have no single
-# family and must declare provider on each dispatch profile.
+# provider family. hermes launches a bare model on the Codex plane (see
+# fm_quota_provider_for_profile); a provider-qualified hermes model leaves
+# that plane, so typed dispatch requires an explicit provider for it.
+# devin has its own quota-axi provider. Multi-provider harnesses (pi,
+# pi-signed, omp, opencode) have no single family and must declare provider
+# on each dispatch profile.
 fm_quota_single_provider_table() {
   printf '%s\n' \
     'claude claude' \
