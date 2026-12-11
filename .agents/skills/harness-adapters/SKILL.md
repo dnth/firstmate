@@ -524,8 +524,9 @@ Hermes documents that safe mode disables user config, rules and AGENTS injection
 The plugin is enabled with one marker-delimited `plugins.enabled` entry and forwards TUI gateway lifecycle callbacks into the same guarded shell handler used by compatible classic runs.
 Hermes' own config writers drop YAML comments, including those markers; the installer header owns how it treats its exact entries left without them.
 On v0.23.1 every TUI turn runs in a shared per-profile gateway process that keeps the plugin code it loaded at its own start, and a long-running `hermes gateway run` service for the profile may be that process.
-After the installer changes the plugin, that gateway must be restarted before lifecycle hooks can be trusted; Firstmate never restarts it, so report the restart to the captain.
-[Runtime verification](../../../docs/verification/runtime-backends.md#hermes-v0231-provider-and-launch-addendum) records the v0.23.1 tmux run and what it did not cover.
+The installer therefore refuses the spawn, before any endpoint exists, while the profile's recorded gateway is alive and started before the plugin was last written, naming the gateway and the restart; Firstmate never restarts it, so relay that restart to the captain.
+A fresh Hermes spawn that fails after its endpoint exists interrupts and stops that endpoint and retires its lifecycle binding before rolling back the record, and keeps the record when the stop cannot be confirmed.
+[Runtime verification](../../../docs/verification/runtime-backends.md#hermes-v0231-provider-and-launch-addendum) records the v0.23.1 tmux run, the real-home Herdr run, and what they did not cover.
 This bridge is necessary because v0.20.0 logs config shell hooks as registered in the TUI wrapper but does not invoke them from the gateway worker.
 Each Hermes crew worktree receives a gitignored `.fm-hermes-turnend` pointer; the global hook acts only when that token resolves to the exact task state paths and busy-state generation.
 `on_session_start` binds the newly created task session only while the sidecar is absent.

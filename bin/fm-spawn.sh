@@ -1126,6 +1126,7 @@ AGY_SETTINGS_PATH=
 AGY_BRIEF_PATH=
 AGY_LAUNCH_PENDING=0
 AGY_ABORT_DETAIL=
+HERMES_ABORT_CLEANUP=0
 
 # Roll back a fresh dispatch whose backlog commit failed or whose run aborted
 # after the provisional record was published: remove the record and the busy
@@ -1424,6 +1425,10 @@ spawn_abort_cleanup() {
   if [ -n "$AGY_BRIEF_PATH" ] && [ "$SPAWN_ABORT_PRESERVED" != 1 ]; then
     rm -f -- "$AGY_BRIEF_PATH"
     AGY_BRIEF_PATH=
+  fi
+  if [ "$HERMES_ABORT_CLEANUP" = 1 ]; then
+    HERMES_ABORT_CLEANUP=0
+    hermes_abort_launch
   fi
   if [ "$ORCA_ABORT_CLEANUP" = 1 ]; then
     ORCA_ABORT_CLEANUP=0
@@ -2987,7 +2992,7 @@ case "$LAUNCH" in
     HERMES_BIN=$(resolve_hermes_binary) || exit 1
     HERMES_HOME_DIR=$(resolve_hermes_home "$HERMES_BIN") || exit 1
     HERMES_BIN="$HERMES_BIN" "$FM_ROOT/bin/fm-hermes-turnend-hook.sh" install || {
-      echo "error: refusing Hermes spawn because the lifecycle bridge could not be installed safely" >&2
+      echo "error: refusing Hermes spawn because the lifecycle bridge could not be installed safely or the profile's running gateway has not loaded it" >&2
       exit 1
     }
     HERMES_SESSION_FILE="$STATE/$ID.hermes-session"
@@ -4646,6 +4651,37 @@ agy_abort_launch() {
   echo "error: $detail; $outcome" >&2
 }
 
+# A fresh Hermes spawn that fails after its endpoint exists may leave a TUI
+# already working the brief, and the provisional-record rollback would leave
+# that worker outside task control. Interrupt any running turn (an idle
+# Ctrl+C exits Hermes instead), stop the endpoint, and retire its lifecycle
+# binding; when the stop cannot be confirmed, keep the record for supervision
+# or teardown instead.
+hermes_abort_launch() {
+  local outcome meta="$STATE/$ID.meta" token
+  if [ "$(fm_backend_agent_state "$BACKEND" "$T" "$meta" 2>/dev/null)" != missing ]; then
+    spawn_send_key "$T" C-c >/dev/null 2>&1 || true
+    sleep 1
+    fm_backend_kill "$BACKEND" "$T" >/dev/null 2>&1 || true
+  fi
+  if [ "$(fm_backend_agent_state "$BACKEND" "$T" "$meta" 2>/dev/null)" = missing ]; then
+    outcome="stopped its endpoint $T"
+    token=$(cat "$STATE/$ID.hermes-turnend-token" 2>/dev/null || true)
+    case "$token" in fm.????????????) ;; *) token= ;; esac
+    if ! rm -f -- "$STATE/$ID.hermes-turnend-token" "$STATE/$ID.hermes-session" \
+      "$STATE/$ID.hermes-started" "$WT/.fm-hermes-turnend" \
+      ${token:+"$HERMES_HOME_DIR/fm-turn-end.d/$token"}; then
+      SPAWN_ABORT_PRESERVED=1
+      outcome="$outcome, but could not retire its lifecycle binding; preserving its task record"
+    fi
+  else
+    SPAWN_ABORT_PRESERVED=1
+    outcome="endpoint $T termination is unconfirmed; preserving its task record for supervision or teardown"
+  fi
+  printf 'failed: Hermes spawn aborted; %s\n' "$outcome" >> "$STATE/$ID.status" || true
+  echo "error: Hermes spawn aborted; $outcome" >&2
+}
+
 hermes_capture() {
   fm_backend_capture "$BACKEND" "$T" 80 "$W" 2>/dev/null || true
 }
@@ -5587,6 +5623,9 @@ if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
   fm_lock_release "$SPAWN_TASK_SET_LOCK"
 fi
 [ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0
+if [ "$HERMES_LAUNCH_TEMPLATE" -eq 1 ] && [ "$RELAUNCH" -eq 0 ]; then
+  HERMES_ABORT_CLEANUP=1
+fi
 if [ "$HARNESS" = omp ]; then
   OMP_ABORT_CLEANUP=1
   PREWALK_ABORT_PHASE=none
@@ -6288,6 +6327,7 @@ if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -eq 0 ]; then
   # The provisional record is now committed: the abort path must not roll it
   # back, and teardown owns it from here.
   SPAWN_FRESH_COMMIT_PENDING=0
+  HERMES_ABORT_CLEANUP=0
   AGY_LAUNCH_PENDING=0
   AGY_SETTINGS_PATH=
   AGY_BRIEF_PATH=
@@ -6295,6 +6335,8 @@ fi
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   if [ "$AGY_LAUNCH_PENDING" = 1 ]; then
     AGY_ABORT_DETAIL="task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR)"
+  elif [ "$HERMES_ABORT_CLEANUP" = 1 ]; then
+    echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR)" >&2
   elif [ "$RELAUNCH" -eq 0 ]; then
     if spawn_fresh_commit_rollback; then
       echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed so no worker is left that the backlog does not own - close out endpoint $T and local copy $WT by hand, then re-run the spawn" >&2

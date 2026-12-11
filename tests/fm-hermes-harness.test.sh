@@ -468,6 +468,74 @@ PY
   pass "Hermes lifecycle plugin forwards the session's working directory from a shared gateway"
 }
 
+# Start a stand-in gateway process and publish Hermes' gateway.pid record for it.
+start_fake_gateway() {  # <hermes-home> [start-time-offset]
+  local home=$1 offset=${2:-0} pid ticks
+  sleep 300 >/dev/null 2>&1 &
+  pid=$!
+  ticks=
+  if [ -r "/proc/$pid/stat" ]; then
+    ticks=$(awk '{print $22}' "/proc/$pid/stat")
+    ticks=$((ticks + offset))
+  fi
+  if [ -n "$ticks" ]; then
+    printf '{"pid": %s, "kind": "hermes-gateway", "start_time": %s}\n' "$pid" "$ticks" > "$home/gateway.pid"
+  else
+    printf '{"pid": %s, "kind": "hermes-gateway"}\n' "$pid" > "$home/gateway.pid"
+  fi
+  printf '%s\n' "$pid"
+}
+
+test_hermes_hook_install_refuses_a_gateway_holding_an_older_plugin() {
+  local home fake out rc gateway restarted
+  home="$TMP_ROOT/plugin-stale-gateway"
+  fake="$TMP_ROOT/plugin-stale-gateway-hermes"
+  mkdir -p "$home"
+  cat > "$fake" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = 'config path' ] && printf '%s/config.yaml\n' "$HERMES_HOME"
+SH
+  chmod +x "$fake"
+  printf 'model:\n  default: gpt-5.6-sol\n' > "$home/config.yaml"
+  mkdir -p "$home/plugins/firstmate-lifecycle"
+  printf 'old plugin bytes\n' > "$home/plugins/firstmate-lifecycle/__init__.py"
+  chmod 600 "$home/plugins/firstmate-lifecycle/__init__.py"
+  # A long-running profile gateway imports the plugin once at its start; a later
+  # rewrite never reaches it, so its hooks keep the old behavior.
+  gateway=$(start_fake_gateway "$home")
+  sleep 2
+  rc=0
+  out=$(HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || { kill "$gateway" 2>/dev/null; fail "Hermes hook install accepted a running gateway that loaded an older plugin"; }
+  assert_contains "$out" "running Hermes gateway for $home (pid $gateway" \
+    "stale-gateway refusal did not name the gateway"
+  assert_contains "$out" "restart that gateway" "stale-gateway refusal did not name the fix"
+  assert_not_contains "$(cat "$home/plugins/firstmate-lifecycle/__init__.py")" "old plugin bytes" \
+    "stale-gateway refusal kept the old plugin on disk for the restart to load"
+  # A recycled pid is not the gateway that wrote the record.
+  kill "$gateway" 2>/dev/null
+  wait "$gateway" 2>/dev/null
+  restarted=$(start_fake_gateway "$home" 12345)
+  if [ -r "/proc/$restarted/stat" ]; then
+    HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+      "$HOOK_INSTALLER" install || { kill "$restarted" 2>/dev/null; fail "Hermes hook install refused a recycled gateway pid"; }
+  fi
+  kill "$restarted" 2>/dev/null
+  wait "$restarted" 2>/dev/null
+  HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install || fail "Hermes hook install refused a gateway record whose process has exited"
+  # A gateway started after the current plugin was written holds the current plugin.
+  restarted=$(start_fake_gateway "$home")
+  rc=0
+  HERMES_HOME="$home" HERMES_BIN="$fake" FM_HERMES_PYTHON="$PYTHON_BIN" \
+    "$HOOK_INSTALLER" install || rc=$?
+  kill "$restarted" 2>/dev/null
+  wait "$restarted" 2>/dev/null
+  expect_code 0 "$rc" "Hermes hook install refused a gateway restarted after the plugin was written"
+  pass "Hermes hook install refuses while the profile's running gateway holds an older lifecycle plugin"
+}
+
 test_hermes_spawn_tui_skill_state_and_teardown() {
   local rec out rc launch meta state_line token registry commands interrupt_state inbox_record inbox_body hermes_gen
   TEST_ID=hermes-lifecycle-x1
@@ -962,7 +1030,7 @@ test_hermes_help_states_kind_scope() {
 }
 
 test_hermes_spawn_requires_pre_llm_acknowledgement() {
-  local rec out rc
+  local rec out rc token
   TEST_ID=hermes-start-only-x3
   rec=$(make_case start-only "$TEST_ID")
   read_case "$rec"
@@ -973,7 +1041,16 @@ test_hermes_spawn_requires_pre_llm_acknowledgement() {
   assert_contains "$out" "initial instruction did not publish a resumable session" \
     "Hermes spawn did not refuse a missing pre_llm_call acknowledgement"
   assert_not_contains "$out" "spawned $TEST_ID" "Hermes spawn reported success without pre_llm_call"
-  pass "Hermes spawn requires pre_llm_call acknowledgement"
+  # The TUI may already be running the brief; a failed fresh spawn removes its
+  # task record, so it must also stop the worker it launched.
+  assert_absent "$HOME_DIR/state/$TEST_ID.meta" "failed Hermes spawn kept its provisional task record"
+  assert_absent "$CASE_DIR/window.state" "failed Hermes spawn left its unrecorded worker window running"
+  assert_contains "$out" "stopped its endpoint" "failed Hermes spawn did not report stopping its endpoint"
+  token=$(sed -n 's/^token=//p' "$WORKTREE_DIR/.fm-hermes-turnend" 2>/dev/null)
+  [ -z "$token" ] || fail "failed Hermes spawn left its lifecycle pointer in the worktree"
+  assert_absent "$HOME_DIR/state/$TEST_ID.hermes-turnend-token" "failed Hermes spawn left its lifecycle token"
+  [ -z "$(ls -A "$HERMES_HOME_DIR/fm-turn-end.d")" ] || fail "failed Hermes spawn left its lifecycle registry entry"
+  pass "Hermes spawn requires pre_llm_call acknowledgement and stops the worker it launched when it fails"
 }
 
 test_hermes_concurrent_sends_serialize_through_acknowledgement() {
@@ -1382,6 +1459,7 @@ test_hermes_spawn_selects_provider_from_qualified_model() {
 test_hermes_hook_install_is_surgical_idempotent_and_removable
 test_hermes_hook_install_accepts_its_unmarked_entries
 test_hermes_lifecycle_plugin_forwards_session_cwd
+test_hermes_hook_install_refuses_a_gateway_holding_an_older_plugin
 test_hermes_spawn_tui_skill_state_and_teardown
 test_hermes_secondmate_is_refused
 test_secondmates_refuse_every_raw_launch_command
