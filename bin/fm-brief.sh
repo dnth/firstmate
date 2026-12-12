@@ -6,11 +6,17 @@
 # placeholder with the task description, concrete outcomes, and context, and may adjust other sections
 # when the task genuinely deviates (e.g. working an existing external PR instead
 # of shipping a new one).
-# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--herdr-lab] [--orchestrate] [--screen-change]
-#        fm-brief.sh <task-id> <repo-name> --scout [--herdr-lab]
+# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--herdr-lab] [--orchestrate] [--screen-change] [--budget '<step> <duration> <stop>']...
+#        fm-brief.sh <task-id> <repo-name> --scout [--herdr-lab] [--budget '<step> <duration> <stop>']...
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
 #        fm-brief.sh --render-ship-delivery <task-id> <no-mistakes|direct-PR|local-only>
 #        fm-brief.sh --mark-screen-change <task-id>
+#   --budget marks a ship or scout task as live-ops: it is repeatable, takes one
+#   step budget in the format bin/fm-budget.sh owns (everything after its
+#   "Budget: " prefix), and refuses any value that parser refuses, so a budget
+#   with no stop action cannot be scaffolded without the captain-approved
+#   escalate-only marker. The brief gains a "# Live-ops budgets" section with
+#   the Budget lines and the exact deadline-wrapper command for each step.
 #   --scout writes the scout contract instead: the deliverable is a report at
 #   data/<task-id>/report.md (no branch, no push, no PR) and the worktree is scratch.
 #   --secondmate writes a persistent secondmate charter. The project list
@@ -320,6 +326,7 @@ HERDR_LAB=0
 NO_PROJECTS=0
 ORCHESTRATE=0
 SCREEN_CHANGE=0
+BUDGET_LINES=
 MODE=
 MODE_SET=0
 POS=()
@@ -331,6 +338,7 @@ for a in "$@"; do
     esac
     case "$want_value" in
       mode) MODE=$a; MODE_SET=1 ;;
+      budget) BUDGET_LINES="${BUDGET_LINES}Budget: $a"$'\n' ;;
       *) echo "error: internal parser state for --$want_value" >&2; exit 1 ;;
     esac
     want_value=
@@ -344,6 +352,8 @@ for a in "$@"; do
     --screen-change) SCREEN_CHANGE=1 ;;
     --no-projects) NO_PROJECTS=1 ;;
     --mode) want_value=mode ;;
+    --budget) want_value=budget ;;
+    --budget=*) BUDGET_LINES="${BUDGET_LINES}Budget: ${a#--budget=}"$'\n' ;;
     --mode=*) MODE=${a#--mode=}; MODE_SET=1 ;;
     # yolo never reaches the worker: it is firstmate's merge authority, not a
     # brief input. Refuse it loudly so it is never silently dropped here and then
@@ -392,6 +402,14 @@ fi
 if [ "$NO_PROJECTS" -eq 1 ] && [ "$KIND" != secondmate ]; then
   echo "error: --no-projects applies only to --secondmate charters" >&2
   exit 1
+fi
+
+if [ -n "$BUDGET_LINES" ]; then
+  [ "$KIND" != secondmate ] || { echo "error: --budget applies only to crewmate ship or scout briefs" >&2; exit 1; }
+  printf '%s' "$BUDGET_LINES" | "$SCRIPT_DIR/fm-budget.sh" parse - >/dev/null || {
+    echo "error: --budget refused; see bin/fm-budget.sh --help for the Budget line format" >&2
+    exit 1
+  }
 fi
 
 BRIEF="$DATA/$ID/brief.md"
@@ -662,6 +680,29 @@ EOF
 HERDR_SECTION=${HERDR_SECTION%$'\n'}
 fi
 
+# Live-ops budget section: the Budget lines exactly as bin/fm-budget.sh parses
+# them, plus the wrapper command that enforces them. Empty without --budget.
+BUDGET_SECTION=
+if [ -n "$BUDGET_LINES" ]; then
+  BUDGET_ENV="FM_HOME=$(shell_quote "$FM_HOME")"
+  [ -z "${FM_DATA_OVERRIDE:-}" ] || BUDGET_ENV="$BUDGET_ENV FM_DATA_OVERRIDE=$(shell_quote "$DATA")"
+  [ -z "${FM_STATE_OVERRIDE:-}" ] || BUDGET_ENV="$BUDGET_ENV FM_STATE_OVERRIDE=$(shell_quote "$STATE")"
+  BUDGET_HELPER=$(shell_quote "$FM_ROOT/bin/fm-budget.sh")
+  IFS= read -r -d '' BUDGET_SECTION <<EOF || true
+# Live-ops budgets
+This is a live-ops task: each long step below has a budget the captain enforces, and \`$FM_ROOT/bin/fm-budget.sh\` owns the line format.
+${BUDGET_LINES}
+Run each budgeted step under the deadline wrapper, never bare, including a step you only wait on: wrap the wait, and the declared stop action stops the real work.
+\`$BUDGET_ENV $BUDGET_HELPER run $ID <step> -- <command...>\`
+If your tool cannot wait that long, start that command in the background with its output in a log; it enforces the budget either way.
+At the budget the wrapper runs the step's declared stop action and appends \`blocked [key=budget-<step>]: <step> over budget <n>s; <outcome>\` to the status file, even while the step is still progressing, then exits 124.
+When that happens, stop: do not restart or work around the step, and do not resolve that key yourself; firstmate takes it to the captain and replies with the decision.
+Firstmate's watcher also escalates a step past its budget on its own, so losing the wrapper does not lose the escalation, but nothing stops the step then; report that.
+A long live step without a Budget line here is not budgeted; append \`needs-decision:\` before starting it.
+
+EOF
+fi
+
 if [ "$KIND" = scout ]; then
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.
@@ -669,7 +710,7 @@ You are a crewmate: an autonomous worker agent managed by firstmate. Work on you
 # Task
 {TASK}
 
-$HERDR_SECTION
+${BUDGET_SECTION}$HERDR_SECTION
 
 # Setup
 You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch.
@@ -779,7 +820,7 @@ ${ORCHESTRATION_FRONTMATTER:+$ORCHESTRATION_FRONTMATTER}You are a crewmate: an a
 $SCREEN_CHANGE_AC}${FIRSTMATE_VERIFICATION_AC:+
 $FIRSTMATE_VERIFICATION_AC}
 
-${ORCHESTRATION_SECTION:+$ORCHESTRATION_SECTION}$HERDR_SECTION
+${ORCHESTRATION_SECTION:+$ORCHESTRATION_SECTION}${BUDGET_SECTION}$HERDR_SECTION
 
 # Setup
 You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch.

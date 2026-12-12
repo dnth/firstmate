@@ -3372,7 +3372,7 @@ fm_pr_poll_cleanup_remove "$STATE" "$ID" "$SCRIPT_DIR/fm-pr-poll.sh" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 # state/<id>.git-hooks is the agent-trailer strip layer fm-spawn installed in
 # front of the guard (bin/fm-git-strip-ai-trailers.sh).
-rm -rf -- "$STATE/$ID.inbox" "$STATE/$ID.omp-doorbell-ready.requests" "$STATE/$ID.git-hooks"
+rm -rf -- "$STATE/$ID.inbox" "$STATE/$ID.omp-doorbell-ready.requests" "$STATE/$ID.git-hooks" "$STATE/$ID.budget"
 status_retire_presentation_task "$STATE" "$ID" || exit 1
 rm -f "$STATE/$ID.turn-ended" \
   "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.omp-ready" \

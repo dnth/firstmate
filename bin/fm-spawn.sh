@@ -3742,6 +3742,14 @@ if grep -F '{TASK}' "$BRIEF" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Live-ops budget guard, checked before any endpoint exists: a Budget line the
+# bin/fm-budget.sh parser refuses (for example one with no stop action) would
+# otherwise surface only mid-operation, when the worker's wrapper refuses it.
+if ! "$SCRIPT_DIR/fm-budget.sh" parse "$BRIEF" >/dev/null; then
+  echo "error: $KIND brief for $ID has an invalid Budget line; fix it before spawn (bin/fm-budget.sh --help)" >&2
+  exit 1
+fi
+
 # Brief/spawn delivery agreement, checked before any endpoint exists.
 # fm-brief.sh records a ship brief's mode as a fixed "Delivery contract: mode=<mode>"
 # line. A spawn that disagrees would launch a worker whose instructions and whose

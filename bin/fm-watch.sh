@@ -118,6 +118,11 @@
 # FM_MAIN_WAKE_UNDELIVERED_ALARM_SECS (default 300s) - read-only, once per
 # oldest-row episode, and skipped while state/.afk hands delivery to the
 # away-mode daemon.
+# Live-ops budgets: liveops_budget_tick runs bin/fm-budget.sh backstop every
+# cycle, which appends a keyed `blocked [key=budget-<step>]:` line to an
+# in-flight task whose budgeted step ran past its declared budget, progressing
+# or not, when the worker's deadline wrapper has not. That line then surfaces
+# through the ordinary signal path below; bin/fm-budget.sh owns the contract.
 # Non-bridge FM_CHECK_TIMEOUT reporting is tested with GNU timeout, macOS
 # gtimeout, and the Perl fallback. X and Communication Officer bridge polls
 # add no timeout result and remain silent when the timed-out poll printed
@@ -1104,6 +1109,16 @@ nm_pr_unguarded_tick() {
     wake "$reason"
   done
   touch "$STATE/.last-nm-pr-scan"
+  return 0
+}
+
+# Live-ops budget backstop (contract in bin/fm-budget.sh's header). A failure
+# is reported but never stops the cycle: the worker's own wrapper is the first
+# enforcer and this is its backstop.
+liveops_budget_tick() {
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+    "$SCRIPT_DIR/fm-budget.sh" backstop >/dev/null \
+    || echo "watcher: live-ops budget backstop failed" >&2
   return 0
 }
 
@@ -3277,6 +3292,10 @@ while :; do
     echo "watcher: no-mistakes PR guard scan failed" >&2
     exit 1
   }
+
+  # Live-ops budget backstop: an over-budget step becomes a keyed status
+  # decision before the signal scan below reads the status files.
+  liveops_budget_tick
 
   # Local Communication Officer: converge the inbox poll shim with the opt-in,
   # then ring once for any bridge row the gateway recorded since the last ring.

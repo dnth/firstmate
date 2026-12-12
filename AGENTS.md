@@ -367,6 +367,7 @@ Reach the captain immediately for:
 - Gate findings that `ask-user-authority` escalates.
 - A real blocker or failure after the relevant playbook is exhausted.
 - Anything destructive, irreversible, or security-sensitive.
+- A live-ops step past its declared budget (a `budget-<step>` decision), even while it is still progressing; only the captain's answer resolves it.
 - A needed credential or login.
 
 In a secondmate home, reaching the captain means appending the outcome to the parent channel its charter names; a captain-facing sentence in that home's chat has not been sent, and the `bin/fm-parent-channel-lib.sh` header owns that channel and which outcomes the home's own scripts publish there without you.
@@ -409,6 +410,7 @@ Preserve durable structured identifiers, dependencies, and completion artifact l
 Every new ship brief declares stable acceptance-criterion ids and receives an append-only `evidence.jsonl`; `bin/fm-receipt-schema.sh` owns the receipt schema, `bin/fm-receipt-check.sh` owns criterion parsing and acceptance-evidence accounting, and scout/report behavior remains separate.
 Use its scaffold as the contract, then replace every `{TASK}` placeholder with a clear task description, acceptance criteria, constraints, and necessary context before dispatch or seeding.
 Scaffold a ship task whose change alters what a screen shows with `--screen-change`, so it cannot reach PR-ready without before and after screenshots.
+Scaffold a live-ops ship or scout task with one `--budget` per long step, naming each step's safe stop action, so an over-budget step stops and comes to the captain; `bin/fm-budget.sh` owns the format, wrapper, and watcher backstop.
 Keep additions task-specific rather than repeating lifecycle instructions, and alter generated sections only when the task genuinely differs from the standard shape.
 
 Every ship brief must retain the worktree-isolation assertion and stop if launched in the primary checkout.

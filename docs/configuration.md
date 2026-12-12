@@ -70,6 +70,7 @@ An absent, empty, or whitespace-only file contributes nothing, leaving the gener
 Content that collides with scaffold tokens or exclusive headings and contract lines is refused with its offending line before a brief is created; see the script header below for the exact restrictions.
 Secondmate charters never carry the section, and a secondmate home receives its own copy through the inherited-local-material allowlist, so its own worker briefs carry the same preferences.
 [`bin/fm-brief.sh`](../bin/fm-brief.sh)'s header owns the exact rendering, placement, and refusal mechanics.
+Live-ops step budgets (`--budget`) have no configuration; [`bin/fm-budget.sh`](../bin/fm-budget.sh)'s header owns the `Budget:` line format, the deadline wrapper, and the watcher backstop.
 
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 

@@ -160,7 +160,7 @@ family_for_basename() {
     fm-wake-drain-unread-status.test.sh|\
     fm-wake-queue.test.sh|fm-inbox.test.sh|fm-inbox-result.test.sh|fm-watch-arm.test.sh|fm-watch-checkpoint.test.sh|fm-watch-recovery-loop.test.sh|\
     fm-watch-triage.test.sh|fm-task-inbox.test.sh|fm-idle-sleep-watch.test.sh|\
-    fm-nm-pr-unguarded.test.sh|\
+    fm-nm-pr-unguarded.test.sh|fm-budget.test.sh|\
     fm-watcher-lock.test.sh|fm-omp-branch-bash.test.sh|fm-omp-branch-supervision.test.sh)
       printf '%s\n' watcher-wake-lock
       ;;

@@ -1261,6 +1261,35 @@ test_screen_change_criteria_are_declared_and_markable() {
   pass "fm-brief.sh: --screen-change declares the screenshot criteria and --mark-screen-change adds them once"
 }
 
+# A live-ops brief declares each long step's budget through --budget: the
+# scaffold writes the Budget lines bin/fm-budget.sh parses plus the wrapper
+# command that enforces them, and refuses a budget with no stop action unless
+# it carries the captain-approved escalate-only marker.
+test_live_ops_budget_scaffold_and_refusal() {
+  local home brief out status rows
+  home="$TMP_ROOT/budget-home"
+  mkdir -p "$home/data" "$home/state"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-budget-s1 some-proj --mode direct-PR \
+    --budget 'redis 30m stop-command systemctl stop redis-rebuild' \
+    --budget='release 20m escalate-only 2026-12-11 captain: "no supported abort, let it finish"' 2>&1); status=$?
+  expect_code 0 "$status" "a ship brief with valid budgets should scaffold: $out"
+  brief="$home/data/brief-budget-s1/brief.md"
+  assert_grep '# Live-ops budgets' "$brief" "the live-ops brief lacks its budget section"
+  rows=$("$ROOT/bin/fm-budget.sh" parse "$brief") || fail "the scaffolded Budget lines must parse"
+  assert_equals "redis	1800	command	systemctl stop redis-rebuild
+release	1200	escalate-only	2026-12-11 captain: \"no supported abort, let it finish\"" "$rows" \
+    "the scaffolded brief must declare exactly the requested budgets"
+  assert_grep "fm-budget.sh' run brief-budget-s1 <step> -- <command...>" "$brief" \
+    "the live-ops brief must name the deadline wrapper command"
+
+  status=0
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-budget-s2 some-proj --scout --budget 'redis 30m' 2>&1) || status=$?
+  [ "$status" -ne 0 ] || fail "a budget with no stop action must be refused"
+  assert_contains "$out" "names no stop action" "the refusal must say the stop action is missing"
+  assert_absent "$home/data/brief-budget-s2/brief.md" "a refused budget must leave no brief behind"
+  pass "fm-brief.sh: --budget scaffolds parseable live-ops budgets and refuses one with no stop action"
+}
+
 # The captain's worker-relevant standing preferences live in the active home's
 # private, gitignored config/brief-preamble.md. Every ship and scout scaffold
 # carries them verbatim, once, under one labeled section appended after the task
@@ -1515,3 +1544,4 @@ test_firstmate_repo_ship_brief_prefills_verification_criterion
 test_concurrent_ship_scaffold_has_one_owner
 test_ship_scaffold_rejects_destination_swap_and_retries_cleanly
 test_screen_change_criteria_are_declared_and_markable
+test_live_ops_budget_scaffold_and_refusal
