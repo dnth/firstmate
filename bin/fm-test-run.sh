@@ -214,7 +214,7 @@ family_for_basename() {
     fm-check-unregister.test.sh|fm-main-ci-watch.test.sh|fm-pr-check-handoff.test.sh|fm-pr-check-security.test.sh|fm-pr-merge.test.sh|\
     fm-landing.test.sh|fm-review-diff.test.sh|fm-teardown.test.sh|fm-x-mode.test.sh|fm-ext-bridge.test.sh|\
     fm-ext-decision.test.sh|fm-ext-ask.test.sh|fm-ext-media.test.sh|fm-ext-inbox-remove.test.sh|\
-    fm-ext-ack-guard.test.sh|fm-ext-thread-autoname.test.sh)
+    fm-ext-ack-guard.test.sh|fm-ext-thread-autoname.test.sh|fm-ext-gateway.test.sh)
       printf '%s\n' pr-forge
       ;;
     fm-afk-inject-e2e.test.sh|fm-afk-return.test.sh)

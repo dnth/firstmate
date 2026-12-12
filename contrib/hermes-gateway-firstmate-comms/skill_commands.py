@@ -1,17 +1,28 @@
-"""One native slash command per user-invocable Firstmate skill.
+"""One native slash command per user-invocable skill.
 
-At registration the plugin reads every ``.agents/skills/*/SKILL.md`` and
-``skills/*/SKILL.md`` under the Firstmate checkout and registers ``/<name>`` for
-each skill whose frontmatter says ``user-invocable: true``. The frontmatter is
-the only list: adding, removing, or flipping a skill changes the commands at the
-next gateway restart. Each command files ``/<name> <text>`` through the same
-intake as ``/fm`` (see ``intake.handle_skill_command``).
+At registration the plugin reads, in precedence order, every
+``.agents/skills/*/SKILL.md`` and ``skills/*/SKILL.md`` under the Firstmate
+checkout, then every ``*/SKILL.md`` in the global skill folders named by
+``FM_EXT_GLOBAL_SKILL_DIRS`` (default ``~/.agents/skills``). A Firstmate skill
+qualifies with ``user-invocable: true``; a global skill qualifies with
+``user-invocable: true`` or ``disable-model-invocation: true``. The first folder
+to name a skill wins. The frontmatter is the only list: adding, removing, or
+flipping a skill changes the commands at the next gateway restart. Each command
+files ``/<name> <text>`` through the same intake as ``/fm`` (see
+``intake.handle_skill_command``).
+
+Hermes dispatches a plugin command before its own ``/<skill>`` commands, so a
+name both this plugin and a Hermes skill claim reaches Firstmate; Hermes keeps
+``/skill <name>`` for its own agent. Registration logs every registered,
+dropped, and skipped command with its reason, including the commands past
+Discord's 100-command cap.
 """
 
 from __future__ import annotations
 
 import functools
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -26,7 +37,9 @@ logger = logging.getLogger(__name__)
 DISCORD_DESCRIPTION_LIMIT = 100
 # Discord command names: 1-32 lowercase letters, digits, hyphens, underscores.
 _DISCORD_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
-_SKILL_DIRS = (".agents/skills", "skills")
+_FIRSTMATE_SKILL_DIRS = (".agents/skills", "skills")
+GLOBAL_SKILL_DIRS_ENV = "FM_EXT_GLOBAL_SKILL_DIRS"
+DEFAULT_GLOBAL_SKILL_DIRS = ("~/.agents/skills",)
 ARGS_HINT = "optional text"
 # Slash commands Hermes's Discord adapter registers on its own tree that are not
 # in Hermes's command registry (its /skill picker and /thread). Every other
@@ -47,25 +60,58 @@ def _frontmatter(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def user_invocable_skills(root: Path) -> list[tuple[str, str]]:
-    """(name, description) for every user-invocable skill, first name wins.
+def global_skill_dirs() -> list[Path]:
+    """The global skill folders from ``FM_EXT_GLOBAL_SKILL_DIRS``.
+
+    The value is a ``os.pathsep``-separated folder list with ``~`` expanded;
+    unset means ``~/.agents/skills`` and an empty value turns global skills off.
+    """
+    raw = os.environ.get(GLOBAL_SKILL_DIRS_ENV)
+    entries = DEFAULT_GLOBAL_SKILL_DIRS if raw is None else raw.split(os.pathsep)
+    return [Path(os.path.expanduser(entry.strip())) for entry in entries if entry.strip()]
+
+
+def _user_only(fields: dict, global_folder: bool) -> bool:
+    if fields.get("user-invocable") is True:
+        return True
+    return global_folder and fields.get("disable-model-invocation") is True
+
+
+def skill_sources(root: Path, global_dirs: list[Path] | None = None) -> list[tuple[str, list[Path]]]:
+    """``(label, folders)`` in precedence order: Firstmate's own folders, then global."""
+    sources = [(folder, [root / folder]) for folder in _FIRSTMATE_SKILL_DIRS]
+    dirs = global_skill_dirs() if global_dirs is None else global_dirs
+    if dirs:
+        sources.append(("global", list(dirs)))
+    return sources
+
+
+def user_invocable_skills(root: Path, global_dirs: list[Path] | None = None) -> list[tuple[str, str, str]]:
+    """``(name, description, source)`` for every qualifying skill, first name wins.
 
     ``.agents/skills`` is read before ``skills``, so Firstmate's own runtime copy
-    of a skill shadows the same-named public installer copy.
+    of a skill shadows the same-named public installer copy, and both shadow a
+    global skill of the same name. A shadowed copy is logged, not returned.
     """
-    found: dict[str, str] = {}
-    for folder in _SKILL_DIRS:
-        for path in sorted((root / folder).glob("*/SKILL.md")):
-            try:
-                fields = _frontmatter(path)
-            except Exception as err:
-                logger.warning("firstmate-comms: skill frontmatter unreadable in %s: %s", path, err)
-                continue
-            if fields.get("user-invocable") is not True:
-                continue
-            name = str(fields.get("name") or path.parent.name).strip()
-            found.setdefault(name, " ".join(str(fields.get("description") or "").split()))
-    return list(found.items())
+    found: dict[str, tuple[str, str]] = {}
+    for label, folders in skill_sources(root, global_dirs):
+        for folder in folders:
+            for path in sorted(folder.glob("*/SKILL.md")):
+                try:
+                    fields = _frontmatter(path)
+                except Exception as err:
+                    logger.warning("firstmate-comms: skill frontmatter unreadable in %s: %s", path, err)
+                    continue
+                if not _user_only(fields, label == "global"):
+                    continue
+                name = str(fields.get("name") or path.parent.name).strip()
+                if name in found:
+                    logger.info(
+                        "firstmate-comms: skill command /%s from %s skipped: shadowed by the %s copy",
+                        name, label, found[name][1])
+                    continue
+                found[name] = (" ".join(str(fields.get("description") or "").split()), label)
+    return [(name, description, label) for name, (description, label) in found.items()]
 
 
 def _utf16_len(text: str) -> int:
@@ -90,6 +136,11 @@ def discord_description(text: str, name: str) -> str:
     return cut.rstrip(" ,;:-") + "…"
 
 
+def _plugin_commands(ctx) -> dict:
+    commands = getattr(getattr(ctx, "_manager", None), "_plugin_commands", None)
+    return commands if isinstance(commands, dict) else {}
+
+
 def _taken_by(name: str, ctx) -> str:
     """What already owns ``/<name>`` in this gateway, or ""."""
     try:
@@ -100,8 +151,7 @@ def _taken_by(name: str, ctx) -> str:
         return "a built-in Hermes command"
     if name in _DISCORD_ADAPTER_COMMANDS:
         return "a native Discord gateway command"
-    commands = getattr(getattr(ctx, "_manager", None), "_plugin_commands", None)
-    entry = commands.get(name) if isinstance(commands, dict) else None
+    entry = _plugin_commands(ctx).get(name)
     if entry is not None:
         owner = entry.get("plugin") if isinstance(entry, dict) else None
         # A reload re-registers this plugin's own commands over themselves.
@@ -110,11 +160,50 @@ def _taken_by(name: str, ctx) -> str:
     return ""
 
 
+def _hermes_skill_names() -> frozenset[str]:
+    """Names Hermes's own agent registers as ``/<skill>`` commands, if readable."""
+    try:
+        from agent.skill_commands import get_skill_commands
+
+        return frozenset(key.lstrip("/") for key in get_skill_commands())
+    except Exception:
+        return frozenset()
+
+
+def discord_picker_slots(ctx) -> tuple[int | None, str]:
+    """``(free slots, "")`` Hermes's Discord adapter leaves for commands this plugin
+    registers next, or ``(None, reason)`` when the adapter cannot be read.
+
+    Hermes fills Discord's command tree in order - its native commands, its
+    gateway-available registry commands, then plugin commands in registration
+    order - and keeps one of the 100 slots for ``/skill``. The plugin commands
+    already registered (``/fm`` and other plugins) come before this plugin's
+    skill commands, so the slots left are exactly what the skill commands get.
+    """
+    try:
+        from hermes_cli.commands import COMMAND_REGISTRY, _is_gateway_available, _resolve_config_gates
+        from plugins.platforms.discord.adapter import _DISCORD_MAX_APP_COMMANDS, _NATIVE_SLASH_COMMAND_SPECS
+    except Exception as err:
+        return None, f"Hermes's Discord adapter is not importable ({type(err).__name__})"
+    gates = _resolve_config_gates()
+    taken = {spec[0] for spec in _NATIVE_SLASH_COMMAND_SPECS}
+    taken |= {cmd.name.lower()[:32] for cmd in COMMAND_REGISTRY if _is_gateway_available(cmd, gates)}
+    own = getattr(getattr(ctx, "manifest", None), "name", None)
+    # Plugin commands registered before these skill commands: /fm and other
+    # plugins'. This plugin's own skill commands left from a reload are not.
+    taken |= {name.lower()[:32] for name, entry in _plugin_commands(ctx).items()
+              if name == "fm" or not isinstance(entry, dict) or entry.get("plugin") != own}
+    return max(_DISCORD_MAX_APP_COMMANDS - 1 - len(taken), 0), ""
+
+
 def register_skill_commands(ctx, root: Path | None = None) -> list[str]:
-    """Register one slash command per user-invocable skill; return the names.
+    """Register one slash command per qualifying skill; return the names.
+
     A name that is not a valid Discord command name, or that already belongs to
     Hermes, the Discord gateway, or another plugin command (``/fm`` included),
-    is skipped with one log line naming it.
+    is skipped. A command past Discord's 100-command cap is still registered
+    with Hermes, so typed ``/<name>`` text keeps reaching Firstmate, but Discord's
+    command picker will not list it. Every outcome is logged with its reason.
     """
     root = root or firstmate_root()
     try:
@@ -122,14 +211,23 @@ def register_skill_commands(ctx, root: Path | None = None) -> list[str]:
     except ImportError:
         logger.warning("firstmate-comms: skill commands skipped: PyYAML is not importable")
         return []
+    hermes_skills = _hermes_skill_names()
+    slots, unchecked = discord_picker_slots(ctx)
+    if slots is None:
+        logger.warning("firstmate-comms: Discord's 100-command cap not checked: %s", unchecked)
     registered: list[str] = []
-    for name, description in user_invocable_skills(root):
+    listed: list[str] = []
+    dropped: list[str] = []
+    skipped: list[str] = []
+    for name, description, source in user_invocable_skills(root):
         if not _DISCORD_NAME.fullmatch(name):
             logger.warning("firstmate-comms: skill command /%s skipped: not a valid Discord command name", name)
+            skipped.append(name)
             continue
         owner = "the /fm command" if name == "fm" else _taken_by(name, ctx)
         if owner:
             logger.warning("firstmate-comms: skill command /%s skipped: name taken by %s", name, owner)
+            skipped.append(name)
             continue
         ctx.register_command(
             name,
@@ -138,7 +236,23 @@ def register_skill_commands(ctx, root: Path | None = None) -> list[str]:
             args_hint=ARGS_HINT,
         )
         registered.append(name)
+        if name in hermes_skills:
+            logger.info(
+                "firstmate-comms: skill command /%s (%s) takes the name over from Hermes's own skill; "
+                "Hermes keeps /skill %s", name, source, name)
+        if slots is not None and len(listed) >= slots:
+            logger.warning(
+                "firstmate-comms: skill command /%s (%s) dropped from Discord's command picker: "
+                "over Discord's 100-command cap", name, source)
+            dropped.append(name)
+        else:
+            listed.append(name)
     set_skill_commands(registered)
-    if registered:
-        logger.info("firstmate-comms: registered skill commands: %s", " ".join(f"/{n}" for n in registered))
+    logger.info(
+        "firstmate-comms: skill commands registered %d: %s; dropped at Discord's cap %d: %s; skipped %d: %s",
+        len(listed), _names(listed), len(dropped), _names(dropped), len(skipped), _names(skipped))
     return registered
+
+
+def _names(names: list[str]) -> str:
+    return " ".join(f"/{name}" for name in names) or "none"

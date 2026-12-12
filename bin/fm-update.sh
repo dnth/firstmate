@@ -51,6 +51,12 @@
 # A positively dead or missing endpoint has no agent to replace and is left to
 # the ordinary startup recovery.
 #
+# When this firstmate repo actually advanced (status updated), it also restarts
+# the local Discord bridge's Hermes gateway through bin/fm-ext-gateway.sh, which
+# owns the bridge-on and gateway-active checks, so new skill commands register.
+# That helper prints one `gateway:` line (restarted, skipped, or restart failed);
+# an already-current or skipped firstmate prints `gateway: skipped: ...` itself.
+#
 # Usage: fm-update.sh [--help]
 set -eu
 
@@ -78,6 +84,7 @@ fi
 
 reread_firstmate="no"
 ff_target "$FM_ROOT" "firstmate" origin no no
+FF_FIRSTMATE_STATUS=$FF_STATUS
 if [ "$FF_STATUS" = "updated" ] && [ -n "$FF_INSTR" ]; then
   reread_firstmate="yes"
 fi
@@ -225,6 +232,15 @@ if [ -f "$SECONDMATES_MD" ]; then
       process_secondmate "$id" "$home" "" origin yes
     fi
   done < "$SECONDMATES_MD"
+fi
+
+# --- local Discord bridge gateway --------------------------------------------
+# The plugin reads skill folders only at gateway start; the helper decides the rest.
+
+if [ "$FF_FIRSTMATE_STATUS" = "updated" ]; then
+  "$SCRIPT_DIR/fm-ext-gateway.sh" restart || true
+else
+  echo "gateway: skipped: firstmate did not advance"
 fi
 
 # --- caller action summary -------------------------------------------------

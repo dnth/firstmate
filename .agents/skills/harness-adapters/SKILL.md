@@ -524,7 +524,8 @@ Hermes documents that safe mode disables user config, rules and AGENTS injection
 The plugin is enabled with one marker-delimited `plugins.enabled` entry and forwards TUI gateway lifecycle callbacks into the same guarded shell handler used by compatible classic runs.
 Hermes' own config writers drop YAML comments, including those markers; the installer header owns how it treats its exact entries left without them.
 On v0.23.1 every TUI turn runs in a shared per-profile gateway process that keeps the plugin code it loaded at its own start, and a long-running `hermes gateway run` service for the profile may be that process.
-The installer therefore refuses the spawn, before any endpoint exists, while the profile's recorded gateway is alive and started before `plugin.yaml` or `__init__.py` was last written, or when that install run rewrote `config.yaml`, naming the gateway and the restart; Firstmate never restarts it, so relay that restart to the captain.
+The installer therefore refuses the spawn, before any endpoint exists, while the profile's recorded gateway is alive and started before `plugin.yaml` or `__init__.py` was last written, or when that install run rewrote `config.yaml`, naming the gateway and the restart; the installer never restarts it, so relay that restart to the captain.
+The one place Firstmate restarts a gateway is the Discord bridge's recorded gateway, through `bin/fm-ext-gateway.sh`.
 A `config.yaml` rewrite refuses only on the install run that performs it, so a retry before the gateway restarts can pass.
 A fresh Hermes spawn that fails after its endpoint exists interrupts and stops that endpoint and retires its lifecycle binding before rolling back the record, and keeps the record when the stop cannot be confirmed.
 [Runtime verification](../../../docs/verification/runtime-backends.md#hermes-v0231-provider-and-launch-addendum) records the v0.23.1 tmux run, the real-home Herdr run, and what they did not cover.

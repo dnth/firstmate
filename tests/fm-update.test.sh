@@ -483,6 +483,40 @@ test_unsafe_secondmate_home_skipped_before_git_update() {
   pass "T11 unsafe secondmate home is not fast-forwarded"
 }
 
+# --- T12: the bridge's gateway restarts only after firstmate advances ---------
+# bin/fm-ext-gateway.sh owns the bridge and unit checks (tests/fm-ext-gateway.test.sh);
+# this pins the update gate: an advance restarts it, an already-current pass does not.
+test_gateway_restarts_only_after_firstmate_advances() {
+  local w out
+  w=$(new_world t12)
+  mkdir -p "$w/home/config"
+  : > "$w/home/config/ext-bridge"
+  printf 'test-secret\n' > "$w/home/config/ext-secret"
+  chmod 600 "$w/home/config/ext-secret"
+  printf '{"unit":"hermes-gateway.service","scope":"user"}\n' > "$w/home/state/ext-gateway.json"
+  cat > "$w/fakebin/systemctl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_FAKE_DIR/systemctl.log"
+case " $* " in
+  *" show -p ExecStart "*) echo '{ path=/opt/hermes/bin/hermes ; argv[]=/opt/hermes/bin/hermes gateway run ; ignore_errors=no }' ;;
+esac
+exit 0
+SH
+  chmod +x "$w/fakebin/systemctl"
+  bump_origin "$w" readme
+
+  out=$(run_update "$w")
+  assert_contains "$out" "firstmate: updated " "firstmate advanced"
+  assert_contains "$out" "gateway: restarted hermes-gateway.service" "an advance must restart the bridge's active gateway"
+
+  out=$(run_update "$w")
+  assert_contains "$out" "firstmate: already current" "the second pass finds firstmate current"
+  assert_contains "$out" "gateway: skipped: firstmate did not advance" "an already-current pass must not restart the gateway"
+  assert_equals 1 "$(grep -c -- '--user restart hermes-gateway.service' "$w/fake/systemctl.log")" \
+    "exactly the advancing pass restarts the gateway"
+  pass "T12 the bridge's gateway restarts after firstmate advances and not when it is already current"
+}
+
 test_updates_main_and_secondmate
 test_reread_gate_is_instruction_only
 test_bin_only_advance_restarts
@@ -498,5 +532,6 @@ test_registry_backstop_dedup_and_self_exclusion
 test_firstmate_wrong_branch_skipped
 test_firstmate_detached_head_skipped
 test_unsafe_secondmate_home_skipped_before_git_update
+test_gateway_restarts_only_after_firstmate_advances
 
 echo "# all fm-update tests passed"

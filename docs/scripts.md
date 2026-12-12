@@ -15,7 +15,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-fleet-snapshot.sh`   | Print the read-only structured fleet snapshot JSON (schema `fm-fleet-snapshot.v1`)   |
 | `fm-fleet-view.sh`       | Render the fleet snapshot as a human Markdown view                                   |
 | `fm-bearings-snapshot.sh` | Project the fleet snapshot to the compact TOON bearings view; local-only unless `--include-prs` |
-| `fm-update.sh`           | Fast-forward-only self-update of firstmate and local or remote secondmate homes, classifying every live mate left on the target commit for restart or fallback nudge |
+| `fm-update.sh`           | Fast-forward-only self-update of firstmate and local or remote secondmate homes, classifying every live mate left on the target commit for restart or fallback nudge, and restarting the Discord bridge gateway after firstmate advances |
 | `fm-secondmate-restart.sh` | Persist open conversational work, then restart eligible second mates or report the fallback outcome |
 | `fm-secondmate-restart-lib.sh` | Shared second-mate restart capability and persistence-request contract |
 | `fm-omp-update.sh`       | Update the machine-wide `omp` executable only after a stopped-fleet proof; `--check` is detect-only |
@@ -168,3 +168,4 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-ext-overdue-lib.sh`  | Own which unanswered Communication Officer request is overdue and when it may be re-surfaced |
 | `fm-ext-waiting-pin.sh`  | Refresh the pinned Discord "Waiting on you" message from board and PR records     |
 | `fm-ext-media.sh`        | Screen, stage, and verify outbound Discord media, and copy screenshots back from a remote second mate |
+| `fm-ext-gateway.sh`      | Restart the Hermes gateway the Discord bridge recorded so new skill commands register |

@@ -820,7 +820,7 @@ def refuse_gateway_holding_older_plugin(rewritten) -> None:
         f"the running Hermes gateway for {HERMES_HOME} (pid {pid}, started {stamp(started)}) loaded older "
         f"Firstmate lifecycle plugin state than {newer}, so lifecycle hooks cannot "
         "reach a new task; restart that gateway (when it runs as the hermes-gateway systemd user service: "
-        "systemctl --user restart hermes-gateway), then spawn again. Firstmate never restarts it."
+        "systemctl --user restart hermes-gateway), then spawn again. This installer never restarts it."
     )
 
 

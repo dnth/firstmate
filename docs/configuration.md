@@ -1016,6 +1016,10 @@ That presence file is the single activation authority, so the bootstrap, the wat
 A caller that could set the environment could otherwise activate the intake half of a home whose supervision half still believed the bridge was off.
 `FM_EXT_SECRET_FILE` and `FM_EXT_ALLOWLIST_FILE` may redirect those two files for tests.
 The plugin's subprocess tool resolution is owned by the [plugin README](../contrib/hermes-gateway-firstmate-comms/README.md#finding-firstmates-tools).
+The plugin registers one Discord slash command per user-invocable Firstmate skill and per user-only skill in the global skill folders, by default `~/.agents/skills` and set with `FM_EXT_GLOBAL_SKILL_DIRS`; the [plugin README](../contrib/hermes-gateway-firstmate-comms/README.md#skill-commands) owns the precedence, the takeover of names Hermes's own skills also claim, Discord's 100-command cap, and the registration log.
+It reads those folders only when the gateway starts, and records the gateway's systemd unit in `state/ext-gateway.json` when the gateway is that unit's main process.
+[`bin/fm-ext-gateway.sh`](../bin/fm-ext-gateway.sh) restarts that recorded gateway when the bridge is on, the unit is active, and its `ExecStart` runs a Hermes gateway, and its header owns the checks; `/updatefirstmate` runs it after Firstmate fast-forwards, and Firstmate runs it when the owner asks in Discord to refresh skills, a request with `standing` authority.
+A restart cuts any Hermes chat that is mid-reply.
 The secret, allowlist, and `config/ext-channel` are not inherited into secondmate homes.
 
 `config/ext-allowlist` is fail-closed.
@@ -1598,6 +1602,7 @@ FM_EXT_MIDDELIVERY_RECOVERY_SECS=300   # seconds without a claim or progress hea
 FM_EXT_MIDDELIVERY_RECOVERY_MAX=3   # reopen attempts before a stuck generation is failed terminally and surfaced as ext-delivery-failed
 FM_EXT_CONTEXT_MAX_AGE_SECS=604800   # local retention window for ext-context records, retired ext-outbox markers, inbound attachments, and outbound media (7 days); larger values clamp back to it
 FM_EXT_HISTORY_MAX_CHARS=8000   # characters of message text kept in a request's thread-history sidecar; the replied-to message and Firstmate's latest recognised post are kept past it
+FM_EXT_GLOBAL_SKILL_DIRS=~/.agents/skills   # gateway-plugin global skill folders for Discord slash commands, separated like PATH; unset uses ~/.agents/skills, empty turns global skills off; read at gateway start
 FM_EXT_HERMES_HOME=      # plugin-managed; see "Discord attachments" above for home selection and the staging helper for admitted cache roots
 FM_EXT_OUTBOX_POLL_SECS=2   # gateway poster interval, in seconds, between local outbox delivery passes; the delivery pass runs on its own thread, independent of the decision sweeps
 FM_EXT_PRUNE_INTERVAL_SECS=3600   # minimum seconds between retention prunes in the inbox poll; the poll claims offers before pruning, so this only bounds prune frequency
