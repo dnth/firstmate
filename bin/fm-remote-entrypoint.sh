@@ -96,6 +96,7 @@ COMMAND=${ARGV[0]}
 case "$COMMAND" in fm-*.sh) ;; *) die "command is outside the fm-*.sh namespace: $COMMAND" ;; esac
 case "$COMMAND" in */*|*..*) die "command contains a path or traversal: $COMMAND" ;; esac
 COMMAND_PATH="$ROOT/bin/$COMMAND"
+# bin/fm-capacity.sh reads this exact refusal (exit 64) as a stale remote code root.
 [ -f "$COMMAND_PATH" ] && [ ! -L "$COMMAND_PATH" ] && [ -x "$COMMAND_PATH" ] \
   || die "command is not a genuine executable in the configured remote root: $COMMAND"
 unset HOME

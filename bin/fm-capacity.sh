@@ -30,9 +30,13 @@
 # prints exactly one row per record:
 #   remote <id>: capacity: ...          the remote host's own first line
 #   remote <id>: unreachable (<why>)    the bound was hit, or ssh exited 255
+#   remote <id>: stale (<why>)          the remote entrypoint answered but the
+#                                       configured remote code root has no
+#                                       fm-capacity.sh, because that root
+#                                       predates it; /updatefirstmate
+#                                       (bin/fm-update.sh) advances it
 #   remote <id>: failed (exit <N>: <last output line>)
-#                                       any other failure, such as a remote
-#                                       code root that lacks this script
+#                                       any other failure
 # --local skips remote rows; remote invocations always pass it, so a remote
 # home's own registry is never followed.
 #
@@ -217,17 +221,24 @@ echo "Host at $at: load $load1/$load5/$load15 (1/5/15 min) on $cores cores, memo
 
 # --- remote second mates ----------------------------------------------------
 remote_row() {  # <id>
-  local id=$1 out rc=0 row detail
+  local id=$1 out rc=0 row detail stale=0
   out=$(fm_run_timed "$REMOTE_TIMEOUT" env FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
     "$SCRIPT_DIR/fm-on.sh" "$id" fm-capacity.sh --local 2>&1 </dev/null) || rc=$?
   row=$(printf '%s\n' "$out" | grep -m1 '^capacity: ')
   detail=$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-160)
+  # bin/fm-remote-entrypoint.sh refuses a command its configured root lacks
+  # with exactly this line and exit 64.
+  case "$rc:$detail" in
+    '64:error: command is not a genuine executable in the configured remote root: fm-capacity.sh') stale=1 ;;
+  esac
   if [ -n "$row" ]; then
     echo "remote $id: $row"
   elif fm_timed_out "$rc"; then
     echo "remote $id: unreachable (no answer within ${REMOTE_TIMEOUT}s)"
   elif [ "$rc" -eq 255 ]; then
     echo "remote $id: unreachable (ssh exit 255${detail:+: $detail})"
+  elif [ "$stale" -eq 1 ]; then
+    echo "remote $id: stale (its Firstmate code root has no fm-capacity.sh; run /updatefirstmate to advance it)"
   else
     echo "remote $id: failed (exit $rc${detail:+: $detail})"
   fi

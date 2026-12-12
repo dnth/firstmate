@@ -217,6 +217,7 @@ case "$FAKE_SSH_MODE" in
   down) echo 'ssh: connect to host fakemac port 22: Connection refused' >&2; exit 255 ;;
   hang) exec sleep 30 ;;
   stale) echo 'error: command is not a genuine executable in the configured remote root: fm-capacity.sh' >&2; exit 64 ;;
+  broken) echo 'error: remote root is not a Firstmate checkout' >&2; exit 64 ;;
 esac
 SH
   chmod +x "$fakebin/fake-ssh"
@@ -266,10 +267,15 @@ test_remote_row_unreachable() {
   [ "$elapsed" -le 4 ] || fail "a hung remote held the report for ${elapsed}s past its 1s bound"
 
   out=$(run_remote_capacity "$home" stale); rc=$?
+  expect_code 0 "$rc" "stale remote must not fail the report"
+  assert_contains "$out" 'remote mac: stale (its Firstmate code root has no fm-capacity.sh; run /updatefirstmate to advance it)' \
+    "a reachable remote whose code root predates the report must name the update that fixes it"
+
+  out=$(run_remote_capacity "$home" broken); rc=$?
   expect_code 0 "$rc" "failed remote must not fail the report"
-  assert_contains "$out" 'remote mac: failed (exit 64: error: command is not a genuine executable in the configured remote root: fm-capacity.sh)' \
-    "a reachable remote that cannot run the report must say why instead of claiming unreachable"
-  pass "an offline, hung, or outdated remote second mate prints a bounded explicit row"
+  assert_contains "$out" 'remote mac: failed (exit 64: error: remote root is not a Firstmate checkout)' \
+    "any other remote refusal must say why instead of claiming unreachable or stale"
+  pass "an offline, hung, outdated, or broken remote second mate prints a bounded explicit row"
 }
 
 test_bad_remote_timeout_is_a_usage_error() {
