@@ -635,6 +635,52 @@ PY
   pass "2d a failed command post retries, never doubles, and never blocks the reply"
 }
 
+# --- 2e. the rest of a long command survives a temporary refusal ------------
+#
+# When the first continuation part of a long command is refused temporarily,
+# the retry still posts every remaining part, once and silenced, in the thread
+# ahead of the reply, and no second thread is created.
+
+test_2e_long_slash_command_rest_survives_a_temporary_refusal() {
+  local home slug message=690000000000000001 text
+  home="$TMP_ROOT/c2e"
+  setup_home "$home"
+  text="/fm $(printf 'word%.0s ' $(seq 1 700))end"
+  slug=$(intake_as "$home" "${text#/fm }" "$message" "$CHANNEL" slash "$text")
+  emit_as "$home" "discord:${GUILD}:${CHANNEL}:${CHANNEL}:$message" answer 1 "Read it all." \
+    "Firstmate · long ask" >/dev/null || fail "emit refused the answer"
+  if ! home_env "$home" env PYTHONPATH="$PLUGIN" "$PYTHON_BIN" - "$home" "$slug" "<@$AUTHOR>: $text" <<'PY'
+import json, re, sys
+from pathlib import Path
+import outbox_poster as poster
+home, slug, whole = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+path = home / "state/ext-outbox" / f"{slug}.answer.1.json"
+channel = json.loads(path.read_text())["channel_id"]
+posts, creates, refused = [], [], []
+def send(post):
+    if post["thread_id"] != channel and not refused:
+        refused.append(post["text"])
+        raise poster.DiscordSendError("transient", "discord HTTP 503", 503)
+    posts.append(post)
+    return {"discord_message_id": str(880000000000000001 + len(posts))}
+def create(parent, name):
+    creates.append(parent["message_id"])
+    return {"thread_id": "990000000000000001"}
+assert poster.deliver_one(path, send=send, home=home, create_thread=create) == "failed"
+assert poster.deliver_one(path, send=send, home=home, create_thread=create) == "sent"
+words = lambda value: re.sub(r"\s+", " ", value).strip()
+assert len(creates) == 1, creates
+assert posts[0]["thread_id"] == channel and posts[0]["quiet"], posts[0]
+assert all(post["thread_id"] == "990000000000000001" for post in posts[1:]), posts
+assert all(post.get("quiet") for post in posts[:-1]) and not posts[-1].get("quiet"), posts
+assert posts[-1]["text"] == "Read it all.", posts[-1]
+assert len(posts) > 2 and words(" ".join(post["text"] for post in posts[:-1])) == words(whole), posts
+PY
+  then fail "the rest of a long command must post once, in the thread, after a temporary refusal"
+  fi
+  pass "2e the rest of a long slash command survives a temporary refusal"
+}
+
 # --- 3. thread-create failure posts in place without loss or duplication -----
 #
 # A refused thread create (missing permission, archived parent) falls back to
@@ -2726,6 +2772,7 @@ test_2_in_thread_requests_stay_put
 test_2b_top_level_slash_shows_its_command_and_gets_a_thread
 test_2c_long_slash_command_shows_in_full_before_the_reply
 test_2d_slash_command_post_failures_retry_once_and_fall_back
+test_2e_long_slash_command_rest_survives_a_temporary_refusal
 test_3_thread_failure_falls_back_without_loss
 test_4_topic_names_bounded_and_threads_admit_nobody
 test_5_thread_record_expires_with_retention

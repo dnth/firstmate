@@ -2124,9 +2124,9 @@ def deliver_one(
     else:
         try:
             thread_id = ensure_topic_thread(payload, progress, home, create_thread, sender)
-        except Exception:
-            # Only a slash request's starter post raises, before any chunk of
-            # this reply posted; its own record keeps what finds an earlier
+        except DiscordSendError:
+            # A slash request's starter post failed before any chunk of this
+            # reply posted; its own record keeps what finds an earlier
             # attempt, so this generation simply retries.
             if stored:
                 release_inflight(payload, home=home)
@@ -2222,10 +2222,12 @@ def deliver_one(
                     progress["inflight"] = None
                     write_progress(payload, progress, home)
                     # Abort deletes progress, which would reset the media
-                    # upload count; once an upload was tried, keep progress and
-                    # resume like a later-chunk failure so the one retry holds.
+                    # upload count and drop the rest of a long slash command
+                    # that only the creating generation carries; in either
+                    # case keep progress and resume like a later-chunk failure.
                     uploads_tried = int((progress.get("media") or {}).get("attempts") or 0) > 0
-                    if int(progress.get("posted_count") or 0) == 0 and not uploads_tried:
+                    starter_rest = int(progress.get("quiet_chunks") or 0) > 0
+                    if int(progress.get("posted_count") or 0) == 0 and not uploads_tried and not starter_rest:
                         abort_status = abort_delivery(payload, home=home)
                         if abort_status == "already-receipted":
                             return abort_status
