@@ -62,10 +62,22 @@ Generated with [Devin](https://devin.ai)
 Generated with Devin
 
 Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: claude[bot] <41898282+claude[bot]@users.noreply.github.com>
 Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.com>
 Co-authored-by: Devin AI <158243242+devin-ai-integration[bot]@users.noreply.github.com>
-Co-authored-by: firstmate <firstmate@local>
 Co-authored-by: Codex <noreply@openai.com>
+Co-Authored-By: Codex <codex@openai.com>
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>
+Co-authored-by: Sisyphus <clio-agent@sisyphuslabs.ai>
+Co-authored-by: Insource Hermes Bot <hermes-bot@insourcedata.ai>
+Co-authored-by: firstmate <firstmate@local>
+Co-authored-by: Kun firstmate <firstmate@local>
+Co-authored-by: Secondmate <secondmate@local>
+Co-authored-by: crewmate <crewmate@localhost>
+Co-authored-by: firstmate-crewmate <crewmate@firstmate.local>
+Co-authored-by: no-mistakes <no-mistakes@localhost>
+Co-authored-by: firstmate-oss <firstmate-oss@kunchenguid.local>
 Generated-by: Claude Code <noreply@anthropic.com>
 EOF
   # The Cursor trailer is added by git itself after the typed message, the way
@@ -99,6 +111,7 @@ Co-authored-by: Claude Monet <claude.monet@example.com>
 Co-authored-by: Claude <claude.dupont@example.fr>
 Co-authored-by: Kimi <kimi@example.fi>
 Co-authored-by: Sam Roe <sam@anthropic.com>
+Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>
 Co-authored-by: Claude <noreply@anthropic.com>
 EOF
   worker_commit_file "$msg" || fail "mixed-trailer commit failed"
@@ -111,8 +124,10 @@ EOF
   assert_contains "$body" 'Co-authored-by: Claude <claude.dupont@example.fr>' "a human named just Claude was stripped"
   assert_contains "$body" 'Co-authored-by: Kimi <kimi@example.fi>' "a human named just Kimi was stripped"
   assert_contains "$body" 'Co-authored-by: Sam Roe <sam@anthropic.com>' "a human at a vendor domain was stripped"
+  assert_contains "$body" 'Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>' \
+    "non-AI automation bot trailer was stripped"
   assert_not_contains "$body" 'noreply@anthropic.com' "the Claude bot trailer survived next to humans"
-  pass "human co-authors and product-mentioning prose survive the strip"
+  pass "human co-authors, non-AI bots, and product-mentioning prose survive the strip"
 }
 
 test_project_commit_hooks_still_run() {
