@@ -23,6 +23,7 @@ Live-ops fixture.
 
 Budget: sig 2s stop-signal TERM
 Budget: cmd 2s stop-command touch "$STOP_MARK"; kill -TERM -- -"$FM_BUDGET_STEP_PID"
+Budget: slow 2s stop-command printf '%s\n' 'blocked [key=budget-slow]: slow over budget 2s; supervisor backstop' 'resolved [key=budget-slow]: answered: captain says stand down' >> "$STOP_STATUS"; kill -TERM -- -"$FM_BUDGET_STEP_PID"
 Budget: esc 2s escalate-only 2026-12-11 captain: "let it finish"
 EOF
 STATUS="$STATE/live1.status"
@@ -69,6 +70,21 @@ test_stop_command_runs_the_declared_action() {
   assert_grep 'blocked [key=budget-cmd]: cmd over budget 2s; stop-command exited 0, step exited 143' "$STATUS" \
     "the over-budget line must report the stop command and the step's exit"
   pass "stop-command: the declared command stops the step and the outcome is reported"
+}
+
+# A stop action that outlasts the backstop's grace: the backstop escalates and
+# the captain resolves the key while the stop runs. The stop command writes
+# those two lines itself, standing in for the backstop and firstmate.
+test_late_wrapper_outcome_keeps_resolved_key_closed() {
+  local rc=0
+  : > "$STATUS"
+  STOP_STATUS="$STATUS" run_budget slow -- sleep 30 || rc=$?
+  expect_code 124 "$rc" "a budget that fired its stop command"
+  assert_equals 1 "$(line_count "$STATUS" 'blocked [key=budget-slow]')" "the wrapper escalated a key that was already escalated"
+  assert_not_contains "$(open_decisions)" "budget-slow" "the wrapper's late outcome reopened a resolved key"
+  assert_grep 'working: budget-slow slow over budget 2s; stop-command exited 0, step exited 143' "$STATUS" \
+    "the wrapper must still record the stop outcome"
+  pass "stop-command: a key resolved while the stop runs stays resolved after the wrapper reports"
 }
 
 test_escalate_only_escalates_and_lets_the_step_finish() {
@@ -200,6 +216,7 @@ test_watcher_escalates_progressing_step_until_resolved() {
 
 test_signal_stop_at_deadline_not_before
 test_stop_command_runs_the_declared_action
+test_late_wrapper_outcome_keeps_resolved_key_closed
 test_escalate_only_escalates_and_lets_the_step_finish
 test_budget_without_stop_action_is_refused
 test_watcher_escalates_progressing_step_until_resolved

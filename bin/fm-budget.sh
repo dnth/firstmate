@@ -47,7 +47,10 @@
 # still progressing, it runs the declared stop action, waits up to 60s for
 # the step to exit, and appends
 #   blocked [key=budget-<step>]: <step> over budget <n>s; <stop outcome>
-# to state/<task-id>.status. That line opens the keyed decision owned by
+# to state/<task-id>.status, or, when a budget-<step> line already landed
+# since the run started (the backstop's, or the captain's resolution), the
+# same report as an unkeyed `working: budget-<step> ...` line that opens no
+# second decision. The keyed line opens the keyed decision owned by
 # bin/fm-classify-lib.sh; only the captain's answer, written by firstmate as a
 # `resolved [key=budget-<step>]` line, closes it. Exit status: the step's own
 # status when it finishes in budget or runs on under escalate-only, 124 when
@@ -214,6 +217,14 @@ append_over_budget() {  # <status-file> <step> <seconds> <outcome>
   printf 'blocked [key=budget-%s]: %s over budget %ss; %s\n' "$2" "$2" "$3" "$4" >> "$1"
 }
 
+report_over_budget() {  # <status-file> <outcome>
+  if budget_key_seen "$1" "$OFFSET" "budget-$STEP"; then
+    printf 'working: budget-%s %s over budget %ss; %s\n' "$STEP" "$STEP" "$SECONDS_BUDGET" "$2" >> "$1"
+  else
+    append_over_budget "$1" "$STEP" "$SECONDS_BUDGET" "$2"
+  fi
+}
+
 # ---- run -------------------------------------------------------------------
 
 STOP_WAIT_SECS=60
@@ -312,7 +323,7 @@ cmd_run() {
       FM_BUDGET_STEP_PID=$STEP_PID bash -c "$stop_arg" || stop_rc=$?
       outcome="stop-command exited $stop_rc" ;;
     escalate-only)
-      append_over_budget "$status" "$STEP" "$SECONDS_BUDGET" "escalate-only (captain-approved), step still running"
+      report_over_budget "$status" "escalate-only (captain-approved), step still running"
       CHILD_RC=0
       wait "$STEP_PID" || CHILD_RC=$?
       exit "$CHILD_RC" ;;
@@ -322,7 +333,7 @@ cmd_run() {
   else
     outcome="$outcome, step still running ${STOP_WAIT_SECS}s later"
   fi
-  append_over_budget "$status" "$STEP" "$SECONDS_BUDGET" "$outcome"
+  report_over_budget "$status" "$outcome"
   exit 124
 }
 
