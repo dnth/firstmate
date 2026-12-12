@@ -79,6 +79,10 @@ Co-authored-by: firstmate-crewmate <crewmate@firstmate.local>
 Co-authored-by: no-mistakes <no-mistakes@localhost>
 Co-authored-by: firstmate-oss <firstmate-oss@kunchenguid.local>
 Generated-by: Claude Code <noreply@anthropic.com>
+Co-authored-by: OMP <noreply@omp.example>
+Co-authored-by: Gemini 3 Pro <no-reply@google.example>
+Co-authored-by: Kimi K2 <kimi-agent@noreply.moonshot.example>
+Co-authored-by: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>
 EOF
   # The Cursor trailer is added by git itself after the typed message, the way
   # a runtime appends one the worker never typed.
@@ -93,7 +97,7 @@ EOF
   author=$(git -C "$REPO" log -1 --format='%an <%ae>|%cn <%ce>')
   assert_equals 'Captain Tests <captain@example.invalid>|Captain Tests <captain@example.invalid>' \
     "$author" "author or committer identity was rewritten"
-  pass "agent co-author and generated-by lines are stripped at the commit object"
+  pass "agent co-author and generated-by lines, including unseen agent addresses, are stripped at the commit object"
 }
 
 test_human_coauthors_and_prose_are_kept() {
@@ -110,8 +114,12 @@ Co-authored-by: Devin Smith <devin@example.com>
 Co-authored-by: Claude Monet <claude.monet@example.com>
 Co-authored-by: Claude <claude.dupont@example.fr>
 Co-authored-by: Kimi <kimi@example.fi>
+Co-authored-by: Claude <claude.smith@gmail.com>
+Co-authored-by: Kimi <1234567+kimi-k@users.noreply.github.com>
 Co-authored-by: Sam Roe <sam@anthropic.com>
 Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>
+Co-authored-by: Release Bot <noreply@example.com>
+Co-authored-by: OMP
 Co-authored-by: Claude <noreply@anthropic.com>
 EOF
   worker_commit_file "$msg" || fail "mixed-trailer commit failed"
@@ -123,9 +131,16 @@ EOF
   assert_contains "$body" 'Co-authored-by: Claude Monet <claude.monet@example.com>' "a human named Claude was stripped"
   assert_contains "$body" 'Co-authored-by: Claude <claude.dupont@example.fr>' "a human named just Claude was stripped"
   assert_contains "$body" 'Co-authored-by: Kimi <kimi@example.fi>' "a human named just Kimi was stripped"
+  assert_contains "$body" 'Co-authored-by: Claude <claude.smith@gmail.com>' \
+    "a human named Claude with a personal address was stripped"
+  assert_contains "$body" 'Co-authored-by: Kimi <1234567+kimi-k@users.noreply.github.com>' \
+    "a human named Kimi with a GitHub user noreply address was stripped"
   assert_contains "$body" 'Co-authored-by: Sam Roe <sam@anthropic.com>' "a human at a vendor domain was stripped"
   assert_contains "$body" 'Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>' \
     "non-AI automation bot trailer was stripped"
+  assert_contains "$body" 'Co-authored-by: Release Bot <noreply@example.com>' \
+    "a non-agent noreply trailer was stripped"
+  assert_contains "$body" 'Co-authored-by: OMP' "an agent name without any address was stripped"
   assert_not_contains "$body" 'noreply@anthropic.com' "the Claude bot trailer survived next to humans"
   pass "human co-authors, non-AI bots, and product-mentioning prose survive the strip"
 }
