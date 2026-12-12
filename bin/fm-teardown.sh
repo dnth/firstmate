@@ -2981,7 +2981,7 @@ cleanup_firstmate_home_children() {
       child_busy_gen=$(cat "$sub_state/$child_id.busy-gen" 2>/dev/null || true)
     fi
     retire_busy_state "$sub_state" "$child_id" "$child_busy_gen" || return 1
-    rm -rf -- "$sub_state/$child_id.omp-doorbell-ready.requests"
+    rm -rf -- "$sub_state/$child_id.omp-doorbell-ready.requests" "$sub_state/$child_id.git-hooks"
     status_retire_presentation_task "$sub_state" "$child_id" || return 1
     rm -f "$sub_state/$child_id.turn-ended" \
       "$sub_state/$child_id.meta" "$sub_state/$child_id.pi-ext.ts" \
@@ -3370,7 +3370,9 @@ fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 [ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
 fm_pr_poll_cleanup_remove "$STATE" "$ID" "$SCRIPT_DIR/fm-pr-poll.sh" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
-rm -rf -- "$STATE/$ID.inbox" "$STATE/$ID.omp-doorbell-ready.requests"
+# state/<id>.git-hooks is the agent-trailer strip layer fm-spawn installed in
+# front of the guard (bin/fm-git-strip-ai-trailers.sh).
+rm -rf -- "$STATE/$ID.inbox" "$STATE/$ID.omp-doorbell-ready.requests" "$STATE/$ID.git-hooks"
 status_retire_presentation_task "$STATE" "$ID" || exit 1
 rm -f "$STATE/$ID.turn-ended" \
   "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.omp-ready" \

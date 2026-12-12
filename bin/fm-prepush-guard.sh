@@ -2,13 +2,15 @@
 # Per-working-copy pre-push guard for spawned firstmate workers.
 #
 # bin/fm-spawn.sh runs `install <worktree> <dir>` for every ship and scout
-# working copy, placing <dir> under the task's temp root (/tmp/fm-<id>/) and
-# pointing the worker's git at it through command-scope GIT_CONFIG_*
-# environment on the launch command (an appended core.hooksPath entry). The
-# guard therefore binds the worker's process tree only: nothing is written to
-# the repository's shared config or common hooks dir, sibling worktrees are
-# byte-identical before and after install, and fm-teardown's tasktmp removal
-# retires the hooks dir with the task.
+# working copy, placing <dir> under the task's temp root (/tmp/fm-<id>/). The
+# worker's git reaches it through the agent-trailer strip layer
+# (bin/fm-git-strip-ai-trailers.sh, state/<id>.git-hooks), which command-scope
+# GIT_CONFIG_* environment on the launch command names as core.hooksPath and
+# whose wrappers exec this dir's wrapper of the same name. The guard therefore
+# binds the worker's process tree only: nothing is written to the repository's
+# shared config or common hooks dir, sibling worktrees are byte-identical
+# before and after install, and fm-teardown's tasktmp removal retires the
+# hooks dir with the task.
 #
 # install <worktree> <dir>
 #   Records the worktree's canonical git common dir in <dir>/common-dir, then
