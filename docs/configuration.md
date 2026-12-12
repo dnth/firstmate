@@ -1018,7 +1018,7 @@ A caller that could set the environment could otherwise activate the intake half
 The plugin's subprocess tool resolution is owned by the [plugin README](../contrib/hermes-gateway-firstmate-comms/README.md#finding-firstmates-tools).
 The plugin registers one Discord slash command per user-invocable Firstmate skill and per user-only skill in the global skill folders, by default `~/.agents/skills` and set with `FM_EXT_GLOBAL_SKILL_DIRS`; the [plugin README](../contrib/hermes-gateway-firstmate-comms/README.md#skill-commands) owns the precedence, the takeover of names Hermes's own skills also claim, Discord's 100-command cap, and the registration log.
 It reads those folders only when the gateway starts, and records the gateway's systemd unit in `state/ext-gateway.json`.
-[`bin/fm-ext-gateway.sh`](../bin/fm-ext-gateway.sh) restarts that recorded gateway when the bridge is on and the unit is active, and its header owns the checks; `/updatefirstmate` runs it after Firstmate fast-forwards, and Firstmate runs it when asked in Discord to refresh skills.
+[`bin/fm-ext-gateway.sh`](../bin/fm-ext-gateway.sh) restarts that recorded gateway when the bridge is on and the unit is active, and its header owns the checks; `/updatefirstmate` runs it after Firstmate fast-forwards, and Firstmate runs it when the owner asks in Discord to refresh skills, a request with `standing` authority.
 A restart cuts any Hermes chat that is mid-reply.
 The secret, allowlist, and `config/ext-channel` are not inherited into secondmate homes.
 

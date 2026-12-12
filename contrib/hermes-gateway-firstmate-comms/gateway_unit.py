@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import tempfile
-import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -52,7 +51,7 @@ def systemd_unit(cgroup_text: str) -> tuple[str, str]:
     return "", ""
 
 
-def record_gateway(home: Path, hermes_home: Path | None) -> None:
+def record_gateway(home: Path) -> None:
     """Write ``state/ext-gateway.json`` for an opted-in home; never raises."""
     bridge = home / "config" / "ext-bridge"
     if bridge.is_symlink() or not bridge.is_file():
@@ -62,13 +61,7 @@ def record_gateway(home: Path, hermes_home: Path | None) -> None:
     except OSError:
         cgroup = ""
     scope, unit = systemd_unit(cgroup)
-    record = {
-        "unit": unit,
-        "scope": scope,
-        "pid": os.getpid(),
-        "hermes_home": str(hermes_home or ""),
-        "recorded_at": int(time.time()),
-    }
+    record = {"unit": unit, "scope": scope}
     state = home / "state"
     try:
         state.mkdir(mode=0o700, parents=True, exist_ok=True)

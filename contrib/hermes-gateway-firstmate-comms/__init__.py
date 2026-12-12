@@ -64,5 +64,5 @@ def register(ctx):
     # The gateway profile caches inbound media under its own home, which is not
     # always the process HERMES_HOME; carry it into every Firstmate subprocess.
     set_plugin_hermes_home(profile_home)
-    record_gateway(firstmate_home(), profile_home)
+    record_gateway(firstmate_home())
     start_outbox_watcher()

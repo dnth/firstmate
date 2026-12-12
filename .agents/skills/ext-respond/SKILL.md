@@ -194,7 +194,8 @@ Flag those destructive, irreversible, or security-sensitive asks through the nor
 
 ## Refresh skill commands
 
-When a request asks to refresh skills or skill commands, run `bin/fm-ext-gateway.sh restart`, then emit one `answer` with its outcome, which posts once the gateway is back; the helper's header owns when it restarts or skips, and a restart cuts any Hermes chat that is mid-reply.
+When a request with `standing` authority asks to refresh skills or skill commands, run `bin/fm-ext-gateway.sh restart`, then emit one `answer` with its outcome, which posts once the gateway is back; the helper's header owns when it restarts or skips, and a restart cuts any Hermes chat that is mid-reply.
+A `confirm`-authority request gets no restart, only an `answer` that the owner must confirm the refresh.
 
 ## The reply is public. Treat it as such.
 

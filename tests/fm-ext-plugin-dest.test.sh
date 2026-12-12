@@ -22,6 +22,8 @@ PYTHON_BIN=$(command -v python3) || fail "test needs python3"
 PYTHON_DIR=$(dirname "$PYTHON_BIN")
 BASE_PATH="$PYTHON_DIR:$BASE_PATH"
 TMP_ROOT=$(fm_test_tmproot fm-ext-plugin-dest)
+# register() records the gateway in firstmate_home(); never the runner's home.
+export FM_HOME="$TMP_ROOT/default-home"
 
 PLUGIN="$ROOT/contrib/hermes-gateway-firstmate-comms"
 
@@ -1213,11 +1215,11 @@ cases = {
 }
 for name, text in cases.items():
     print("%s=%s" % (name, ":".join(gateway_unit.systemd_unit(text))))
-gateway_unit.record_gateway(Path(sys.argv[1]), Path("/profiles/fmcomms"))
+gateway_unit.record_gateway(Path(sys.argv[1]))
 record = json.loads((Path(sys.argv[1]) / "state" / "ext-gateway.json").read_text())
-print("record-pid=%s home=%s" % (record["pid"] == os.getpid(), record["hermes_home"]))
+print("record-keys=%s" % ",".join(sorted(record)))
 off = Path(os.environ["OFF"])
-gateway_unit.record_gateway(off, None)
+gateway_unit.record_gateway(off)
 print("off-written=%s" % (off / "state" / "ext-gateway.json").exists())
 PY
   ) || fail "gateway record case failed: $out"
@@ -1228,7 +1230,7 @@ PY
   assert_contains "$out" "manager-only=:" "a process in the user manager itself has no gateway unit"
   assert_contains "$out" "session=:" "a gateway started from a login session has no unit"
   assert_contains "$out" "none=:" "no cgroup data means no unit"
-  assert_contains "$out" "record-pid=True home=/profiles/fmcomms" "an opted-in home must get the gateway record"
+  assert_contains "$out" "record-keys=scope,unit" "an opted-in home must get a record holding exactly unit and scope"
   assert_contains "$out" "off-written=False" "a home that has not opted in must not get a record"
   pass "the gateway records its systemd unit, read from its cgroup, only in an opted-in home"
 }

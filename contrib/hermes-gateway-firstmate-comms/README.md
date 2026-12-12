@@ -112,7 +112,7 @@ A dropped command still reaches Firstmate as `/fm /<name> <text>`, or as `/<name
 At registration the gateway log lists each skill command as registered, dropped at the cap, or skipped, with the reason, under `firstmate-comms: skill command`.
 
 The commands are read once at registration, so the gateway must restart after this plugin or any qualifying skill changes.
-`/updatefirstmate` restarts it after Firstmate fast-forwards, and you can ask Firstmate in Discord to refresh skills, for example after editing a global skill; both run `bin/fm-ext-gateway.sh`, whose header owns when it restarts.
+`/updatefirstmate` restarts it after Firstmate fast-forwards, and the owner can ask Firstmate in Discord to refresh skills, for example after editing a global skill; both run `bin/fm-ext-gateway.sh`, whose header owns when it restarts.
 A restart cuts any Hermes chat that is mid-reply.
 [The destination regression test](../../tests/fm-ext-plugin-dest.test.sh) covers the derived list, the precedence, the clash skips, the cap, the description cut, the matching inbox records, and, when the installed Hermes is available, the name takeover through Hermes's real dispatch.
 
