@@ -39,8 +39,20 @@
 #     fallback: <runner-up rule taken when the picked rule missed its own floor>
 #     reason: <why the status is not clear>
 #     candidate: <harness>:<model> provider=.. [account=..] scope=.. remaining=..% spendPriority=.. [offpeak=xN] runway=.. -> eligible | eligible, unranked: <reason> | not eligible: <reason>
-#     profile: --harness <h> [--model <m>] [--effort <e>]     (status clear only)
-#   clear     -> pass the profile line to fm-spawn.sh unless you state a reason to override
+#     profile: --harness <h> [--model <m>] [--effort <e>] [--prewalk-into <t>]     (status clear only)
+#   Task record: for <data>/<id>/brief.md, where <data> is FM_DATA_OVERRIDE,
+#   else $FM_HOME/data, every run first removes
+#   <data>/<id>/dispatch-resolution.json, then every outcome except exit 2
+#   (including off) writes {"task", "status", "profile", "selection"} there.
+#   status is clear, ambiguous, escalate, error, or off. On clear, profile holds
+#   the bound launch axes harness, model, effort, and prewalk_into (each null
+#   when unset) exactly as the profile line prints them, and selection is the
+#   chosen candidate's evidence object verbatim: the declared profile (with its
+#   provider, floor, quota_scope, peak_pricing, and account fields) plus the
+#   provider, account, scope, pct, spendPriority, weight, adjustment (the
+#   offpeak multiplier), runway, and bounds it ranked on. Both are null
+#   otherwise. fm-spawn.sh binds the launch to profile and records selection.
+#   clear     -> pass the profile line to fm-spawn.sh, or a reason to override as --dispatch-override <reason>
 #   ambiguous -> confidence below the floor and no runner-up taken; decide as today
 #   escalate  -> the rule requires captain approval, no candidate is rankable, or a genuine tie
 #   error     -> API, network, response, or quota-axi failure; decide as today
@@ -153,7 +165,20 @@ TS_MODEL=$FM_JEV_MODEL
 DEFAULT_WHEN="No listed rule applies to this task."
 
 die() { printf 'error: %s\n' "$1" >&2; exit 2; }
+# record_task <status> [<profile json>] [<selection json>]: the task record the
+# header describes; a no-op for a brief outside <data>/<id>/brief.md.
+record_task() {
+  [ -n "$TASK_RECORD" ] || return 0
+  if ! { jq -cn --arg task "$TASK_ID" --arg status "$1" --argjson profile "${2:-null}" --argjson selection "${3:-null}" \
+      '{task: $task, status: $status, profile: $profile, selection: $selection}' > "$TASK_RECORD.tmp.$$" \
+      && mv -f -- "$TASK_RECORD.tmp.$$" "$TASK_RECORD"; } 2>/dev/null; then
+    rm -f -- "$TASK_RECORD.tmp.$$"
+    echo "dispatch-resolve: could not write $TASK_RECORD" >&2
+    return 1
+  fi
+}
 no_rules() {
+  record_task escalate || true
   printf 'dispatch-resolve:\n  status: escalate\n  reason: no rules to match\n'
   exit 0
 }
@@ -175,9 +200,25 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# ---- task record location --------------------------------------------------------
+# Matched against the same data directory fm-brief.sh and fm-spawn.sh use, so a
+# FM_DATA_OVERRIDE home records where fm-spawn.sh reads.
+TASK_ID='' TASK_RECORD=''
+task_dir=$(CDPATH='' cd -- "$(dirname -- "${BRIEF:-.}")" 2>/dev/null && pwd -P) || task_dir=''
+data_dir=$(CDPATH='' cd -- "${FM_DATA_OVERRIDE:-$FM_HOME/data}" 2>/dev/null && pwd -P) || data_dir=''
+if [ "$(basename -- "${BRIEF:-.}")" = brief.md ] && [ -n "$task_dir" ] && [ -n "$data_dir" ] \
+  && [ "$(dirname -- "$task_dir")" = "$data_dir" ]; then
+  TASK_ID=$(basename -- "$task_dir")
+  TASK_RECORD="$task_dir/dispatch-resolution.json"
+  if [ -e "$TASK_RECORD" ] || [ -L "$TASK_RECORD" ]; then
+    rm -f -- "$TASK_RECORD" || die "could not clear the previous dispatch resolution: $TASK_RECORD"
+  fi
+fi
+
 # ---- opt-in gate ---------------------------------------------------------------
 if ! fm_jev_available; then
   echo "dispatch-resolve: off (TYPESAFE_API_KEY absent from the environment and $FM_HOME/.env)" >&2
+  record_task off || true
   exit 0
 fi
 
@@ -344,6 +385,7 @@ RULE_COUNT=$(jq -r '(.rules // []) | length' "$RULES")
 
 emit_error() {
   local reason=$1
+  record_task error || true
   echo "dispatch-resolve: error ($reason)" >&2
   printf 'dispatch-resolve:\n  status: error\n  reason: %s\n' "$reason"
   exit 0
@@ -706,5 +748,12 @@ TEXT=$(jq -r '
       + (if .chosen.profile.model then " --model \(.chosen.profile.model | shell_arg)" else "" end)
       + (if .chosen.profile.effort then " --effort \(.chosen.profile.effort | shell_arg)" else "" end)
       + (if .chosen.profile.prewalk_into then " --prewalk-into \(.chosen.profile.prewalk_into | shell_arg)" else "" end) else empty end)' <<<"$RESULT") || emit_error "output rendering failed"
+# The record carries the same values the profile line prints, so fm-spawn.sh
+# binds exactly what firstmate was handed, and the chosen evidence unchanged.
+STATUS=$(jq -r '.status' <<<"$RESULT") || emit_error "status rendering failed"
+PROFILE=$(jq -c 'if .status == "clear" then .chosen.profile | {harness, model: (.model // null), effort: (.effort // null), prewalk_into: (.prewalk_into // null)} else null end' <<<"$RESULT") \
+  || emit_error "profile rendering failed"
+SELECTION=$(jq -c 'if .status == "clear" then .chosen else null end' <<<"$RESULT") || emit_error "selection rendering failed"
+record_task "$STATUS" "$PROFILE" "$SELECTION" || emit_error "could not record the dispatch resolution"
 printf '%s\n' "$TEXT"
 exit 0

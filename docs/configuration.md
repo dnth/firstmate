@@ -426,7 +426,7 @@ Explicit harness and model overrides bypass substitution, while an explicit effo
 Remote routes evaluate the two configured profiles on the launch host and return the actual complete profile for parent metadata.
 The fallback is evaluated anew on every spawn and is never written into either config file.
 The fallback-resolution contract, including metadata fields and recovery behavior, is owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md).
-When `config/crew-dispatch.json` exists, crewmate and scout spawns require an explicit resolved harness instead of automatically falling back to `config/crew-harness`.
+When `config/crew-dispatch.json` exists, crewmate and scout spawns require an explicit resolved harness instead of automatically falling back to `config/crew-harness`, and a task whose recorded dispatch resolution is `clear` launches only that selection unless `--dispatch-override <reason>` is given, as [Typed dispatch resolution](#typed-dispatch-resolution-env-typesafe_api_key) describes.
 The inherited-local-material contract is owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md); its harness-relevant consequence is that a secondmate's own crewmates use the primary's dispatch profiles and static harness value.
 Those inherited values are defaults and rules only; `fm-spawn` still permits a consciously chosen explicit runtime outside the config.
 `config/secondmate-harness` and `config/secondmate-harness-fallback` are not inherited because secondmates do not launch secondmates.
@@ -680,7 +680,19 @@ Only a usage or configuration error exits 2: an unreadable brief, an existing bu
 Missing `curl` is a normal structured `error` outcome with exit 0 so firstmate uses today's routing.
 The tool never replaces firstmate's judgment, `quota-array-dispatch`, the captain-approval gate, or `fm-spawn.sh` validation; `AGENTS.md` section 4 owns what firstmate does with each outcome.
 By accepted design, a `clear` result does not enforce general catalog/authentication, reasoning-class, or completion-runway gates; mapped OMP accounts must pass the catalog check owned by the script header.
-Firstmate passes its profile line unless it states a reason to override, such as the brief's reasoning class or an eligible-unranked-candidate note; every non-clear result returns to the full existing intake.
+Firstmate passes its profile line, or states its reason to override, such as the brief's reasoning class or an eligible-unranked-candidate note, as `fm-spawn.sh --dispatch-override <reason>`; every non-clear result returns to the full existing intake.
+
+**Task record and spawn binding (data/<id>/dispatch-resolution.json)**
+
+For a brief at `data/<id>/brief.md`, or `<FM_DATA_OVERRIDE>/<id>/brief.md` when that override is set, each run first removes that task's `dispatch-resolution.json`, so a decision never outlives a later run.
+Every outcome that exits 0, including off, then writes the task's record there; a usage or configuration error (exit 2) writes none, and a brief outside that directory gets no record.
+The [resolver header](../bin/fm-dispatch-resolve.sh) owns the record's fields: on `clear` it holds the bound launch axes exactly as the profile line prints them, including `prewalk_into`, and the chosen candidate's evidence unchanged, including its quota and `peak_pricing` fields and off-peak adjustment.
+While `config/crew-dispatch.json` exists, a fresh crewmate or scout spawn whose record is `clear` must match its harness and Prewalk target, and its model and effort where the record sets them, with no raw launch command; otherwise `fm-spawn.sh` refuses before creating anything.
+A model or effort the record leaves unset is not bound, so the documented effort fallback still applies.
+`--dispatch-override <reason>` lifts that refusal for this task and records the reason in `state/<id>.meta` as `dispatch_override=`.
+Each spawn under a `clear` record also copies the chosen evidence into `state/<id>.meta` as `dispatch_selection=`, and a relaunch carries both lines forward.
+An `ambiguous`, `escalate`, `error`, or `off` record, or no record at all, leaves the explicit flags from the manual intake in control, and a malformed record refuses until the resolver is rerun.
+Secondmate launches and `fm-spawn.sh --relaunch` skip the binding.
 
 The resolver, the thread judge, and bootstrap copy an environment-provided key into a non-exported private variable and unset `TYPESAFE_API_KEY` before launching child processes, so the secret is absent from child environments.
 The key reaches `curl` only as a header read from a file descriptor, never on argv, and nothing prints, logs, or writes it.

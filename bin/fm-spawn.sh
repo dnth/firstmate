@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--accepted-local-base <full-commit-sha>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--backend <name>] [--allow-project-omp-extensions] [--allow-duplicate-brief <other-task-id>]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--backend <name>] [--allow-project-omp-extensions] [--allow-duplicate-brief <other-task-id>]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--accepted-local-base <full-commit-sha>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--dispatch-override <reason>] [--backend <name>] [--allow-project-omp-extensions] [--allow-duplicate-brief <other-task-id>]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--dispatch-override <reason>] [--backend <name>] [--allow-project-omp-extensions] [--allow-duplicate-brief <other-task-id>]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--backend <name>] [--allow-project-omp-extensions] --secondmate
-#        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--mode <no-mistakes|direct-PR|local-only>] [--yolo <on|off>] [--prewalk-into <model-spec>] [--allow-project-omp-extensions]
+#        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--mode <no-mistakes|direct-PR|local-only>] [--yolo <on|off>] [--prewalk-into <model-spec>] [--dispatch-override <reason>] [--allow-project-omp-extensions]
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every fresh
 #   ship spawn and refused on --scout and --secondmate spawns. A ship relaunch may
 #   recover them from recorded metadata when omitted. Firstmate resolves both
@@ -25,7 +25,8 @@
 #   replacement record so a restart mid-handoff keeps the registered PR and
 #   No-Mistakes run, and a non-secondmate OMP relaunch also
 #   recovers --prewalk-into and --allow-project-omp-extensions so the replacement
-#   worker keeps the prior launch intent.
+#   worker keeps the prior launch intent. Every relaunch also carries the task's
+#   recorded dispatch_selection= and dispatch_override= forward.
 #   An ordinary-worker relaunch refuses the primary home, code root, and the
 #   recorded project's primary checkout before sending endpoint input.
 #   Git-location environment is ignored for this decision; the task's git dir
@@ -164,7 +165,11 @@
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
 #   config/crew-dispatch.json is absent. When that file exists, crewmate/scout
 #   spawns require an explicit harness so firstmate cannot silently skip dispatch
-#   profile consultation. A --secondmate spawn is exempt and resolves the SECONDMATE
+#   profile consultation. A fresh crewmate/scout spawn whose task has a `clear`
+#   data/<id>/dispatch-resolution.json (written by bin/fm-dispatch-resolve.sh)
+#   launches only that recorded selection unless --dispatch-override <reason>
+#   records why it differs; docs/configuration.md "Typed dispatch resolution"
+#   owns that binding contract. A --secondmate spawn is exempt and resolves the SECONDMATE
 #   harness (config/secondmate-harness -> config/crew-harness -> own), so the
 #   secondmate-vs-crewmate split is DURABLE across every respawn (recovery,
 #   /updatefirstmate, restart). A bare verified adapter name
@@ -231,7 +236,7 @@
 # Batch dispatch: pass one or more `id=repo` pairs instead of a single <id> <project>, e.g.
 #     fm-spawn.sh fix-a-k3=projects/foo add-b-q7=projects/bar [--scout]
 #   Each pair re-execs this script in single-task mode, so the single path stays the only
-#   source of truth; shared --scout/--harness/--model/--effort/--prewalk-into/--backend/--mode/--yolo
+#   source of truth; shared --scout/--harness/--model/--effort/--prewalk-into/--dispatch-override/--backend/--mode/--yolo
 #   applies to every pair. A ship batch therefore carries one delivery contract, and each
 #   pair still checks it against its own brief; a batch spanning modes is two invocations.
 #   If config/crew-dispatch.json exists, shared --harness is required for crewmate
@@ -408,6 +413,9 @@ HARNESS_ARG=
 MODEL=
 EFFORT=
 PREWALK_INTO=
+DISPATCH_OVERRIDE=
+DISPATCH_OVERRIDE_SET=0
+DISPATCH_SELECTION=
 PREWALK_DISABLED=0
 PREWALK_ENABLE_SUPPORTED=0
 PREWALK_DISABLE_SUPPORTED=0
@@ -445,6 +453,7 @@ for a in "$@"; do
       model) MODEL=$a; MODEL_SET=1 ;;
       effort) EFFORT=$a; EFFORT_SET=1 ;;
       prewalk-into) PREWALK_INTO=$a; PREWALK_INTO_SET=1 ;;
+      dispatch-override) DISPATCH_OVERRIDE=$a; DISPATCH_OVERRIDE_SET=1 ;;
       backend) BACKEND_ARG=$a; BACKEND_SET=1 ;;
       accepted-local-base)
         [ "$ACCEPTED_LOCAL_BASE_SET" -eq 0 ] || {
@@ -475,6 +484,8 @@ for a in "$@"; do
     --effort=*) EFFORT=${a#--effort=}; EFFORT_SET=1 ;;
     --prewalk-into) want_value=prewalk-into ;;
     --prewalk-into=*) PREWALK_INTO=${a#--prewalk-into=}; PREWALK_INTO_SET=1 ;;
+    --dispatch-override) want_value='dispatch-override' ;;
+    --dispatch-override=*) DISPATCH_OVERRIDE=${a#--dispatch-override=}; DISPATCH_OVERRIDE_SET=1 ;;
     --backend) want_value=backend ;;
     --accepted-local-base)
       [ "$ACCEPTED_LOCAL_BASE_SET" -eq 0 ] || {
@@ -509,6 +520,12 @@ done
 [ "$MODEL_SET" -eq 0 ] || [ -n "$MODEL" ] || { echo "error: --model requires a non-empty value" >&2; exit 1; }
 [ "$EFFORT_SET" -eq 0 ] || [ -n "$EFFORT" ] || { echo "error: --effort requires a non-empty value" >&2; exit 1; }
 [ "$PREWALK_INTO_SET" -eq 0 ] || [ -n "$PREWALK_INTO" ] || { echo "error: --prewalk-into requires a non-empty value" >&2; exit 1; }
+[ "$DISPATCH_OVERRIDE_SET" -eq 0 ] || [ -n "$DISPATCH_OVERRIDE" ] || { echo "error: --dispatch-override requires a non-empty reason" >&2; exit 1; }
+case "$DISPATCH_OVERRIDE" in *[![:print:]]*) echo 'error: --dispatch-override must be a printable one-line reason' >&2; exit 1 ;; esac
+if [ "$DISPATCH_OVERRIDE_SET" -eq 1 ] && [ "$KIND" = secondmate ]; then
+  echo "error: --dispatch-override applies only to crewmate and scout spawns; a secondmate launch is never bound to a dispatch resolution" >&2
+  exit 1
+fi
 [ "$BACKEND_SET" -eq 0 ] || [ -n "$BACKEND_ARG" ] || { echo "error: --backend requires a non-empty value" >&2; exit 1; }
 [ "$MODE_SET" -eq 0 ] || [ -n "$MODE" ] || { echo "error: --mode requires a non-empty value" >&2; exit 1; }
 [ "$YOLO_SET" -eq 0 ] || [ -n "$YOLO" ] || { echo "error: --yolo requires a non-empty value" >&2; exit 1; }
@@ -581,6 +598,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
       PRIOR_ALLOW_PROJECT_OMP=$(fm_meta_get "$RELAUNCH_META" allow_project_omp_extensions)
       [ "$PRIOR_ALLOW_PROJECT_OMP" = 1 ] && ALLOW_PROJECT_OMP_EXTENSIONS=1
     fi
+    # The dispatch binding is checked only on a fresh spawn, so its audit
+    # records ride every relaunch unchanged; a new reason replaces the old one.
+    DISPATCH_SELECTION=$(fm_meta_get "$RELAUNCH_META" dispatch_selection)
+    [ "$DISPATCH_OVERRIDE_SET" -eq 1 ] || DISPATCH_OVERRIDE=$(fm_meta_get "$RELAUNCH_META" dispatch_override)
   fi
 fi
 # A parent-delivered carrier replaces this home's own resolution, so it is
@@ -1596,6 +1617,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ -z "$MODEL" ] || shared_args+=(--model "$MODEL")
   [ -z "$EFFORT" ] || shared_args+=(--effort "$EFFORT")
   [ -z "$PREWALK_INTO" ] || shared_args+=(--prewalk-into "$PREWALK_INTO")
+  [ "$DISPATCH_OVERRIDE_SET" -eq 0 ] || shared_args+=(--dispatch-override "$DISPATCH_OVERRIDE")
   [ -z "$BACKEND_ARG" ] || shared_args+=(--backend "$BACKEND_ARG")
   [ -z "$ACCEPTED_LOCAL_BASE" ] || shared_args+=(--accepted-local-base "$ACCEPTED_LOCAL_BASE")
   [ "$ALLOW_PROJECT_OMP_EXTENSIONS" -eq 0 ] || shared_args+=(--allow-project-omp-extensions)
@@ -2225,6 +2247,49 @@ case "$ARG3" in
     }
     ;;
 esac
+
+# Dispatch binding (docs/configuration.md "Typed dispatch resolution" owns the
+# contract). A fresh crewmate or scout spawn whose task carries a clear recorded
+# selection launches exactly that harness, model, effort, and Prewalk target
+# (a model or effort the record leaves unset is not bound), with no raw launch
+# command, unless --dispatch-override records why it differs. Non-clear and
+# absent records leave the explicit intake flags in control. This runs before
+# the secondmate and Hermes defaults below, so it compares what the caller asked for.
+DISPATCH_RECORD="$DATA/$ID/dispatch-resolution.json"
+if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-dispatch.json" ] \
+  && { [ -e "$DISPATCH_RECORD" ] || [ -L "$DISPATCH_RECORD" ]; }; then
+  dispatch_fields=$(jq -r --arg id "$ID" '
+    def axis: if . == null then "" elif type == "string" and length > 0 and (explode | any(. < 32 or . == 127) | not) then . else error("bad axis") end;
+    select(type == "object" and .task == $id and (.status | IN("clear", "ambiguous", "escalate", "error", "off")))
+    | if .status == "clear" then
+        select((.profile | type) == "object" and (.profile.harness | type) == "string" and .profile.harness != "" and (.selection | type) == "object")
+        | .status, (.profile.harness | axis), (.profile.model | axis), (.profile.effort | axis), (.profile.prewalk_into | axis), (.selection | tojson)
+      else .status, "", "", "", "", "" end' "$DISPATCH_RECORD" 2>/dev/null) || dispatch_fields=
+  dispatch_status='' selected_harness='' selected_model='' selected_effort='' selected_prewalk='' selected_evidence=''
+  {
+    IFS= read -r dispatch_status
+    IFS= read -r selected_harness
+    IFS= read -r selected_model
+    IFS= read -r selected_effort
+    IFS= read -r selected_prewalk
+    IFS= read -r selected_evidence
+  } <<<"$dispatch_fields" || true
+  if [ -z "$dispatch_status" ]; then
+    echo "error: malformed dispatch resolution $DISPATCH_RECORD for task $ID; rerun bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name>" >&2
+    exit 1
+  fi
+  if [ "$dispatch_status" = clear ]; then
+    if [ -z "$DISPATCH_OVERRIDE" ] \
+      && { [ "$RAW_LAUNCH" -eq 1 ] || [ "$HARNESS" != "$selected_harness" ] \
+        || { [ -n "$selected_model" ] && [ "$MODEL" != "$selected_model" ]; } \
+        || { [ -n "$selected_effort" ] && [ "$EFFORT" != "$selected_effort" ]; } \
+        || [ "$PREWALK_INTO" != "$selected_prewalk" ]; }; then
+      echo "error: launch flags do not match the clear dispatch selection --harness $selected_harness${selected_model:+ --model $selected_model}${selected_effort:+ --effort $selected_effort}${selected_prewalk:+ --prewalk-into $selected_prewalk} recorded in $DISPATCH_RECORD; pass those flags with no raw launch command, or record this task's override with --dispatch-override <reason>" >&2
+      exit 1
+    fi
+    DISPATCH_SELECTION=$selected_evidence
+  fi
+fi
 
 if [ "$PRIMARY_HARNESS:$HARNESS" = devin:devin ]; then
   echo "error: Devin primary cannot launch Devin crewmates or secondmates; primary support is permanently refused" >&2
@@ -5550,6 +5615,8 @@ fi
     echo "allow_project_omp_extensions=1"
   fi
   [ -z "$PREWALK_INTO" ] || echo "prewalk_into=$PREWALK_INTO"
+  [ -z "$DISPATCH_SELECTION" ] || printf 'dispatch_selection=%s\n' "$DISPATCH_SELECTION"
+  [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
   if [ "$KIND" = secondmate ] && [ -n "$SECONDMATE_MODEL_SOURCE" ]; then
     echo "secondmate_model_source=$SECONDMATE_MODEL_SOURCE"
     [ "$SECONDMATE_MODEL_SOURCE" != fallback ] || echo "secondmate_fallback_reason=$SECONDMATE_FALLBACK_REASON"
