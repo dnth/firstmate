@@ -206,7 +206,7 @@ family_for_basename() {
     fm-backend-herdr-server-detach.test.sh|fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
     fm-busy-adapter-wiring.test.sh|fm-dispatch-resolve.test.sh|\
     fm-herdr-session-cleanup.test.sh|fm-send-inbox.test.sh|fm-send-resolve-key.test.sh|fm-send-strict.test.sh|fm-send-turn-start.test.sh|fm-spawn-batch.test.sh|\
-    fm-spawn-dispatch-profile.test.sh|fm-prepush-guard.test.sh|fm-nm-pr-guard.test.sh|\
+    fm-spawn-dispatch-profile.test.sh|fm-prepush-guard.test.sh|fm-git-strip-ai-trailers.test.sh|fm-nm-pr-guard.test.sh|\
     fm-trace-context-spawn.test.sh|fm-spawn-worktree-settle.test.sh|fm-treehouse-orphan-recovery.test.sh|\
     fm-teardown-endpoint-safety.test.sh)
       printf '%s\n' backend-dispatch

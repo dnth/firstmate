@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Tests for the per-copy pre-push guard bin/fm-spawn.sh installs into every
-# ship and scout working copy (implementation: bin/fm-prepush-guard.sh).
+# ship and scout working copy (implementation: bin/fm-prepush-guard.sh), and
+# for the agent-trailer strip layer spawn puts in front of it
+# (bin/fm-git-strip-ai-trailers.sh, state/<id>.git-hooks).
 #
 # The guard refuses pushes whose destination ref is main, master, or the
 # repository's resolved default branch when the push targets the spawned
-# copy's repository (matched by canonical git common dir). It is installed
-# through command-scope GIT_CONFIG_* environment on the launch command, so no
-# repository config, shared hooks dir, or sibling worktree is ever written;
-# fm-teardown's tasktmp removal retires it.
+# copy's repository (matched by canonical git common dir). Both layers reach
+# the worker through command-scope GIT_CONFIG_* environment on the launch
+# command, so no repository config, shared hooks dir, or sibling worktree is
+# ever written; fm-teardown removes both.
 #
 # Fixture discipline (post-incident rule): everything lives under a fresh
 # fm_test_tmproot root, every git call uses `git -C`, init/cd failures abort
@@ -191,6 +193,11 @@ send_log_hooks_dir() {  # <send-log>
   PATH="$FAKEBIN_DIR:$PATH" bash "$1.script"
 }
 
+# The strip layer's physical path, the effective hooksPath of every worker.
+strip_hooks_dir() {  # <home> <id>
+  printf '%s/%s.git-hooks\n' "$(cd "$1/state" && pwd -P)" "$2"
+}
+
 test_spawn_installs_guard_and_blocks_default_branch_pushes() {
   local rec id out status hooks_dir recorded_common
   id='prepush-ship-r1'
@@ -202,13 +209,13 @@ test_spawn_installs_guard_and_blocks_default_branch_pushes() {
   expect_code 0 "$status" "spawn failed: $out"
   assert_contains "$out" "spawned $id" "spawn did not report success"
   hooks_dir=$(send_log_hooks_dir "$CASE_DIR/send.log")
-  assert_equals "/tmp/fm-$id/prepush-guard" "$hooks_dir" \
-    "launch env did not point at the task-local hooks dir"
+  assert_equals "$(strip_hooks_dir "$HOME_DIR" "$id")" "$hooks_dir" \
+    "launch env did not point at the task's strip hooks dir"
   assert_present "$hooks_dir/pre-push" "pre-push wrapper was not installed"
   [ -x "$hooks_dir/pre-push" ] || fail "pre-push wrapper is not executable"
   recorded_common=$(cd "$(git -C "$POOL_DIR" rev-parse --git-common-dir)" && pwd -P) \
     || fail "could not canonicalize the pool's git common dir"
-  assert_grep "$recorded_common" "$hooks_dir/common-dir" \
+  assert_grep "$recorded_common" "/tmp/fm-$id/prepush-guard/common-dir" \
     "guard did not record the spawned copy's git common dir"
 
   # Real updates only: a detached-HEAD commit ahead of origin/main.
@@ -440,19 +447,24 @@ SH
 
   # A non-push hook is dispatched through to the repository too: commit in the
   # worktree must still trigger the project's pre-commit even though the
-  # effective hooks dir is the guard's.
+  # effective hooks dir is the strip layer's, and an agent trailer appended
+  # after the typed message never reaches the commit object.
   git -C "$PROJECT_DIR" config --unset core.hooksPath || fail "could not unset repo hooksPath"
   printf 'work\n' > "$POOL_DIR/commit-check.txt" || fail "commit fixture write failed"
   git -C "$POOL_DIR" add commit-check.txt || fail "commit fixture add failed"
   out=$(worker_git "$hooks_dir" "$POOL_DIR" \
       -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
-      commit -qm chain-check 2>&1)
-  expect_code 0 "$?" "commit failed under the guard env: $out"
+      commit -qm chain-check --trailer 'Co-authored-by: Claude <noreply@anthropic.com>' \
+      --trailer 'Co-authored-by: Jane Doe <jane@example.com>' 2>&1)
+  expect_code 0 "$?" "commit failed under the worker env: $out"
   assert_grep 'repo-pre-commit' "$CASE_DIR/repo-hook-ran" \
-    "the repo's own pre-commit did not run under the guard's hooks dir"
+    "the repo's own pre-commit did not run under the strip layer's hooks dir"
+  out=$(git -C "$POOL_DIR" log -1 --format=%B)
+  assert_equals $'chain-check\n\nCo-authored-by: Jane Doe <jane@example.com>' "$out" \
+    "the spawned worker's commit object kept the agent trailer or lost the human one"
 
   rm -rf "/tmp/fm-$id"
-  pass "the guard's hooks dir chains every hook to the repository's own hooks"
+  pass "the worker's hooks chain every hook to the repository's own hooks and strip agent trailers"
 }
 
 test_teardown_retires_the_guard() {
@@ -464,13 +476,15 @@ test_teardown_retires_the_guard() {
   out=$(run_spawn "$id" --mode no-mistakes --yolo off)
   expect_code 0 "$?" "spawn failed: $out"
   hooks_dir=$(send_log_hooks_dir "$CASE_DIR/send.log")
-  assert_present "$hooks_dir/pre-push" "guard hooks dir missing after spawn"
+  assert_present "$hooks_dir/pre-push" "strip layer hooks dir missing after spawn"
+  assert_present "/tmp/fm-$id/prepush-guard/pre-push" "guard hooks dir missing after spawn"
   assert_grep "tasktmp=/tmp/fm-$id" "$HOME_DIR/state/$id.meta" \
     "task meta did not record the task temp root the guard lives under"
 
   out=$(run_teardown "$HOME_DIR" "$id")
   expect_code 0 "$?" "teardown failed: $out"
   assert_absent "/tmp/fm-$id" "teardown left the task temp root (and the guard) behind"
+  assert_absent "$hooks_dir" "teardown left the task's strip hooks dir behind"
 
   # The returned slot carries no guard: a plain push to main succeeds, and a
   # stale copy of the retired env is a no-op rather than a refusal (git treats
@@ -484,7 +498,7 @@ test_teardown_retires_the_guard() {
   [ "$(git -C "$ORIGIN_DIR" rev-parse main)" = "$(git -C "$POOL_DIR" rev-parse HEAD)" ] \
     || fail "the retired-guard push did not update origin/main"
 
-  pass "teardown removes the guard's hooks dir; the reused slot pushes freely"
+  pass "teardown removes both hooks dirs; the reused slot pushes freely"
 }
 
 test_scout_spawn_also_installs_the_guard() {
@@ -496,8 +510,8 @@ test_scout_spawn_also_installs_the_guard() {
   out=$(run_spawn "$id" --scout)
   expect_code 0 "$?" "scout spawn failed: $out"
   hooks_dir=$(send_log_hooks_dir "$CASE_DIR/send.log")
-  assert_equals "/tmp/fm-$id/prepush-guard" "$hooks_dir" \
-    "scout launch env did not point at the task-local hooks dir"
+  assert_equals "$(strip_hooks_dir "$HOME_DIR" "$id")" "$hooks_dir" \
+    "scout launch env did not point at the task's strip hooks dir"
   wt_commit "$POOL_DIR" 'scout work' || fail "fixture commit failed"
   if out=$(worker_git "$hooks_dir" "$POOL_DIR" push origin HEAD:main 2>&1); then
     fail "scout working copy push to main was not refused"

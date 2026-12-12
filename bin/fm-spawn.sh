@@ -1180,6 +1180,8 @@ SPAWN_SLOT_CLAIMED=0
 SPAWN_POOL_LEASE_ABORT=0
 CONFIG_INHERIT_LOCK=
 CONFIG_INHERIT_LOCK_HELD=0
+GIT_HOOKS_DIR=
+SPAWN_LAUNCH_SENT=0
 TREEHOUSE_READY_DIR=
 DEVIN_CONFIG_PATH=
 AGY_SETTINGS_PATH=
@@ -1602,6 +1604,17 @@ spawn_abort_cleanup() {
   if [ -n "$TREEHOUSE_READY_DIR" ]; then
     rm -rf -- "$TREEHOUSE_READY_DIR"
     TREEHOUSE_READY_DIR=
+  fi
+  # A fresh spawn that aborted before submitting its launch leaves no worker to
+  # use state/<id>.git-hooks, so it goes with the abort. The per-id spawn lock
+  # is retaken so a concurrent spawn of the same id, which reinstalls the dir,
+  # is never undone; a relaunch keeps its record and therefore its dir.
+  if [ "$status" -ne 0 ] && [ -n "$GIT_HOOKS_DIR" ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
+    fm_lock_try_acquire "$SPAWN_TASK_LOCK"; then
+    if [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+      rm -rf -- "$GIT_HOOKS_DIR" 2>/dev/null || true
+    fi
+    fm_lock_release "$SPAWN_TASK_LOCK" || true
   fi
   return "$status"
 }
@@ -5207,6 +5220,20 @@ if [ "$RELAUNCH" -eq 1 ]; then
     exit 1
   }
 fi
+# Agent-trailer strip (bin/fm-git-strip-ai-trailers.sh owns the identities and
+# the layering): every ship and scout commits through state/<id>.git-hooks,
+# the effective core.hooksPath on the launch command below. Its commit-msg
+# removes known AI co-author and generated-by lines before git writes the
+# commit object, and every wrapper chains into the pre-push guard dir above,
+# which chains the repository's own hooks, so project hooks keep running.
+# Teardown removes the dir with the task's other state.
+if [ -n "$PUSH_GUARD_HOOKS_DIR" ]; then
+  GIT_HOOKS_DIR="$STATE_REAL/$ID.git-hooks"
+  "$SCRIPT_DIR/fm-git-strip-ai-trailers.sh" install "$GIT_HOOKS_DIR" "$PUSH_GUARD_HOOKS_DIR" || {
+    echo "error: could not install the agent-trailer strip hooks for $ID" >&2
+    exit 1
+  }
+fi
 TURNEND="$STATE_REAL/$ID.turn-ended"
 TURNEND_SIGNAL="$FM_ROOT/bin/fm-turnend-signal.sh"
 if [ "$HARNESS" = omp ]; then
@@ -6056,13 +6083,13 @@ else
   # boundary: the harness and every subprocess it starts inherit it, so a
   # worktree still carrying a retired secondmate's marker can never make this
   # process look like a firstmate home.
-  # The pre-push guard's hooks dir rides the launch environment through
-  # command-scope git config (GIT_CONFIG_*), which outranks repo config but
-  # never touches it - the working copy's files and its sibling worktrees
-  # carry no trace of the guard.
-  if [ -n "$PUSH_GUARD_HOOKS_DIR" ]; then
+  # The worker's hooks dir rides the launch environment through command-scope
+  # git config (GIT_CONFIG_*), which outranks repo config but never touches it -
+  # the working copy's files and its sibling worktrees carry no trace of it.
+  # It is the agent-trailer strip layer, which chains the pre-push guard.
+  if [ -n "$GIT_HOOKS_DIR" ]; then
     # Terminal servers need not inherit this process's command-scope config.
-    # Carry the full block explicitly, then append the guard so it wins.
+    # Carry the full block explicitly, then append the hooks dir so it wins.
     inherited_git_count=${GIT_CONFIG_COUNT:-0}
     case "$inherited_git_count" in
       *[!0-9]*) echo "error: invalid inherited GIT_CONFIG_COUNT" >&2; exit 1 ;;
@@ -6074,7 +6101,7 @@ else
       git_config_value="GIT_CONFIG_VALUE_$git_config_i"
       git_config_env="$git_config_env $git_config_key=$(shell_quote "${!git_config_key}") $git_config_value=$(shell_quote "${!git_config_value}")"
     done
-    LAUNCH="$git_config_env GIT_CONFIG_KEY_$inherited_git_count=core.hooksPath GIT_CONFIG_VALUE_$inherited_git_count=$(shell_quote "$PUSH_GUARD_HOOKS_DIR") $LAUNCH"
+    LAUNCH="$git_config_env GIT_CONFIG_KEY_$inherited_git_count=core.hooksPath GIT_CONFIG_VALUE_$inherited_git_count=$(shell_quote "$GIT_HOOKS_DIR") $LAUNCH"
   fi
   # The No-Mistakes PR guard rides the launch command the same way: its dir
   # leads PATH and FM_NM_PR_GUARD=1 arms it. "$PATH" resolves inside the staged
@@ -6246,6 +6273,7 @@ spawn_write_launch_script() {  # <command> -> prints typed line
   printf '%s' "$typed"
 }
 LAUNCH_TYPED=$(spawn_write_launch_script "$LAUNCH") || exit 1
+SPAWN_LAUNCH_SENT=1
 if [ "$HARNESS" = agy ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   AGY_LAUNCH_PENDING=1
 fi
