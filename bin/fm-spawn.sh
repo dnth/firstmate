@@ -1362,6 +1362,7 @@ spawn_omp_abort_clean_unchanged_worktree() {  # <context>
     echo "warning: $context found work to preserve in $WT" >&2
   elif (cd "$PROJ_ABS" && "$SCRIPT_DIR/fm-treehouse-command.sh" return --force "$WT" >/dev/null 2>&1); then
     [ -z "${TASK_TMP:-}" ] || rm -rf "$TASK_TMP"
+    [ -z "$GIT_HOOKS_DIR" ] || rm -rf -- "$GIT_HOOKS_DIR"
     rm -rf -- "$STATE/$ID.omp-doorbell-ready.requests"
     rm -f "$STATE/$ID.status" "$STATE/$ID.turn-ended" "$STATE/$ID.meta" \
       "$STATE/$ID.omp-ext.ts" "$STATE/$ID.omp-ready" "$STATE/$ID.omp-started" \
