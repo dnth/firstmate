@@ -80,12 +80,12 @@ In the [dedicated Firstmate channel](#dedicated-firstmate-channel), just write t
 Anywhere the gateway listens, a Discord reply to one of Firstmate's own messages is a request too, and Firstmate sees the message you replied to, so a reply of "yes" answers that message's question.
 Outside the dedicated channel, keep the reply's mention on (Discord's default), because the gateway only hears messages that mention the bot there.
 A message request uses the [delivery reactions](../../docs/configuration.md#delivery-reactions) instead of a text acknowledgement.
-See the [topic-thread contract](../../docs/configuration.md#topic-threads-one-thread-per-request) for dedicated-channel conversations and routing elsewhere, including unchanged `/fm` replies.
+See the [topic-thread contract](../../docs/configuration.md#topic-threads-one-thread-per-request) for dedicated-channel conversations and routing elsewhere, including how a top-level slash command there shows the command and gets its own thread.
 
 Anywhere else, send `/fm` from Discord's command pop-up: type `/fm`, pick this bot's `/fm` entry when the pop-up shows it, put the request in its box, and send.
 For files attached to ordinary message requests, see the [attachment handling contract](../../docs/configuration.md#discord-attachments).
 Outside the dedicated channel, typing `/fm hello` and pressing Enter before the pop-up appears sends ordinary chat text instead of the command, and the gateway ignores ordinary text that does not @mention the bot.
-A slash command is a Discord interaction rather than a message, so it cannot take reactions; `/fm` answers with the short text "Aye, captain - Firstmate has it." instead.
+A slash command is a Discord interaction rather than a message, so it cannot take reactions and leaves no message showing what was asked; `/fm` answers with the short text "Aye, captain - Firstmate has it." instead, and in the dedicated channel Firstmate's first reply posts the command as you invoked it and starts the request's thread on that post.
 For thread authorization, reply routing, and the exact rules for the channel, replies, and reactions, see the [local bridge configuration reference](../../docs/configuration.md#local-communication-officer-bridge-configext-bridge).
 
 ## Skill commands

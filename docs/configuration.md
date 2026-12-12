@@ -1062,7 +1062,7 @@ The recorded request and its destination context both carry the granted `authori
 
 Canonical `request_id` is `discord:<guild>:<channel>:<thread>:<message>` and keeps those colons in JSON bodies.
 For a message request, `<message>` is that Discord message's id.
-For a slash command, `<message>` is the Discord interaction id and `<thread>` defaults to the channel; replies post to that same thread.
+For a slash command, `<message>` is the Discord interaction id and `<thread>` defaults to the channel; replies post to that same thread, except that a top-level slash command in the dedicated channel gets a [topic thread](#topic-threads-one-thread-per-request) like a message request.
 Inside a thread, `<channel>` is the thread's parent channel, which is what the allowlist matches, and `<thread>` is the thread, so the reply posts into the thread; a top-level channel's category is never used as its channel.
 Filenames use the SHA-256 hex digest of that canonical id (`slug`).
 `bin/fm-ext-intake.sh` publishes `state/ext-inbox/<slug>.json` (mode 0600), durable destination context at `state/ext-context/<slug>.json`, and a one-wake offer marker at `state/ext-context/<slug>.offered.json`.
@@ -1234,7 +1234,12 @@ The [plugin README](../contrib/hermes-gateway-firstmate-comms/README.md#dedicate
 
 ### Topic threads (one thread per request)
 
-A top-level message request in the configured dedicated channel creates a Discord thread on its message with its first reply, and every later `ack`/`answer`/`followup`/`final` for that request posts into the same thread, including work linked to it after the inbox is gone.
+A top-level message or slash-command request in the configured dedicated channel creates a Discord thread with its first reply, and every later `ack`/`answer`/`followup`/`final` for that request, decision posts included, posts into the same thread, including work linked to it after the inbox is gone.
+A message request's thread starts on its own message.
+A slash command is an interaction that leaves no message in the channel, so its first reply first posts the command exactly as the captain invoked it, attributed to him as `<@author>: <command>` with mentions silenced so nobody is pinged, and the thread starts on that post.
+A command too long for one Discord message starts the thread on its first part, and the rest posts into the thread ahead of the reply.
+The command shows once per request: the poster records the post in the request's thread record, and a send with an unknown outcome is found again by its nonce before any second try.
+A failed post of the command retries the reply when Discord's refusal is temporary or its outcome is unknown, and otherwise leaves the reply to post in place like a failed thread create.
 Replies to Firstmate posts outside the dedicated channel keep their existing routing without creating a thread.
 Names use Firstmate's title from the reply that successfully creates the thread; older queued payloads without a title retain the request-text fallback, then a label-plus-time fallback.
 [`bin/fm-ext-topic.sh`](../bin/fm-ext-topic.sh) owns the exact derivation, bounds, and shared title screen.
@@ -1259,7 +1264,8 @@ Later updates stay queued and retryable until the opening message has posted, in
 An opening that fails terminally also terminally fails its waiting updates.
 A captain message inside an opened thread is an ordinary in-thread request.
 An opened thread follows the bridge retention window, but its key stays bound to that thread while any of its bridge records remain; reopening with that key returns that thread.
-Slash commands are unchanged: `/fm` replies post to their originating thread (the channel itself for a top-level interaction) and never attempt thread creation.
+A slash command inside a thread is an in-thread request: it shows no command post and creates no thread.
+Slash requests recorded before their command was kept post in place, as before.
 For request-created threads, a thread-creation failure (such as missing permission) falls back to posting in place and never blocks or loses the reply; a later generation retries the create, and Discord error 160004 reuses the existing thread whose id equals the source message id.
 On that existing-thread path, the poster fetches and validates the winning name before recording the thread as adopted for reply routing.
 If that lookup or validation fails, replies still route to the existing thread but no new naming record is saved.
@@ -1268,9 +1274,9 @@ An adopted thread, another user's thread, an unknown owner, a failed ownership l
 Once any chunk has posted, retries keep that generation's original destination even if another generation subsequently creates the topic thread.
 Creating a topic thread never widens who the allowlist admits.
 The [ext-respond skill](../.agents/skills/ext-respond/SKILL.md#the-reply-is-public-treat-it-as-such) owns the unchanged public-safety rules for reply text.
-The intake records the fallback name plus the request text in the durable destination context; the poster reuses one request-wide `state/ext-outbox/<slug>.thread.json` record so every generation shares the same thread.
+The intake records the fallback name plus the request text in the durable destination context, and for a top-level slash command the command as invoked; the poster reuses one request-wide `state/ext-outbox/<slug>.thread.json` record so every generation shares the same thread.
 [`save_thread_record` in the poster](../contrib/hermes-gateway-firstmate-comms/outbox_poster.py) owns the record fields, and its `title` object holds the reconciler's verdict log and bookkeeping.
-The [bridge regression test](../tests/fm-ext-topic-threads.test.sh) owns the create-once, stay-in-thread, fallback, bounded-name, title, explicit-state, retitle, auto-clear, drift, retry, opened-thread, and unchanged-allowlist coverage.
+The [bridge regression test](../tests/fm-ext-topic-threads.test.sh) owns the create-once, stay-in-thread, slash-command, fallback, bounded-name, title, explicit-state, retitle, auto-clear, drift, retry, opened-thread, and unchanged-allowlist coverage.
 
 ### Thread title reconciler
 

@@ -68,16 +68,23 @@ write_text() {
   printf '%s' "$*" > "$file"
 }
 
+# intake_as <home> <text> <message> <thread> <origin> [invocation]: one request
+# through the real intake; a slash request may carry its command as invoked.
 intake_as() {
-  local home=$1 text=$2 message=$3 thread=$4 origin=$5 textfile
+  local home=$1 text=$2 message=$3 thread=$4 origin=$5 invocation=${6:-} textfile
+  local extra=()
   textfile="$home/text-$message.txt"
   write_text "$textfile" "$text"
+  if [ -n "$invocation" ]; then
+    write_text "$home/invocation-$message.txt" "$invocation"
+    extra=(--invocation-file "$home/invocation-$message.txt")
+  fi
   home_env "$home" "$INTAKE" \
     --request-id "discord:${GUILD}:${CHANNEL}:${thread}:${message}" \
     --guild-id "$GUILD" --channel-id "$CHANNEL" --thread-id "$thread" \
     --message-id "$message" --author "$AUTHOR" \
     --secret-file "$home/config/ext-secret" \
-    --text-file "$textfile" --origin "$origin"
+    --text-file "$textfile" --origin "$origin" "${extra[@]}"
 }
 
 slug_of() {
@@ -397,6 +404,8 @@ test_1_top_level_replies_share_one_thread() {
   [ "$creates" = 1 ] || fail "one request must create exactly one thread, got $creates"
   [ "$(printf '%s\n' "$out" | grep -c '^posted-to=777777777777777777 ')" = 4 ] \
     || fail "every later reply for the request must post into the same thread: $out"
+  [ "$(printf '%s\n' "$out" | grep -c "^posted-to=$CHANNEL ")" = 0 ] \
+    || fail "a message request's thread starts on its own message, so nothing posts in the channel: $out"
   # Work linked to the request after the inbox is gone keeps the same thread.
   rm -f "$home/state/ext-inbox/$slug.json"
   fm_write_meta "$home/state/ship-login.meta" "window=firstmate:fm-ship-login" "harness=echo" "kind=ship"
@@ -412,13 +421,14 @@ test_1_top_level_replies_share_one_thread() {
   pass "1 a top-level request gets its replies in one new thread"
 }
 
-# --- 2. in-thread requests stay put; /fm keeps its current behaviour --------
+# --- 2. in-thread requests stay put, slash commands included ----------------
 #
 # A request that arrives inside a thread is answered in that thread with no
-# thread create. A /fm slash request keeps working: its replies post to its
-# originating thread, which is the channel for a top-level interaction.
+# thread create, whether it was a message or a slash command, and a slash
+# command there shows no starter post: the thread already holds the
+# conversation.
 
-test_2_in_thread_stays_and_slash_keeps_working() {
+test_2_in_thread_requests_stay_put() {
   local home slug out rid2 slug2
   home="$TMP_ROOT/c2"
   setup_home "$home"
@@ -434,19 +444,109 @@ test_2_in_thread_stays_and_slash_keeps_working() {
     "an in-thread request must be answered in that thread"
   [ "$(printf '%s\n' "$out" | grep -c '^thread-create=')" = 0 ] \
     || fail "an in-thread request must not create a thread: $out"
-  rid2="discord:${GUILD}:${CHANNEL}:${CHANNEL}:666666666666666666"
-  slug2=$(intake_as "$home" "status please" 666666666666666666 "$CHANNEL" slash)
-  [ "$(jq -r 'has("topic")' "$home/state/ext-context/$slug2.json")" = false ] \
-    || fail "a slash request records no topic name"
-  write_text "$home/slash.txt" "Aye, all shipshape."
-  emit_reply "$home" --request-id "$rid2" --kind answer --generation 1 --thread-state none \
-    --text-file "$home/slash.txt" >/dev/null
+  rid2="discord:${GUILD}:${CHANNEL}:${THREAD}:666666666666666666"
+  slug2=$(intake_as "$home" "/retro status please" 666666666666666666 "$THREAD" slash "/retro status please")
+  [ "$(jq -r 'has("topic") or has("invocation")' "$home/state/ext-context/$slug2.json")" = false ] \
+    || fail "an in-thread slash request records no topic name and no starter text"
+  emit_as "$home" "$rid2" answer 1 "Aye, all shipshape." >/dev/null \
+    || fail "an in-thread slash reply needs no creating title"
   out=$(deliver "$home" '{"kind":"thread","request":"'"$rid2"'","thread_id":"888888888888888888"}')
-  assert_contains "$out" "posted-to=$CHANNEL Aye, all shipshape." \
-    "a slash request must keep working with its reply in its thread"
+  [ "$(printf '%s\n' "$out" | grep -c '^posted-to=')" = 1 ] \
+    || fail "an in-thread slash request must post only its reply: $out"
+  assert_contains "$out" "posted-to=$THREAD Aye, all shipshape." \
+    "an in-thread slash request must keep answering in its thread"
   [ "$(printf '%s\n' "$out" | grep -c '^thread-create=')" = 0 ] \
-    || fail "a slash request must not attempt thread creation: $out"
-  pass "2 an in-thread request stays put and /fm keeps working"
+    || fail "an in-thread slash request must not create a thread: $out"
+  pass "2 in-thread requests, slash commands included, stay in their thread"
+}
+
+# --- 2b. a top-level slash command gets its question shown and its thread ---
+#
+# A slash command is an interaction: Discord leaves no message showing what
+# was asked and none to start a thread on. Its first reply shows the command
+# as invoked, attributed to the captain with mentions silenced, then starts the
+# topic thread on that post, named like a message request's; every ack,
+# answer, followup, and decision post then lands in that thread.
+
+test_2b_top_level_slash_shows_its_command_and_gets_a_thread() {
+  local home slug rid text out record starter bodies
+  home="$TMP_ROOT/c2b"
+  setup_home "$home"
+  rid="discord:${GUILD}:${CHANNEL}:${CHANNEL}:666666666666666666"
+  text="/retro ever since we implemented idf the search feels the same, ask <@999999999999999999>"
+  slug=$(intake_as "$home" "$text" 666666666666666666 "$CHANNEL" slash "$text")
+  record="$home/state/ext-outbox/$slug.thread.json"
+  jq -e --arg t "$text" '.invocation == $t and (.topic | startswith("/retro ever since"))' \
+    "$home/state/ext-context/$slug.json" >/dev/null \
+    || fail "a top-level slash request must record its topic and its command as invoked: $(cat "$home/state/ext-context/$slug.json")"
+  write_text "$home/ack.txt" "On it."
+  if home_env "$home" "$EMIT" --request-id "$rid" --kind ack --generation 1 \
+    --text-file "$home/ack.txt" >/dev/null 2>&1; then
+    fail "emit must require a title on the reply that creates a slash request's thread"
+  fi
+  emit_as "$home" "$rid" ack 1 "On it." "InfoConnect · IDF retro" >/dev/null || fail "emit refused the titled ack"
+  emit_as "$home" "$rid" answer 1 "Partly agree." >/dev/null || fail "emit refused the answer"
+  emit_as "$home" "$rid" followup 1 "Retro started." >/dev/null || fail "emit refused the followup"
+  open_decision_key "$home" north
+  emit_decision_post "$home" "$rid" 2 north
+  out=$(deliver "$home" '{"kind":"thread","request":"'"$rid"'","thread_id":"777777777777777777"}' \
+    '{"kind":"discord-http"}')
+  starter=$(jq -r '.starter.message_id' "$record")
+  [ "$(printf '%s\n' "$out" | grep '^posted-to=' | head -1)" = "posted-to=$CHANNEL <@$AUTHOR>: $text" ] \
+    || fail "the first post must show the captain's command verbatim in the channel: $out"
+  [ "$(printf '%s\n' "$out" | grep -c "^posted-to=$CHANNEL ")" = 1 ] \
+    || fail "only the shown command may post in the channel itself: $out"
+  assert_contains "$out" "thread-create=$CHANNEL/$starter/InfoConnect · IDF retro" \
+    "the thread must start on the shown command with the creating title"
+  [ "$(printf '%s\n' "$out" | grep -c '^thread-create=')" = 1 ] \
+    || fail "one slash request must create exactly one thread: $out"
+  [ "$(printf '%s\n' "$out" | grep -c '^posted-to=777777777777777777 ')" = 4 ] \
+    || fail "the ack, answer, followup, and decision post must all land in the thread: $out"
+  assert_contains "$out" "posted-to=777777777777777777 Which way should it go?" \
+    "the decision post must land in the thread"
+  bodies=$(sed -n 's/^discord-post=//p' <<<"$out")
+  jq -se --arg c "<@$AUTHOR>: $text" '.[0].content == $c and .[0].allowed_mentions.parse == []
+    and all(.[1:][]; has("allowed_mentions") | not)' <<<"$bodies" >/dev/null \
+    || fail "the shown command must ping nobody while replies keep their mentions: $bodies"
+  jq -e '.topic_thread_id == "777777777777777777" and .creator == "firstmate"' "$record" >/dev/null \
+    || fail "the slash request's thread must be recorded as this home's: $(cat "$record")"
+  emit_as "$home" "$rid" final 1 "Landed." >/dev/null || fail "emit refused the final"
+  out=$(deliver "$home" '{"kind":"thread","request":"'"$rid"'","thread_id":"777777777777777777"}')
+  [ "$(printf '%s\n' "$out" | grep '^posted-to=')" = "posted-to=777777777777777777 Landed." ] \
+    || fail "a later reply must reuse the thread without showing the command again: $out"
+  pass "2b a top-level slash command shows its command and gets one thread"
+}
+
+# --- 2c. a long slash command shows in full ahead of the reply --------------
+#
+# A command too long for one Discord message starts the thread on its first
+# part; the rest posts into the thread, still pinging nobody, before the reply.
+
+test_2c_long_slash_command_shows_in_full_before_the_reply() {
+  local home slug rid text out posts
+  home="$TMP_ROOT/c2c"
+  setup_home "$home"
+  rid="discord:${GUILD}:${CHANNEL}:${CHANNEL}:676767676767676767"
+  text="/fm $(printf 'word%.0s ' $(seq 1 700))end"
+  slug=$(intake_as "$home" "${text#/fm }" 676767676767676767 "$CHANNEL" slash "$text")
+  emit_as "$home" "$rid" answer 1 "Read it all." "Firstmate · long ask" >/dev/null || fail "emit refused the answer"
+  out=$(deliver "$home" '{"kind":"thread","request":"'"$rid"'","thread_id":"777777777777777777"}' \
+    '{"kind":"discord-http"}')
+  posts=$(printf '%s\n' "$out" | sed -n 's/^discord-post=//p' | jq -s '.')
+  jq -e --arg whole "<@$AUTHOR>: $text" '
+    def words: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
+    ([.[:-1][].content] | join("\n")) as $shown
+    | length > 2
+      and ($shown | words) == ($whole | words)
+      and all(.[:-1][]; .allowed_mentions.parse == [])
+      and .[-1].content == "Read it all."' <<<"$posts" >/dev/null \
+    || fail "every part of the command must show, silenced, before the reply: $posts"
+  [ "$(printf '%s\n' "$out" | grep -c "^posted-to=$CHANNEL ")" = 1 ] \
+    || fail "only the first part may post in the channel: $out"
+  [ "$(printf '%s\n' "$out" | grep -c '^thread-create=')" = 1 ] \
+    || fail "a long command must still create one thread: $out"
+  [ -n "$slug" ] || fail "the long slash request must be filed"
+  pass "2c a long slash command shows in full ahead of the reply"
 }
 
 # --- 3. thread-create failure posts in place without loss or duplication -----
@@ -692,8 +792,6 @@ record = poster.request_progress_path(payload, home)
 assert record.stat().st_mode & 0o777 == 0o600
 assert record.stat().st_nlink == 1
 assert not list(record.parent.glob("fm-ext-thread.*"))
-payload["origin"] = "slash"
-assert poster.ensure_topic_thread(payload, {"posted_count": 0}, home, create) == ""
 PY
 then fail "partial replies stay put and thread records publish locally"
 fi
@@ -930,10 +1028,7 @@ poster.save_request_thread(base, "777777777777777777", home, topic_name="ship th
     creator="firstmate")
 assert apply_reply(base, "777777777777777777", home, rename_thread=boom) == "failed"
 assert calls == ["✅ ship the login fix"]
-slash = dict(base, origin="slash")
 calls.clear()
-assert apply_reply(slash, "777777777777777777", home, rename_thread=boom) == "skipped"
-assert calls == []
 foreign = dict(base, thread_id="999999999999999999")
 assert apply_reply(foreign, "999999999999999999", home, rename_thread=boom) == "skipped"
 assert calls == []
@@ -2146,8 +2241,7 @@ for read in (lambda _: "", unreadable):
     assert calls == [], calls
 for guarded in (dict(base, thread_retitle="InfoConnect · ledger import", thread_id="444444444444444444"),
                 dict(base, thread_retitle="InfoConnect · ledger import", channel_id="555555555555555555",
-                     thread_id="555555555555555555"),
-                dict(base, thread_retitle="InfoConnect · ledger import", origin="slash")):
+                     thread_id="555555555555555555")):
     calls.clear()
     apply_reply(guarded, "", home, rename_thread=rename)
     assert calls == [], guarded
@@ -2542,7 +2636,9 @@ Reply with the number."
 }
 
 test_1_top_level_replies_share_one_thread
-test_2_in_thread_stays_and_slash_keeps_working
+test_2_in_thread_requests_stay_put
+test_2b_top_level_slash_shows_its_command_and_gets_a_thread
+test_2c_long_slash_command_shows_in_full_before_the_reply
 test_3_thread_failure_falls_back_without_loss
 test_4_topic_names_bounded_and_threads_admit_nobody
 test_5_thread_record_expires_with_retention
