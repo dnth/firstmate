@@ -40,7 +40,10 @@ setup_home() {
 }
 
 plugin_env() {
+  # Global skill folders stay empty unless a case names its own, so the
+  # runner's ~/.agents/skills never leaks into a case.
   GUILD="$GUILD" CHANNEL="$CHANNEL" AUTHOR="$AUTHOR" DENIED="$DENIED" \
+  FM_EXT_GLOBAL_SKILL_DIRS="${FM_EXT_GLOBAL_SKILL_DIRS-}" \
   FM_EVENTS_DIR="$TMP_ROOT/fixtures" \
   PYTHONPATH="$PLUGIN" "$PYTHON_BIN" - "$1" "$ROOT" "$PLUGIN"
 }
@@ -921,43 +924,64 @@ PY
 # --- skill commands: one slash command per user-invocable skill -------------
 #
 # The plugin registers /<name> for every .agents/skills or skills SKILL.md whose
-# frontmatter says user-invocable: true, first name wins, and skips a name that
-# Hermes or another plugin already owns with a log line naming it. Hermes's
-# command registry is stood in by a fixture hermes_cli.commands module.
+# frontmatter says user-invocable: true, then for every global-folder SKILL.md
+# that says user-invocable: true or disable-model-invocation: true, first name
+# wins, and skips a name that Hermes or another plugin already owns with a log
+# line naming it. Hermes's command registry, skill commands, and Discord adapter
+# are stood in by fixture modules.
 
-skill_md() {  # <root> <dir> <name> <user-invocable|-> <description...>
+skill_md() {  # <root> <dir> <name> <true|false|dmi|-> <description...>
   local root=$1 dir=$2 name=$3 invocable=$4
   shift 4
   mkdir -p "$root/$dir/$name"
   {
     printf -- '---\nname: %s\ndescription: >-\n' "$name"
     printf '  %s\n' "$@"
-    [ "$invocable" = - ] || printf 'user-invocable: %s\n' "$invocable"
+    case "$invocable" in
+      -) ;;
+      dmi) printf 'disable-model-invocation: true\n' ;;
+      *) printf 'user-invocable: %s\n' "$invocable" ;;
+    esac
     printf -- '---\n\n# %s\n' "$name"
   } > "$root/$dir/$name/SKILL.md"
 }
 
 test_skill_commands_come_from_user_invocable_frontmatter() {
-  local root out
+  local root global out
   root="$TMP_ROOT/skill-root"
+  global="$TMP_ROOT/skill-global"
   skill_md "$root" .agents/skills alpha true \
     "Alpha does the first thing the captain asks for when he types the alpha command in Discord." \
     "Its second sentence pushes the description well past Discord's one hundred character limit."
   skill_md "$root" .agents/skills beta false "Beta is agent-only."
   skill_md "$root" .agents/skills gamma - "Gamma has no user-invocable key."
+  skill_md "$root" .agents/skills kappa dmi "Kappa is a Firstmate skill that only hides from the model."
   skill_md "$root" .agents/skills shared true "Runtime copy of shared."
   skill_md "$root" .agents/skills status true "Status clashes with a built-in Hermes command."
   skill_md "$root" skills delta true "Delta is a public skill."
   skill_md "$root" skills shared true "Installer copy of shared."
   skill_md "$root" skills taken true "Taken clashes with another plugin's command."
-  mkdir -p "$TMP_ROOT/fake-hermes/hermes_cli"
+  skill_md "$global" one shared true "Global copy of shared."
+  skill_md "$global" one delta dmi "Global copy of delta."
+  skill_md "$global" one epsilon dmi "Epsilon is user-only by hiding from the model."
+  skill_md "$global" one zeta true "Zeta is user-invocable and Hermes has one too."
+  skill_md "$global" one eta - "Eta is an ordinary model skill."
+  skill_md "$global" one theta false "Theta is agent-only."
+  skill_md "$global" two epsilon dmi "Second global copy of epsilon."
+  skill_md "$global" two iota dmi "Iota lives in the second global folder."
+  mkdir -p "$TMP_ROOT/fake-hermes/hermes_cli" "$TMP_ROOT/fake-hermes/agent"
   : > "$TMP_ROOT/fake-hermes/hermes_cli/__init__.py"
   printf 'def resolve_command(name):\n    return object() if name == "status" else None\n' \
     > "$TMP_ROOT/fake-hermes/hermes_cli/commands.py"
-  out=$(FM_ROOT_OVERRIDE="$root" plugin_env "$TMP_ROOT/fake-hermes" 2>&1 <<'PY'
-import importlib.util, sys
+  : > "$TMP_ROOT/fake-hermes/agent/__init__.py"
+  printf 'def get_skill_commands():\n    return {"/zeta": {"name": "zeta"}, "/omega": {"name": "omega"}}\n' \
+    > "$TMP_ROOT/fake-hermes/agent/skill_commands.py"
+  out=$(FM_ROOT_OVERRIDE="$root" FM_EXT_GLOBAL_SKILL_DIRS="$global/one:$global/two" \
+    plugin_env "$TMP_ROOT/fake-hermes" 2>&1 <<'PY'
+import importlib.util, logging, sys
 from pathlib import Path
 from unittest.mock import Mock, patch
+logging.basicConfig(level=logging.INFO, format="%(message)s")
 sys.path.insert(0, sys.argv[1])
 spec = importlib.util.spec_from_file_location("fm_plugin", Path(sys.argv[3]) / "__init__.py")
 plugin = importlib.util.module_from_spec(spec)
@@ -970,21 +994,243 @@ with patch.object(plugin, "start_outbox_watcher"):
     plugin.register(ctx)
 calls = {c.args[0]: c.kwargs for c in ctx.register_command.call_args_list}
 print("names=" + ",".join(calls))
-for name in ("alpha", "shared", "delta"):
+for name in ("alpha", "shared", "delta", "epsilon"):
     print("%s-desc=%s" % (name, calls[name]["description"]))
 PY
   ) || fail "skill command registration failed: $out"
-  assert_contains "$out" "names=fm,alpha,shared,delta" \
-    "only user-invocable skills, de-duplicated by name, may become commands after /fm"
+  assert_contains "$out" "names=fm,alpha,shared,delta,epsilon,zeta,iota" \
+    "only user-only skills, de-duplicated by name in precedence order, may become commands after /fm"
   assert_contains "$out" "shared-desc=Runtime copy of shared." "the .agents/skills copy of a name must win"
-  assert_contains "$out" "delta-desc=Delta is a public skill." "a short description must pass through unchanged"
+  assert_contains "$out" "delta-desc=Delta is a public skill." "the skills copy of a name must beat the global copy"
+  assert_contains "$out" "epsilon-desc=Epsilon is user-only by hiding from the model." \
+    "the first global folder's copy of a name must win"
+  assert_contains "$out" "skill command /shared from global skipped: shadowed by the .agents/skills copy" \
+    "a shadowed global copy must be logged"
   assert_contains "$out" "alpha-desc=Alpha does the first thing the captain asks for when he types the alpha command in Discord. Its…" \
     "a long description must be cut on a word boundary within Discord's limit"
   assert_contains "$out" "skill command /status skipped: name taken by a built-in Hermes command" \
     "a built-in Hermes name must be skipped with a log line"
   assert_contains "$out" "skill command /taken skipped: name taken by a plugin command (other-plugin)" \
     "another plugin's command name must be skipped with a log line"
-  pass "skill commands come from user-invocable frontmatter, skip clashes, and fit Discord's description limit"
+  assert_contains "$out" "skill command /zeta (global) takes the name over from Hermes's own skill; Hermes keeps /skill zeta" \
+    "a name Hermes's own skills also claim must be logged as taken over"
+  assert_contains "$out" "Discord's 100-command cap not checked: Hermes's Discord adapter is not importable" \
+    "an unreadable Discord adapter must be logged rather than assumed under the cap"
+  assert_contains "$out" "skill commands registered 6: /alpha /shared /delta /epsilon /zeta /iota; dropped at Discord's cap 0: none; skipped 2: /status /taken" \
+    "registration must log the registered, dropped, and skipped commands"
+  pass "skill commands come from Firstmate then global frontmatter in precedence order, skip clashes, and log takeovers"
+}
+
+# --- skill commands past Discord's 100-command cap ---------------------------
+#
+# Hermes's Discord adapter lists its native commands, its gateway-available
+# registry commands, then plugin commands in registration order, and keeps one
+# of Discord's 100 slots for /skill. The fixture adapter leaves the skill
+# commands four slots after /fm and another plugin's command.
+
+test_skill_commands_past_discords_cap_are_logged() {
+  local root global hermes out
+  root="$TMP_ROOT/cap-root"
+  global="$TMP_ROOT/cap-global"
+  hermes="$TMP_ROOT/cap-hermes"
+  skill_md "$root" .agents/skills a1 true "First Firstmate skill."
+  skill_md "$root" .agents/skills a2 true "Second Firstmate skill."
+  skill_md "$root" skills b1 true "Public skill."
+  skill_md "$global" . g1 dmi "First global skill."
+  skill_md "$global" . g2 true "Second global skill."
+  skill_md "$global" . g3 dmi "Third global skill."
+  mkdir -p "$hermes/hermes_cli" "$hermes/plugins/platforms/discord"
+  : > "$hermes/hermes_cli/__init__.py"
+  : > "$hermes/plugins/__init__.py"
+  : > "$hermes/plugins/platforms/__init__.py"
+  : > "$hermes/plugins/platforms/discord/__init__.py"
+  cat > "$hermes/hermes_cli/commands.py" <<'PY'
+from types import SimpleNamespace
+# 90 gateway commands, one sharing a native name, plus one CLI-only command.
+COMMAND_REGISTRY = [SimpleNamespace(name="cmd%d" % i, cli_only=False) for i in range(89)]
+COMMAND_REGISTRY += [SimpleNamespace(name="help", cli_only=False), SimpleNamespace(name="clionly", cli_only=True)]
+def _resolve_config_gates():
+    return set()
+def _is_gateway_available(cmd, gates=None):
+    return not cmd.cli_only
+def resolve_command(name):
+    return next((cmd for cmd in COMMAND_REGISTRY if cmd.name == name), None)
+PY
+  printf '_DISCORD_MAX_APP_COMMANDS = 100\n_NATIVE_SLASH_COMMAND_SPECS = (("thread",), ("help",), ("new",), ("stop",))\n' \
+    > "$hermes/plugins/platforms/discord/adapter.py"
+  out=$(FM_ROOT_OVERRIDE="$root" FM_EXT_GLOBAL_SKILL_DIRS="$global" plugin_env "$hermes" 2>&1 <<'PY'
+import logging, sys
+from unittest.mock import Mock
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+sys.path.insert(0, sys.argv[1])
+import skill_commands
+ctx = Mock()
+ctx.manifest.name = "firstmate-comms"
+ctx._manager._plugin_commands = {"fm": {"plugin": "firstmate-comms"}, "other": {"plugin": "other-plugin"}}
+skill_commands.register_skill_commands(ctx)
+print("hermes=" + ",".join(c.args[0] for c in ctx.register_command.call_args_list))
+PY
+  ) || fail "skill command cap registration failed: $out"
+  assert_contains "$out" "hermes=a1,a2,b1,g1,g2,g3" \
+    "a command past the cap must still be registered with Hermes so typed text reaches Firstmate"
+  assert_contains "$out" "skill command /g2 (global) dropped from Discord's command picker: over Discord's 100-command cap" \
+    "the first command past the cap must be logged as dropped"
+  assert_contains "$out" "skill command /g3 (global) dropped from Discord's command picker: over Discord's 100-command cap" \
+    "every command past the cap must be logged as dropped"
+  assert_contains "$out" "skill commands registered 4: /a1 /a2 /b1 /g1; dropped at Discord's cap 2: /g2 /g3; skipped 0: none" \
+    "the summary must split listed commands from those dropped at the cap, global skills last"
+  pass "skill commands past Discord's 100-command cap are logged as dropped, global skills first"
+}
+
+# --- a name Hermes's own skill also claims reaches Firstmate -----------------
+#
+# Drives the installed Hermes gateway's real plugin loader, pre_gateway_dispatch
+# hook, and idle command dispatch (GatewayRunner._hm_dispatch_idle_commands):
+# with a Hermes skill and a global skill both named grill-with-docs, the typed
+# /grill-with-docs must file a Firstmate request and must not be rewritten into
+# Hermes's skill prompt. Only Hermes's registry built-in resolution and canonical
+# dispatch are stood in, because they are about core commands, not this name.
+
+hermes_gateway_python() {
+  local py
+  for py in ${FM_TEST_HERMES_PYTHON:-} "$HOME"/.hermes/installs/*/environments/*/venv/bin/python; do
+    [ -x "$py" ] || continue
+    if HERMES_DISABLE_LAZY_INSTALLS=1 HERMES_HOME="$TMP_ROOT/hermes-probe" \
+      PYTHONPATH="${FM_TEST_HERMES_ROOT:-$HOME/.hermes/hermes-agent}" "$py" -c \
+      'import gateway.run, hermes_cli.plugins, agent.skill_commands' >/dev/null 2>&1; then
+      printf '%s\n' "$py"
+      return 0
+    fi
+  done
+  return 1
+}
+
+test_hermes_dispatches_a_shared_skill_name_to_firstmate() {
+  local py home hermes global out
+  mkdir -p "$TMP_ROOT/hermes-probe"
+  if ! py=$(hermes_gateway_python); then
+    echo "skip: the Hermes takeover case needs the installed Hermes gateway Python (set FM_TEST_HERMES_PYTHON and FM_TEST_HERMES_ROOT)"
+    return 0
+  fi
+  home="$TMP_ROOT/takeover-home"
+  hermes="$TMP_ROOT/takeover-hermes"
+  global="$TMP_ROOT/takeover-global"
+  setup_home "$home"
+  skill_md "$hermes" skills grill-with-docs - "Hermes's own copy of grill-with-docs."
+  skill_md "$global" . grill-with-docs dmi "The global grill-with-docs skill."
+  out=$(cd "$TMP_ROOT" && HERMES_DISABLE_LAZY_INSTALLS=1 HERMES_HOME="$hermes" FM_HOME="$home" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_EXT_GLOBAL_SKILL_DIRS="$global" PLUGIN="$PLUGIN" \
+    GUILD="$GUILD" CHANNEL="$CHANNEL" AUTHOR="$AUTHOR" \
+    PYTHONPATH="${FM_TEST_HERMES_ROOT:-$HOME/.hermes/hermes-agent}" "$py" - 2>&1 <<'PY'
+import asyncio, json, os
+from pathlib import Path
+from types import SimpleNamespace
+from hermes_cli.plugins import get_plugin_manager, get_plugin_command_handler
+from hermes_cli.plugins_manifest import parse_manifest_file
+from hermes_cli.commands import is_gateway_known_command
+from agent.skill_commands import resolve_skill_command_key
+from gateway.config import GatewayConfig, Platform
+from gateway.platforms.event import MessageEvent
+from gateway.run import GatewayRunner
+from gateway.session import SessionSource
+
+manager = get_plugin_manager()
+manager.discover_and_load()
+plugin_dir = Path(os.environ["PLUGIN"])
+manager._load_plugin(parse_manifest_file(plugin_dir / "plugin.yaml", plugin_dir, "user", ""))
+print("hermes-skill=%s" % resolve_skill_command_key("grill-with-docs"))
+print("plugin-command=%s" % (get_plugin_command_handler("grill-with-docs") is not None))
+# The busy path defers every gateway-known command, plugin commands included,
+# to the plugin dispatch instead of rewriting it into a skill turn.
+print("gateway-known=%s" % is_gateway_known_command("grill-with-docs"))
+
+G, C, A = os.environ["GUILD"], os.environ["CHANNEL"], os.environ["AUTHOR"]
+runner = object.__new__(GatewayRunner)
+runner.config = GatewayConfig()
+runner._draining = False
+runner._route_stop_epoch = lambda key: 0
+
+async def resolve(event, source, quick_key):
+    return False, None, event.get_command(), None
+
+async def canonical(event, source, quick_key, name):
+    return False, None
+
+runner._hm_resolve_command = resolve
+runner._hm_dispatch_canonical_command = canonical
+source = SessionSource(platform=Platform.DISCORD, chat_id=C, chat_type="group",
+                       user_id=A, user_name="u", guild_id=G)
+raw = SimpleNamespace(id=744444444444444444, guild_id=int(G), channel_id=int(C),
+                      type=SimpleNamespace(value=2), user=SimpleNamespace(id=int(A)))
+
+async def main():
+    event = await runner._hm_pre_gateway_dispatch_hook(
+        MessageEvent(text="/grill-with-docs hello", source=source, raw_message=raw), source)
+    print("dispatch=%r" % (await runner._hm_dispatch_idle_commands(event, source, "qk"),))
+    print("event-text=%r" % event.text)
+
+asyncio.run(main())
+for record in (Path(os.environ["FM_HOME"]) / "state" / "ext-inbox").glob("*.json"):
+    data = json.loads(record.read_text())
+    print("inbox=%s origin=%s" % (data["text"], data["origin"]))
+PY
+  ) || fail "the real Hermes dispatch run failed: $out"
+  assert_contains "$out" "hermes-skill=/grill-with-docs" "the fixture must give Hermes its own grill-with-docs skill"
+  assert_contains "$out" "plugin-command=True" "the global skill must register as a plugin command"
+  assert_contains "$out" "gateway-known=True" "the busy path must treat the plugin command as a known command"
+  assert_contains "$out" "dispatch=(True, 'Aye, captain - Firstmate has it.')" \
+    "Hermes must dispatch /grill-with-docs to the Firstmate command"
+  assert_contains "$out" "event-text='/grill-with-docs hello'" \
+    "Hermes must not rewrite /grill-with-docs into its own skill prompt"
+  assert_contains "$out" "inbox=/grill-with-docs hello origin=slash" \
+    "/grill-with-docs must file a Firstmate request"
+  pass "the installed Hermes gateway dispatches a name its own skill also claims to Firstmate's intake"
+}
+
+# --- the gateway records the service unit it runs in -------------------------
+#
+# bin/fm-ext-gateway.sh restarts the unit this record names, so the cgroup
+# parse decides which gateway a restart reaches.
+
+test_gateway_records_its_systemd_unit() {
+  local home off out
+  home="$TMP_ROOT/gateway-record"
+  off="$TMP_ROOT/gateway-record-off"
+  setup_home "$home"
+  mkdir -p "$off/config"
+  out=$(OFF="$off" plugin_env "$home" 2>&1 <<'PY'
+import json, os, sys
+from pathlib import Path
+import gateway_unit
+cases = {
+    "user-v2": "0::/user.slice/user-1001.slice/user@1001.service/app.slice/hermes-gateway.service\n",
+    "profile-v2": "0::/user.slice/user-1001.slice/user@1001.service/app.slice/hermes-gateway-fmcomms.service\n",
+    "system-v2": "0::/system.slice/hermes-gateway.service\n",
+    "v1": "12:pids:/user.slice\n1:name=systemd:/user.slice/user-1001.slice/user@1001.service/app.slice/gw.service\n",
+    "manager-only": "0::/user.slice/user-1001.slice/user@1001.service/init.scope\n",
+    "session": "0::/user.slice/user-1001.slice/session-4.scope\n",
+    "none": "",
+}
+for name, text in cases.items():
+    print("%s=%s" % (name, ":".join(gateway_unit.systemd_unit(text))))
+gateway_unit.record_gateway(Path(sys.argv[1]), Path("/profiles/fmcomms"))
+record = json.loads((Path(sys.argv[1]) / "state" / "ext-gateway.json").read_text())
+print("record-pid=%s home=%s" % (record["pid"] == os.getpid(), record["hermes_home"]))
+off = Path(os.environ["OFF"])
+gateway_unit.record_gateway(off, None)
+print("off-written=%s" % (off / "state" / "ext-gateway.json").exists())
+PY
+  ) || fail "gateway record case failed: $out"
+  assert_contains "$out" "user-v2=user:hermes-gateway.service" "a user unit must be recorded with user scope"
+  assert_contains "$out" "profile-v2=user:hermes-gateway-fmcomms.service" "a per-profile unit name must be read, not assumed"
+  assert_contains "$out" "system-v2=system:hermes-gateway.service" "a system unit must be recorded with system scope"
+  assert_contains "$out" "v1=user:gw.service" "a cgroup v1 systemd line must be read"
+  assert_contains "$out" "manager-only=:" "a process in the user manager itself has no gateway unit"
+  assert_contains "$out" "session=:" "a gateway started from a login session has no unit"
+  assert_contains "$out" "none=:" "no cgroup data means no unit"
+  assert_contains "$out" "record-pid=True home=/profiles/fmcomms" "an opted-in home must get the gateway record"
+  assert_contains "$out" "off-written=False" "a home that has not opted in must not get a record"
+  pass "the gateway records its systemd unit, read from its cgroup, only in an opted-in home"
 }
 
 # --- /<skill> text files exactly what /fm /<skill> text files ----------------
@@ -1040,4 +1286,7 @@ test_attachment_only_empty_raw_stays_empty_end_to_end
 test_profile_cache_home_admits_the_profile_cache
 test_skill_commands_come_from_user_invocable_frontmatter
 test_skill_command_files_the_same_request_as_fm
+test_skill_commands_past_discords_cap_are_logged
+test_hermes_dispatches_a_shared_skill_name_to_firstmate
+test_gateway_records_its_systemd_unit
 echo "all fm-ext-plugin-dest tests passed"

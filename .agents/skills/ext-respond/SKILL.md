@@ -192,6 +192,10 @@ Every drained request sorts into one of three cases:
 **For asks without the bounded confirmation described in Decisions with buttons, destructive work still escalates first.**
 Flag those destructive, irreversible, or security-sensitive asks through the normal trusted channel and emit only that it has been flagged.
 
+## Refresh skill commands
+
+When a request asks to refresh skills or skill commands, run `bin/fm-ext-gateway.sh restart`, then emit one `answer` with its outcome, which posts once the gateway is back; the helper's header owns when it restarts or skips, and a restart cuts any Hermes chat that is mid-reply.
+
 ## The reply is public. Treat it as such.
 
 Speak only in outcomes.

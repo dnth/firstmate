@@ -33,7 +33,9 @@ This touches only the firstmate repo and its own worktrees, never anything under
    bin/fm-update.sh
    ```
    It fast-forwards this firstmate repo's default branch from origin, then updates every registered local or remote secondmate home through its placement-specific guarded path.
-   It prints one status line per target (`updated <old>..<new>` / `already current` / `skipped: <reason>`), followed by three action lines that tell you exactly what to do next:
+   When this firstmate repo advanced, it then restarts the local Discord bridge's gateway through `bin/fm-ext-gateway.sh`, so new or changed skills get their Discord commands; that helper's header owns when it restarts and when it skips.
+   A gateway restart cuts any Hermes chat that is mid-reply.
+   It prints one status line per target (`updated <old>..<new>` / `already current` / `skipped: <reason>`), one `gateway:` line (`restarted <unit>`, `skipped: <reason>`, or `restart failed: ...`), followed by three action lines that tell you exactly what to do next:
    - `reread-firstmate: yes|no`
    - `restart-secondmates: fm-<id>...|none`
    - `nudge-secondmates: fm-<id>...|none`
@@ -77,6 +79,7 @@ This touches only the firstmate repo and its own worktrees, never anything under
    Summarize what landed under `AGENTS.md` section 9 without firstmate's internal vocabulary: which parts of the fleet are now on the latest, and which were left as-is and why.
    For example: "Captain, firstmate and both second mates are now on the latest."
    Surface any skipped target whose reason needs the captain's attention - for instance a home with its own un-landed changes (diverged) or local edits (dirty), which were left untouched on purpose.
+   Mention a restarted Discord gateway in one plain clause, and report a failed gateway restart as a failure.
 
 ## Safety
 
@@ -94,3 +97,5 @@ This touches only the firstmate repo and its own worktrees, never anything under
   Backends normally retain the endpoint; OMP secondmates may receive a fresh endpoint, which is revalidated from the replacement metadata before success is reported.
   Restart never forces or discards work.
   A skipped or unprovable target remains on the honest no-restart path.
+- **The Discord gateway restart is the one cut.**
+  It restarts only the gateway the bridge recorded, only when the bridge is on and that gateway is running, and it drops any Hermes chat that is mid-reply; Firstmate replies still waiting to post go out once the gateway is back.

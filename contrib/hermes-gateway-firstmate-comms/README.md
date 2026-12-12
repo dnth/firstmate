@@ -90,15 +90,31 @@ For thread authorization, reply routing, and the exact rules for the channel, re
 
 ## Skill commands
 
-Each user-invocable Firstmate skill also gets its own slash command beside `/fm`, for example `/bearings`, `/cleanup`, `/reflect`, `/stow`, and `/ahoy`.
-At registration the plugin reads the frontmatter of every `.agents/skills/*/SKILL.md` and `skills/*/SKILL.md` in the Firstmate checkout and registers `/<name>` for each skill with `user-invocable: true`; there is no hand-kept list.
-When both folders hold a skill of the same name, the `.agents/skills` copy wins.
+Each user-invocable skill also gets its own slash command beside `/fm`, for example `/bearings`, `/cleanup`, `/reflect`, `/stow`, `/ahoy`, or a global skill such as `/grill-with-docs`.
+At registration the plugin reads the frontmatter of every `SKILL.md` one folder below these places, in this precedence order, and there is no hand-kept list:
+
+1. The Firstmate checkout's `.agents/skills`, registering each skill with `user-invocable: true`.
+2. The Firstmate checkout's `skills`, with the same rule.
+3. The global skill folders, registering each skill with `user-invocable: true` or `disable-model-invocation: true`.
+   `FM_EXT_GLOBAL_SKILL_DIRS` in the gateway environment lists them, separated like `PATH`; unset means `~/.agents/skills`, and an empty value turns global skills off.
+
+When two places hold a skill of the same name, the earlier one wins and the gateway log names the shadowed copy.
 Each command takes optional text, and `/<skill> <text>` files the request `/<skill> <text>` through the same intake, allowlist, authority, and fast acknowledgement as `/fm`, so it is exactly what `/fm /<skill> <text>` would file.
 A command's Discord description is the skill's `description`, cut on a word boundary to Discord's 100-character limit.
-A skill whose name is not a valid Discord command name, or is already taken by a built-in Hermes command, a Discord gateway command such as `/skill` or `/thread`, or another plugin's command, gets no command, and the gateway log names it with `firstmate-comms: skill command /<name> skipped`.
-The commands are read once at registration, so restart the gateway after updating this plugin or adding, removing, or changing a user-invocable skill.
-Discord accepts at most 100 slash commands per bot, and Hermes drops the commands past that cap with a log warning.
-[The destination regression test](../../tests/fm-ext-plugin-dest.test.sh) covers the derived list, the clash skips, the description cut, and the matching inbox records.
+
+Hermes's own agent also registers `/<skill>` commands for the skills in its own skill folders, and many share a name with a global skill.
+Hermes dispatches a plugin's command before its own skill commands, so the Firstmate command wins that name, and Hermes keeps `/skill <name>` for its own agent; the gateway log names each name taken over this way.
+A skill whose name is not a valid Discord command name, or is already taken by a built-in Hermes command such as `/browser` or `/handoff`, a Discord gateway command such as `/skill` or `/thread`, or another plugin's command, gets no command.
+
+Discord accepts at most 100 slash commands per bot.
+Hermes fills them with its own commands first, keeps one for `/skill`, then lists plugin commands in registration order, so skill commands past the cap are dropped from Discord's command picker, global skills first.
+A dropped command still reaches Firstmate as `/fm /<name> <text>`, or as `/<name> <text>` typed in the dedicated channel.
+At registration the gateway log lists each skill command as registered, dropped at the cap, or skipped, with the reason, under `firstmate-comms: skill command`.
+
+The commands are read once at registration, so the gateway must restart after this plugin or any qualifying skill changes.
+`/updatefirstmate` restarts it after Firstmate fast-forwards, and you can ask Firstmate in Discord to refresh skills, for example after editing a global skill; both run `bin/fm-ext-gateway.sh`, whose header owns when it restarts.
+A restart cuts any Hermes chat that is mid-reply.
+[The destination regression test](../../tests/fm-ext-plugin-dest.test.sh) covers the derived list, the precedence, the clash skips, the cap, the description cut, the matching inbox records, and, when the installed Hermes is available, the name takeover through Hermes's real dispatch.
 
 ## Dedicated Firstmate channel
 
@@ -135,6 +151,7 @@ The captain can still reply to a plain-text decision.
 ## How it works
 
 The plugin registers slash command `fm`, one slash command per user-invocable skill (see [Skill commands](#skill-commands)), and the `pre_gateway_dispatch` hook.
+At registration it also records the systemd unit the gateway runs in, read from the gateway process's own cgroup, at `state/ext-gateway.json` in an opted-in Firstmate home, so `bin/fm-ext-gateway.sh` restarts that gateway without a hard-coded unit name.
 Hermes 0.20.x dispatches plugin commands as `handler(user_args)` with no event, so the hook binds each inbound `/fm` or skill command MessageEvent destination task-locally before dispatch and the handler consumes it in the same task.
 Concurrent identical `/fm` texts never share a destination: the binding is task-local, never a shared cache.
 The same hook turns a dedicated-channel message or a reply to a Firstmate post into a request and returns Hermes's skip action for it, so the general agent never answers it as well.
