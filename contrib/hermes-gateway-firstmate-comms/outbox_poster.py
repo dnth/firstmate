@@ -32,7 +32,9 @@ For a request that arrived as an ordinary Discord message (payload origin
 ``final`` reply has posted and ``⚠️`` when any reply fails terminally. A
 reaction is best effort and runs only after the delivery outcome is durable,
 so a failed reaction can neither block nor repeat a reply. A slash-command
-request has no message to react to.
+request has no message to react to, and none to show what was asked or to
+start a topic thread on: ``slash_starter`` posts the command in the channel
+once and the request's topic thread starts on that post.
 Each chunk-progress record keeps the Discord ids Firstmate posted for its
 request, which is how ``firstmate_post_for`` recognises a reply to one of
 Firstmate's own messages.
@@ -878,7 +880,8 @@ def save_thread_record(path: Path, request_id: object, thread_id: str,
                        creator: str = "", title: dict | None = None,
                        open_attempt: bool | None = None,
                        opening_posted: bool | None = None,
-                       preserve_mtime: bool = False) -> None:
+                       preserve_mtime: bool = False,
+                       starter: dict | None = None) -> None:
     """Write one thread record atomically, preserving any prior unset field.
 
     ``creator`` is the provenance that authorises a later rename: ``firstmate``
@@ -889,7 +892,9 @@ def save_thread_record(path: Path, request_id: object, thread_id: str,
     ``topic_name`` is the last title this home gave the thread, by creating
     or renaming it. ``creating_title`` is the title the creating reply
     supplied. ``title`` replaces the thread title reconciler's object whole:
-    its inputs and bookkeeping, owned by ``thread_title``.
+    its inputs and bookkeeping, owned by ``thread_title``. ``starter``
+    replaces the slash starter state whole, owned by ``slash_starter``; an
+    empty dict drops it.
 
     A private state artifact beside the outbox, written with the same guards
     the shell publication helper enforces: a regular single-link file at mode
@@ -902,13 +907,15 @@ def save_thread_record(path: Path, request_id: object, thread_id: str,
     """
     with _THREAD_RECORD_LOCK:
         _merge_thread_record(path, request_id, thread_id, topic_name, creating_title,
-                             creator, title, open_attempt, opening_posted, preserve_mtime)
+                             creator, title, open_attempt, opening_posted, preserve_mtime,
+                             starter)
 
 
 def _merge_thread_record(path: Path, request_id: object, thread_id: str,
                          topic_name: str, creating_title: str, creator: str,
                          title: dict | None, open_attempt: bool | None,
-                         opening_posted: bool | None, preserve_mtime: bool) -> None:
+                         opening_posted: bool | None, preserve_mtime: bool,
+                         starter: dict | None = None) -> None:
     if path.is_symlink():
         raise RuntimeError("thread record is a symlink")
     try:
@@ -922,7 +929,7 @@ def _merge_thread_record(path: Path, request_id: object, thread_id: str,
     prior_creating = prior.get("creating_title") or ""
     prior_creator = prior.get("creator") or ("adopted" if prior.get("adopted") else "")
     record = {"request_id": request_id if request_id is not None else prior_request,
-              "topic_thread_id": thread_id,
+              "topic_thread_id": thread_id or str(prior.get("topic_thread_id") or ""),
               "topic_name": topic_name or prior_name,
               "creating_title": creating_title or prior_creating}
     kept_creator = creator or (prior_creator if isinstance(prior_creator, str) else "")
@@ -935,6 +942,9 @@ def _merge_thread_record(path: Path, request_id: object, thread_id: str,
         record["open_attempt"] = True
     if (opening_posted if opening_posted is not None else prior.get("opening_posted")) is True:
         record["opening_posted"] = True
+    kept_starter = starter if starter is not None else prior.get("starter")
+    if isinstance(kept_starter, dict) and kept_starter:
+        record["starter"] = kept_starter
     body = json.dumps(record)
     prior_stat = path.stat() if preserve_mtime else None
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1014,13 +1024,14 @@ def thread_name_for(payload: dict, home: Path) -> str:
     Firstmate's title on the creating payload wins; otherwise the name is
     re-derived from the request text the intake recorded, never trusted from
     the stored string alone. Anything unusable - no context, no recorded
-    name, an already-threaded request - means no thread is created. A thread
+    name, an already-threaded request - means no thread is created. A
+    top-level slash request is named exactly like a top-level message. A thread
     bin/fm-ext-open.sh opened is named by its context's origin, so its title
     is its only name even when the caller stands in as a message request.
     Once the thread exists, a later title never names it: the title
     reconciler owns its name.
     """
-    if payload.get("origin") not in ("message", "open"):
+    if payload.get("origin") not in ("message", "slash", "open"):
         return ""
     if str(payload.get("thread_id") or "") != str(payload.get("channel_id") or ""):
         return ""
@@ -1150,7 +1161,7 @@ def title_thread_for(payload: dict, thread_id: str, home: Path) -> str:
         return ""
     thread_field = str(payload.get("thread_id") or "")
     if thread_field == str(payload.get("channel_id") or ""):
-        if payload.get("origin") not in ("message", "open"):
+        if payload.get("origin") not in ("message", "slash", "open"):
             return ""
         recorded = load_request_topic(payload, home)
         if not thread_id or recorded.get("topic_thread_id") != thread_id:
@@ -1320,20 +1331,27 @@ def ensure_topic_thread(
     progress: dict,
     home: Path,
     create_thread: ThreadFn | None = None,
+    send: SendFn | None = None,
 ) -> str:
     """Return the thread id this generation must post into.
 
     A partially posted generation keeps its original destination so retries
     cannot split one reply between conversations, even if another generation
     creates a topic thread in the meantime. New generations reuse the
-    request-wide record, or create a thread only for a top-level message in
-    the dedicated channel. Discord error 160004 identifies an existing thread
-    by the source message id, including when concurrent creators race.
+    request-wide record, or create a thread only for a top-level message or
+    slash request in the dedicated channel. A message request's thread starts
+    on its own message; a slash request has none, so its thread starts on the
+    post ``slash_starter`` makes to show the captain's command, and the rest of
+    that post, when it needed more than one message, leads this generation's
+    chunks. Discord error 160004 identifies an existing thread by the source
+    message id, including when concurrent creators race.
     An empty result lets the caller post in place; the caller records this
     generation's destination in chunk progress, while save_request_thread
-    persists the shared destination for later generations.
+    persists the shared destination for later generations. Only the slash
+    starter post raises, for a failure that should retry this generation.
     """
-    if (payload.get("origin") != "message"
+    origin = payload.get("origin")
+    if (origin not in ("message", "slash")
             or str(payload.get("thread_id") or "") != str(payload.get("channel_id") or "")):
         return ""
     if int(progress.get("posted_count") or 0) > 0:
@@ -1346,17 +1364,34 @@ def ensure_topic_thread(
     name = thread_name_for(payload, home)
     if not name:
         return ""
-    creator = create_thread or discord_create_thread
+    parent, shown = payload, []
+    if origin == "slash":
+        starter = slash_starter(payload, home, send)
+        if not starter:
+            return ""
+        parent, shown = dict(payload, message_id=starter["message_id"]), starter["texts"][1:]
+    thread_id = _create_request_thread(payload, parent, name, home,
+                                       create_thread or discord_create_thread)
+    if thread_id and shown:
+        progress["texts"] = shown + list(progress.get("texts") or [])
+        progress["total"] = len(progress["texts"])
+        progress["quiet_chunks"] = len(shown)
+    return thread_id
+
+
+def _create_request_thread(payload: dict, parent: dict, name: str, home: Path,
+                           creator: ThreadFn) -> str:
+    """Start the request's topic thread on ``parent``'s message and record it."""
     creating_title = _title_for(payload)
     # Provenance decides whether the title reconciler may rename this thread:
     # this home created it, or it only adopted a thread that already existed.
     creator_provenance = "firstmate"
     try:
-        receipt = creator(payload, name)
+        receipt = creator(parent, name)
     except DiscordSendError as err:
         if err.api_error.get("code") != 160004:
             return ""
-        thread_id = str(payload.get("message_id") or "")
+        thread_id = str(parent.get("message_id") or "")
         if not _SNOWFLAKE.fullmatch(thread_id):
             return ""
         try:
@@ -1390,6 +1425,106 @@ def ensure_topic_thread(
     except Exception:
         return thread_id
     return thread_id
+
+
+def _recorded_starter(payload: dict, home: Path) -> dict:
+    """The slash starter state kept in this request's thread record, or {}."""
+    path = request_progress_path(payload, home)
+    if path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("request_id") != payload.get("request_id"):
+        return {}
+    starter = data.get("starter")
+    if not isinstance(starter, dict):
+        return {}
+    texts = starter.get("texts")
+    if not (isinstance(texts, list) and texts and all(isinstance(text, str) for text in texts)):
+        return {}
+    return starter
+
+
+def _starter_attempt_limit() -> int:
+    """FM_EXT_MIDDELIVERY_RECOVERY_MAX, the outbox's ambiguous-send budget."""
+    raw = os.environ.get("FM_EXT_MIDDELIVERY_RECOVERY_MAX", "")
+    return int(raw) if raw.isdigit() else 3
+
+
+def slash_starter(payload: dict, home: Path, send: SendFn | None = None) -> dict:
+    """Show a top-level slash request in the channel, posting it at most once.
+
+    A slash command is an interaction, so Discord leaves no message showing
+    what the captain asked and nothing to start a topic thread on. The first
+    reply that needs the thread posts ``<@author>: <invocation>`` - the
+    command exactly as invoked, with mentions silenced - split like a reply.
+    Its first message goes to the channel and the thread starts on it; the
+    caller posts the rest into the thread ahead of its reply.
+
+    Returns {"message_id", "texts"}, or {} when the request recorded no
+    invocation or Discord refused the post, which leaves the reply to post
+    in place. A transient or ambiguous failure raises DiscordSendError so
+    the generation retries; before posting again after an ambiguous outcome
+    the poster looks for the earlier post by its nonce, which Discord also
+    enforces, so the command shows once. Each ambiguous outcome - a send
+    with an unknown result, a failed lookup, or a post with no message id -
+    counts one attempt; after FM_EXT_MIDDELIVERY_RECOVERY_MAX (default 3)
+    the starter is never tried again and {} lets the reply post in place.
+    """
+    starter = _recorded_starter(payload, home)
+    if _SNOWFLAKE.fullmatch(str(starter.get("message_id") or "")):
+        return starter
+    context = _context_for(payload, home)
+    invocation = context.get("invocation")
+    author = str(context.get("author") or "")
+    if not isinstance(invocation, str) or not invocation.strip() or not _SNOWFLAKE.fullmatch(author):
+        return {}
+    attempts = starter.get("attempts")
+    attempts = attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else 0
+    if attempts >= _starter_attempt_limit():
+        return {}
+    path = request_progress_path(payload, home)
+    channel = str(payload.get("channel_id") or "")
+    texts = starter.get("texts") or split_reply(f"<@{author}>: {invocation}", home=home)["texts"]
+    state = {"texts": texts, "attempted_at": starter.get("attempted_at"), "attempts": attempts}
+
+    def ambiguous(detail: str) -> DiscordSendError:
+        save_thread_record(path, payload.get("request_id"), "",
+                           starter=dict(state, attempts=attempts + 1))
+        return DiscordSendError("ambiguous", detail)
+
+    nonce = hashlib.sha256(f"{payload['slug']}:starter".encode()).hexdigest()[:25]
+    post = {"request_id": payload.get("request_id"), "slug": payload.get("slug"),
+            "guild_id": payload.get("guild_id"), "channel_id": channel, "thread_id": channel,
+            "text": texts[0], "nonce": nonce, "quiet": True}
+    found = None
+    if starter.get("attempted_at"):
+        try:
+            found = recover_pending_message(post, {"nonce": nonce, "text": texts[0], "names": [],
+                                                   "attempted_at": _epoch(starter["attempted_at"])})
+        except Exception as err:
+            raise ambiguous(f"could not look for the earlier starter post: {err}") from err
+    if found is None:
+        state["attempted_at"] = time.time()
+        save_thread_record(path, payload.get("request_id"), "", starter=state)
+        try:
+            found = (send or discord_send)(post)
+        except Exception as err:
+            outcome = classify_send_failure(err)
+            if outcome == "ambiguous":
+                raise ambiguous(f"slash starter post: {err}") from err
+            save_thread_record(path, payload.get("request_id"), "", starter={})
+            if outcome == "transient":
+                raise DiscordSendError("transient", f"slash starter post: {err}") from err
+            return {}
+    message_id = _message_id(found) if isinstance(found, dict) else ""
+    if not _SNOWFLAKE.fullmatch(message_id):
+        raise ambiguous("slash starter post returned no message id")
+    starter = {"texts": texts, "message_id": message_id}
+    save_thread_record(path, payload.get("request_id"), "", starter=starter)
+    return starter
 
 
 def ensure_open_thread(
@@ -1457,7 +1592,9 @@ def discord_send(payload: dict) -> dict:
 
     A chunk carrying ``files`` (loaded by ``load_media_uploads``) posts as one
     multipart message: the text and buttons in ``payload_json`` and each file
-    as ``files[n]`` under its generic staged name.
+    as ``files[n]`` under its generic staged name. A ``quiet`` payload, the
+    post that shows a slash command, parses no mentions, so echoing the
+    captain's words never pings anyone.
     """
     token = _bot_token()
     if not token:
@@ -1466,6 +1603,8 @@ def discord_send(payload: dict) -> dict:
     message = {"content": payload["text"]}
     if payload.get("nonce"):
         message.update(nonce=payload["nonce"], enforce_nonce=True)
+    if payload.get("quiet"):
+        message["allowed_mentions"] = {"parse": []}
     decision = payload.get("decision")
     last_chunk = int(payload.get("chunk_index") or 0) + 1 >= int(payload.get("chunk_count") or 1)
     buttons = (isinstance(decision, dict) and bool(decision.get("options"))
@@ -1983,7 +2122,20 @@ def deliver_one(
                 return fail_status if fail_status == "already-receipted" else "terminal-failed"
             return "mid-delivery"
     else:
-        thread_id = ensure_topic_thread(payload, progress, home, create_thread)
+        try:
+            thread_id = ensure_topic_thread(payload, progress, home, create_thread, sender)
+        except DiscordSendError:
+            # A slash request's starter post failed before any chunk of this
+            # reply posted; its own record keeps what finds an earlier
+            # attempt, so this generation simply retries.
+            if stored:
+                release_inflight(payload, home=home)
+                return "failed"
+            abort_status = abort_delivery(payload, home=home)
+            return abort_status if abort_status == "already-receipted" else "failed"
+        # The rest of a slash starter that needed more than one message now
+        # leads this reply's chunks.
+        chunks = progress["texts"]
     progress["topic_thread_id"] = thread_id
     write_progress(payload, progress, home)
     start = int(progress.get("posted_count") or 0)
@@ -2031,6 +2183,8 @@ def deliver_one(
                     and not text.endswith(MEDIA_FAILED_NOTE):
                 text = f"{text}\n\n{MEDIA_FAILED_NOTE}"
             chunk = _chunk_payload(send_payload, text, index, len(chunks))
+            if index < int(progress.get("quiet_chunks") or 0):
+                chunk["quiet"] = True
             if attaching:
                 chunk["files"] = uploads
                 media_state["attempts"] = int(media_state.get("attempts") or 0) + 1
@@ -2068,10 +2222,12 @@ def deliver_one(
                     progress["inflight"] = None
                     write_progress(payload, progress, home)
                     # Abort deletes progress, which would reset the media
-                    # upload count; once an upload was tried, keep progress and
-                    # resume like a later-chunk failure so the one retry holds.
+                    # upload count and drop the rest of a long slash command
+                    # that only the creating generation carries; in either
+                    # case keep progress and resume like a later-chunk failure.
                     uploads_tried = int((progress.get("media") or {}).get("attempts") or 0) > 0
-                    if int(progress.get("posted_count") or 0) == 0 and not uploads_tried:
+                    starter_rest = int(progress.get("quiet_chunks") or 0) > 0
+                    if int(progress.get("posted_count") or 0) == 0 and not uploads_tried and not starter_rest:
                         abort_status = abort_delivery(payload, home=home)
                         if abort_status == "already-receipted":
                             return abort_status

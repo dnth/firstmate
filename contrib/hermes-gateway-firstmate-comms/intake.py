@@ -492,7 +492,8 @@ def handle_fm_command(raw_args: str, context: dict | None = None) -> str:
     pre_gateway_dispatch hook in the same task; an explicit context dict
     still wins when a caller (or a newer Hermes) passes a valid one.
     """
-    return _command_intake(fm_request_text(raw_args), context)
+    request_text = fm_request_text(raw_args)
+    return _command_intake(request_text, context, f"/fm {request_text}".rstrip())
 
 
 def handle_skill_command(skill: str, raw_args: str, context: dict | None = None) -> str:
@@ -500,11 +501,15 @@ def handle_skill_command(skill: str, raw_args: str, context: dict | None = None)
     ``/<skill> <text>`` files the request text ``/<skill> <text>``, exactly what
     ``/fm /<skill> <text>`` files, through the same intake as /fm.
     """
-    return _command_intake(f"/{skill} {(raw_args or '').strip()}".rstrip(), context)
+    request_text = f"/{skill} {(raw_args or '').strip()}".rstrip()
+    return _command_intake(request_text, context, request_text)
 
 
-def _command_intake(request_text: str, context: dict | None) -> str:
-    """The one slash-command intake shared by /fm and every skill command."""
+def _command_intake(request_text: str, context: dict | None, invocation: str) -> str:
+    """The one slash-command intake shared by /fm and every skill command.
+    ``invocation`` is the command as the captain invoked it, which the poster
+    shows in the channel because an interaction leaves no message there.
+    """
     dest = resolve_destination(request_text, context)
     if not destination_valid(dest):
         try:
@@ -519,7 +524,8 @@ def _command_intake(request_text: str, context: dict | None) -> str:
     if not request_text:
         return "Aye. Use `/fm` followed by the order you want Firstmate to take."
     try:
-        code = _run_intake(home, dest, request_text, lookup=thread_lookup(dest, home))
+        code = _run_intake(home, dest, request_text, lookup=thread_lookup(dest, home),
+                           invocation=invocation)
     except Exception:
         return "Firstmate could not record that request locally. Try again from this thread."
     if code == INTAKE_REFUSED:
@@ -567,6 +573,7 @@ def _run_intake(
     media_urls: list[str] | None = None,
     media_types: list[str] | None = None,
     lookup=None,
+    invocation: str = "",
 ) -> int:
     """Run bin/fm-ext-intake.sh once for one request and return its exit code.
 
@@ -575,6 +582,7 @@ def _run_intake(
     of the intake script's own allowlist admitted the request, so a refused
     author's message never causes a Discord read, and its result becomes the
     intake script's --thread-name, --project, and --history-file.
+    ``invocation`` becomes --invocation-file for a slash request.
     """
     intake = firstmate_root() / "bin" / "fm-ext-intake.sh"
     secret = secret_path(home)
@@ -616,6 +624,9 @@ def _run_intake(
             manifest = _write_manifest(entries)
             temp_paths.append(manifest)
             args += ["--attachment-manifest", manifest]
+        if invocation and origin == "slash":
+            temp_paths.append(_write_temp(invocation))
+            args += ["--invocation-file", temp_paths[-1]]
         if lookup is not None:
             checked = subprocess.run(
                 args + ["--check-only"], check=False, env=env, capture_output=True, text=True,

@@ -68,16 +68,23 @@ write_text() {
   printf '%s' "$*" > "$file"
 }
 
+# intake_as <home> <text> <message> <thread> <origin> [invocation]: one request
+# through the real intake; a slash request may carry its command as invoked.
 intake_as() {
-  local home=$1 text=$2 message=$3 thread=$4 origin=$5 textfile
+  local home=$1 text=$2 message=$3 thread=$4 origin=$5 invocation=${6:-} textfile
+  local extra=()
   textfile="$home/text-$message.txt"
   write_text "$textfile" "$text"
+  if [ -n "$invocation" ]; then
+    write_text "$home/invocation-$message.txt" "$invocation"
+    extra=(--invocation-file "$home/invocation-$message.txt")
+  fi
   home_env "$home" "$INTAKE" \
     --request-id "discord:${GUILD}:${CHANNEL}:${thread}:${message}" \
     --guild-id "$GUILD" --channel-id "$CHANNEL" --thread-id "$thread" \
     --message-id "$message" --author "$AUTHOR" \
     --secret-file "$home/config/ext-secret" \
-    --text-file "$textfile" --origin "$origin"
+    --text-file "$textfile" --origin "$origin" "${extra[@]}"
 }
 
 slug_of() {
@@ -397,6 +404,8 @@ test_1_top_level_replies_share_one_thread() {
   [ "$creates" = 1 ] || fail "one request must create exactly one thread, got $creates"
   [ "$(printf '%s\n' "$out" | grep -c '^posted-to=777777777777777777 ')" = 4 ] \
     || fail "every later reply for the request must post into the same thread: $out"
+  [ "$(printf '%s\n' "$out" | grep -c "^posted-to=$CHANNEL ")" = 0 ] \
+    || fail "a message request's thread starts on its own message, so nothing posts in the channel: $out"
   # Work linked to the request after the inbox is gone keeps the same thread.
   rm -f "$home/state/ext-inbox/$slug.json"
   fm_write_meta "$home/state/ship-login.meta" "window=firstmate:fm-ship-login" "harness=echo" "kind=ship"
@@ -412,13 +421,14 @@ test_1_top_level_replies_share_one_thread() {
   pass "1 a top-level request gets its replies in one new thread"
 }
 
-# --- 2. in-thread requests stay put; /fm keeps its current behaviour --------
+# --- 2. in-thread requests stay put, slash commands included ----------------
 #
 # A request that arrives inside a thread is answered in that thread with no
-# thread create. A /fm slash request keeps working: its replies post to its
-# originating thread, which is the channel for a top-level interaction.
+# thread create, whether it was a message or a slash command, and a slash
+# command there shows no starter post: the thread already holds the
+# conversation.
 
-test_2_in_thread_stays_and_slash_keeps_working() {
+test_2_in_thread_requests_stay_put() {
   local home slug out rid2 slug2
   home="$TMP_ROOT/c2"
   setup_home "$home"
@@ -434,19 +444,241 @@ test_2_in_thread_stays_and_slash_keeps_working() {
     "an in-thread request must be answered in that thread"
   [ "$(printf '%s\n' "$out" | grep -c '^thread-create=')" = 0 ] \
     || fail "an in-thread request must not create a thread: $out"
-  rid2="discord:${GUILD}:${CHANNEL}:${CHANNEL}:666666666666666666"
-  slug2=$(intake_as "$home" "status please" 666666666666666666 "$CHANNEL" slash)
-  [ "$(jq -r 'has("topic")' "$home/state/ext-context/$slug2.json")" = false ] \
-    || fail "a slash request records no topic name"
-  write_text "$home/slash.txt" "Aye, all shipshape."
-  emit_reply "$home" --request-id "$rid2" --kind answer --generation 1 --thread-state none \
-    --text-file "$home/slash.txt" >/dev/null
+  rid2="discord:${GUILD}:${CHANNEL}:${THREAD}:666666666666666666"
+  slug2=$(intake_as "$home" "/retro status please" 666666666666666666 "$THREAD" slash "/retro status please")
+  [ "$(jq -r 'has("topic") or has("invocation")' "$home/state/ext-context/$slug2.json")" = false ] \
+    || fail "an in-thread slash request records no topic name and no starter text"
+  emit_as "$home" "$rid2" answer 1 "Aye, all shipshape." >/dev/null \
+    || fail "an in-thread slash reply needs no creating title"
   out=$(deliver "$home" '{"kind":"thread","request":"'"$rid2"'","thread_id":"888888888888888888"}')
-  assert_contains "$out" "posted-to=$CHANNEL Aye, all shipshape." \
-    "a slash request must keep working with its reply in its thread"
+  [ "$(printf '%s\n' "$out" | grep -c '^posted-to=')" = 1 ] \
+    || fail "an in-thread slash request must post only its reply: $out"
+  assert_contains "$out" "posted-to=$THREAD Aye, all shipshape." \
+    "an in-thread slash request must keep answering in its thread"
   [ "$(printf '%s\n' "$out" | grep -c '^thread-create=')" = 0 ] \
-    || fail "a slash request must not attempt thread creation: $out"
-  pass "2 an in-thread request stays put and /fm keeps working"
+    || fail "an in-thread slash request must not create a thread: $out"
+  pass "2 in-thread requests, slash commands included, stay in their thread"
+}
+
+# --- 2b. a top-level slash command gets its question shown and its thread ---
+#
+# A slash command is an interaction: Discord leaves no message showing what
+# was asked and none to start a thread on. Its first reply shows the command
+# as invoked, attributed to the captain with mentions silenced, then starts the
+# topic thread on that post, named like a message request's; every ack,
+# answer, followup, and decision post then lands in that thread.
+
+test_2b_top_level_slash_shows_its_command_and_gets_a_thread() {
+  local home slug rid text out record starter bodies
+  home="$TMP_ROOT/c2b"
+  setup_home "$home"
+  rid="discord:${GUILD}:${CHANNEL}:${CHANNEL}:666666666666666666"
+  text="/retro ever since we implemented idf the search feels the same, ask <@999999999999999999>"
+  slug=$(intake_as "$home" "$text" 666666666666666666 "$CHANNEL" slash "$text")
+  record="$home/state/ext-outbox/$slug.thread.json"
+  jq -e --arg t "$text" '.invocation == $t and (.topic | startswith("/retro ever since"))' \
+    "$home/state/ext-context/$slug.json" >/dev/null \
+    || fail "a top-level slash request must record its topic and its command as invoked: $(cat "$home/state/ext-context/$slug.json")"
+  write_text "$home/ack.txt" "On it."
+  if home_env "$home" "$EMIT" --request-id "$rid" --kind ack --generation 1 \
+    --text-file "$home/ack.txt" >/dev/null 2>&1; then
+    fail "emit must require a title on the reply that creates a slash request's thread"
+  fi
+  emit_as "$home" "$rid" ack 1 "On it." "InfoConnect · IDF retro" >/dev/null || fail "emit refused the titled ack"
+  emit_as "$home" "$rid" answer 1 "Partly agree." >/dev/null || fail "emit refused the answer"
+  emit_as "$home" "$rid" followup 1 "Retro started." >/dev/null || fail "emit refused the followup"
+  open_decision_key "$home" north
+  emit_decision_post "$home" "$rid" 2 north
+  out=$(deliver "$home" '{"kind":"thread","request":"'"$rid"'","thread_id":"777777777777777777"}' \
+    '{"kind":"discord-http"}')
+  starter=$(jq -r '.starter.message_id' "$record")
+  [ "$(printf '%s\n' "$out" | grep '^posted-to=' | head -1)" = "posted-to=$CHANNEL <@$AUTHOR>: $text" ] \
+    || fail "the first post must show the captain's command verbatim in the channel: $out"
+  [ "$(printf '%s\n' "$out" | grep -c "^posted-to=$CHANNEL ")" = 1 ] \
+    || fail "only the shown command may post in the channel itself: $out"
+  assert_contains "$out" "thread-create=$CHANNEL/$starter/InfoConnect · IDF retro" \
+    "the thread must start on the shown command with the creating title"
+  [ "$(printf '%s\n' "$out" | grep -c '^thread-create=')" = 1 ] \
+    || fail "one slash request must create exactly one thread: $out"
+  [ "$(printf '%s\n' "$out" | grep -c '^posted-to=777777777777777777 ')" = 4 ] \
+    || fail "the ack, answer, followup, and decision post must all land in the thread: $out"
+  assert_contains "$out" "posted-to=777777777777777777 Which way should it go?" \
+    "the decision post must land in the thread"
+  bodies=$(sed -n 's/^discord-post=//p' <<<"$out")
+  jq -se --arg c "<@$AUTHOR>: $text" '.[0].content == $c and .[0].allowed_mentions.parse == []
+    and all(.[1:][]; has("allowed_mentions") | not)' <<<"$bodies" >/dev/null \
+    || fail "the shown command must ping nobody while replies keep their mentions: $bodies"
+  jq -e '.topic_thread_id == "777777777777777777" and .creator == "firstmate"' "$record" >/dev/null \
+    || fail "the slash request's thread must be recorded as this home's: $(cat "$record")"
+  emit_as "$home" "$rid" final 1 "Landed." >/dev/null || fail "emit refused the final"
+  out=$(deliver "$home" '{"kind":"thread","request":"'"$rid"'","thread_id":"777777777777777777"}')
+  [ "$(printf '%s\n' "$out" | grep '^posted-to=')" = "posted-to=777777777777777777 Landed." ] \
+    || fail "a later reply must reuse the thread without showing the command again: $out"
+  pass "2b a top-level slash command shows its command and gets one thread"
+}
+
+# --- 2c. a long slash command shows in full ahead of the reply --------------
+#
+# A command too long for one Discord message starts the thread on its first
+# part; the rest posts into the thread, still pinging nobody, before the reply.
+
+test_2c_long_slash_command_shows_in_full_before_the_reply() {
+  local home slug rid text out posts
+  home="$TMP_ROOT/c2c"
+  setup_home "$home"
+  rid="discord:${GUILD}:${CHANNEL}:${CHANNEL}:676767676767676767"
+  text="/fm $(printf 'word%.0s ' $(seq 1 700))end"
+  slug=$(intake_as "$home" "${text#/fm }" 676767676767676767 "$CHANNEL" slash "$text")
+  emit_as "$home" "$rid" answer 1 "Read it all." "Firstmate · long ask" >/dev/null || fail "emit refused the answer"
+  out=$(deliver "$home" '{"kind":"thread","request":"'"$rid"'","thread_id":"777777777777777777"}' \
+    '{"kind":"discord-http"}')
+  posts=$(printf '%s\n' "$out" | sed -n 's/^discord-post=//p' | jq -s '.')
+  jq -e --arg whole "<@$AUTHOR>: $text" '
+    def words: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
+    ([.[:-1][].content] | join("\n")) as $shown
+    | length > 2
+      and ($shown | words) == ($whole | words)
+      and all(.[:-1][]; .allowed_mentions.parse == [])
+      and .[-1].content == "Read it all."' <<<"$posts" >/dev/null \
+    || fail "every part of the command must show, silenced, before the reply: $posts"
+  [ "$(printf '%s\n' "$out" | grep -c "^posted-to=$CHANNEL ")" = 1 ] \
+    || fail "only the first part may post in the channel: $out"
+  [ "$(printf '%s\n' "$out" | grep -c '^thread-create=')" = 1 ] \
+    || fail "a long command must still create one thread: $out"
+  [ -n "$slug" ] || fail "the long slash request must be filed"
+  pass "2c a long slash command shows in full ahead of the reply"
+}
+
+# --- 2d. a failed command post retries, never doubles, and never blocks ------
+#
+# A temporary refusal posts nothing and retries the reply; a post with an
+# unknown outcome is found again by its nonce instead of posted twice; a
+# permanent refusal posts the reply in place; and unknown outcomes stop after
+# FM_EXT_MIDDELIVERY_RECOVERY_MAX (default 3) tries, posting the reply in place.
+
+test_2d_slash_command_post_failures_retry_once_and_fall_back() {
+  local home message case_name slugs=()
+  home="$TMP_ROOT/c2d"
+  setup_home "$home"
+  for message in 680000000000000001 680000000000000002 680000000000000003 680000000000000004; do
+    slugs+=("$(intake_as "$home" "check the ${message: -1} lane" "$message" "$CHANNEL" slash "/fm check the ${message: -1} lane")")
+    emit_as "$home" "discord:${GUILD}:${CHANNEL}:${CHANNEL}:$message" answer 1 "Lane checked." \
+      "Firstmate · lane ${message: -1}" >/dev/null || fail "emit refused the slash answer"
+  done
+  for case_name in transient ambiguous permanent unbounded; do
+    if ! home_env "$home" env -u FM_EXT_MIDDELIVERY_RECOVERY_MAX PYTHONPATH="$PLUGIN" "$PYTHON_BIN" - \
+      "$home" "$case_name" "${slugs[@]}" <<'PY'
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+import outbox_poster as poster
+home, case = Path(sys.argv[1]), sys.argv[2]
+slug = dict(zip(["transient", "ambiguous", "permanent", "unbounded"], sys.argv[3:]))[case]
+path = home / "state/ext-outbox" / f"{slug}.answer.1.json"
+payload = json.loads(path.read_text())
+channel, author = payload["channel_id"], "555555555555555555"
+starters, replies, creates, lookups = [], [], [], []
+failures = {"transient": [poster.DiscordSendError("transient", "discord HTTP 500", 500)],
+            "ambiguous": [TimeoutError("timed out")],
+            "permanent": [poster.DiscordSendError("permanent", "discord HTTP 403", 403)],
+            "unbounded": [TimeoutError("timed out")]}[case]
+def send(post):
+    if post["text"].startswith(f"<@{author}>: "):
+        starters.append(post)
+        if failures:
+            raise failures.pop(0)
+        return {"discord_message_id": "880000000000000001"}
+    replies.append((post["thread_id"], post["text"]))
+    return {"discord_message_id": "880000000000000099"}
+def create(parent, name):
+    creates.append(parent["message_id"])
+    return {"thread_id": "990000000000000001"}
+def recover(post, pending):
+    lookups.append(pending["nonce"])
+    if case == "unbounded":
+        raise RuntimeError("discord HTTP 403 reading history")
+    return {"discord_message_id": "880000000000000007"}
+def deliver():
+    with patch.object(poster, "recover_pending_message", recover):
+        return poster.deliver_one(path, send=send, home=home, create_thread=create)
+record = poster.request_progress_path(payload, home)
+def starter_state():
+    return json.loads(record.read_text()).get("starter") if record.exists() else None
+if case == "transient":
+    assert deliver() == "failed" and replies == [] and creates == [], (replies, creates)
+    assert deliver() == "sent"
+    assert len(starters) == 2 and creates == ["880000000000000001"], (starters, creates)
+    assert replies == [("990000000000000001", "Lane checked.")], replies
+    assert lookups == [], "a refused post has no earlier post to look for"
+elif case == "ambiguous":
+    assert deliver() == "failed" and replies == [] and creates == []
+    assert deliver() == "sent"
+    assert len(starters) == 1, "an unknown outcome must not post the command twice"
+    assert len(lookups) == 1 and creates == ["880000000000000007"], (lookups, creates)
+    assert replies == [("990000000000000001", "Lane checked.")], replies
+elif case == "permanent":
+    assert deliver() == "sent"
+    assert len(starters) == 1 and creates == []
+    assert replies == [(channel, "Lane checked.")], replies
+    assert not starter_state(), starter_state()
+else:
+    results = [deliver() for _ in range(4)]
+    assert results == ["failed", "failed", "failed", "sent"], results
+    assert len(starters) == 1, "a failed lookup must never resend the command"
+    assert len(lookups) == 2 and creates == [], (lookups, creates)
+    assert replies == [(channel, "Lane checked.")], replies
+    assert starter_state()["attempts"] == 3, starter_state()
+PY
+    then fail "2d slash command post $case_name failure did not behave as documented"
+    fi
+  done
+  pass "2d a failed command post retries, never doubles, and never blocks the reply"
+}
+
+# --- 2e. the rest of a long command survives a temporary refusal ------------
+#
+# When the first continuation part of a long command is refused temporarily,
+# the retry still posts every remaining part, once and silenced, in the thread
+# ahead of the reply, and no second thread is created.
+
+test_2e_long_slash_command_rest_survives_a_temporary_refusal() {
+  local home slug message=690000000000000001 text
+  home="$TMP_ROOT/c2e"
+  setup_home "$home"
+  text="/fm $(printf 'word%.0s ' $(seq 1 700))end"
+  slug=$(intake_as "$home" "${text#/fm }" "$message" "$CHANNEL" slash "$text")
+  emit_as "$home" "discord:${GUILD}:${CHANNEL}:${CHANNEL}:$message" answer 1 "Read it all." \
+    "Firstmate · long ask" >/dev/null || fail "emit refused the answer"
+  if ! home_env "$home" env PYTHONPATH="$PLUGIN" "$PYTHON_BIN" - "$home" "$slug" "<@$AUTHOR>: $text" <<'PY'
+import json, re, sys
+from pathlib import Path
+import outbox_poster as poster
+home, slug, whole = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+path = home / "state/ext-outbox" / f"{slug}.answer.1.json"
+channel = json.loads(path.read_text())["channel_id"]
+posts, creates, refused = [], [], []
+def send(post):
+    if post["thread_id"] != channel and not refused:
+        refused.append(post["text"])
+        raise poster.DiscordSendError("transient", "discord HTTP 503", 503)
+    posts.append(post)
+    return {"discord_message_id": str(880000000000000001 + len(posts))}
+def create(parent, name):
+    creates.append(parent["message_id"])
+    return {"thread_id": "990000000000000001"}
+assert poster.deliver_one(path, send=send, home=home, create_thread=create) == "failed"
+assert poster.deliver_one(path, send=send, home=home, create_thread=create) == "sent"
+words = lambda value: re.sub(r"\s+", " ", value).strip()
+assert len(creates) == 1, creates
+assert posts[0]["thread_id"] == channel and posts[0]["quiet"], posts[0]
+assert all(post["thread_id"] == "990000000000000001" for post in posts[1:]), posts
+assert all(post.get("quiet") for post in posts[:-1]) and not posts[-1].get("quiet"), posts
+assert posts[-1]["text"] == "Read it all.", posts[-1]
+assert len(posts) > 2 and words(" ".join(post["text"] for post in posts[:-1])) == words(whole), posts
+PY
+  then fail "the rest of a long command must post once, in the thread, after a temporary refusal"
+  fi
+  pass "2e the rest of a long slash command survives a temporary refusal"
 }
 
 # --- 3. thread-create failure posts in place without loss or duplication -----
@@ -692,8 +924,6 @@ record = poster.request_progress_path(payload, home)
 assert record.stat().st_mode & 0o777 == 0o600
 assert record.stat().st_nlink == 1
 assert not list(record.parent.glob("fm-ext-thread.*"))
-payload["origin"] = "slash"
-assert poster.ensure_topic_thread(payload, {"posted_count": 0}, home, create) == ""
 PY
 then fail "partial replies stay put and thread records publish locally"
 fi
@@ -930,10 +1160,7 @@ poster.save_request_thread(base, "777777777777777777", home, topic_name="ship th
     creator="firstmate")
 assert apply_reply(base, "777777777777777777", home, rename_thread=boom) == "failed"
 assert calls == ["✅ ship the login fix"]
-slash = dict(base, origin="slash")
 calls.clear()
-assert apply_reply(slash, "777777777777777777", home, rename_thread=boom) == "skipped"
-assert calls == []
 foreign = dict(base, thread_id="999999999999999999")
 assert apply_reply(foreign, "999999999999999999", home, rename_thread=boom) == "skipped"
 assert calls == []
@@ -2146,8 +2373,7 @@ for read in (lambda _: "", unreadable):
     assert calls == [], calls
 for guarded in (dict(base, thread_retitle="InfoConnect · ledger import", thread_id="444444444444444444"),
                 dict(base, thread_retitle="InfoConnect · ledger import", channel_id="555555555555555555",
-                     thread_id="555555555555555555"),
-                dict(base, thread_retitle="InfoConnect · ledger import", origin="slash")):
+                     thread_id="555555555555555555")):
     calls.clear()
     apply_reply(guarded, "", home, rename_thread=rename)
     assert calls == [], guarded
@@ -2542,7 +2768,11 @@ Reply with the number."
 }
 
 test_1_top_level_replies_share_one_thread
-test_2_in_thread_stays_and_slash_keeps_working
+test_2_in_thread_requests_stay_put
+test_2b_top_level_slash_shows_its_command_and_gets_a_thread
+test_2c_long_slash_command_shows_in_full_before_the_reply
+test_2d_slash_command_post_failures_retry_once_and_fall_back
+test_2e_long_slash_command_rest_survives_a_temporary_refusal
 test_3_thread_failure_falls_back_without_loss
 test_4_topic_names_bounded_and_threads_admit_nobody
 test_5_thread_record_expires_with_retention
