@@ -1450,6 +1450,31 @@ test_relaunch_without_delivery_identity_writes_none() {
   pass "fm-spawn --relaunch: a task not yet registered gains no empty delivery records"
 }
 
+# A relaunch reuses the recorded launch, so the fresh-spawn dispatch binding
+# never refuses it, even when the task's record now selects something else, and
+# the binding's audit records ride into the replacement metadata.
+test_relaunch_skips_dispatch_binding_and_keeps_its_records() {
+  local rec id selection='{"profile":{"harness":"omp","model":"openai-codex/gpt-5.6-luna"},"provider":"codex","spendPriority":0.3,"adjustment":"offpeak=x2"}'
+  id=$(case_id dispatch-carry)
+  rec=$(make_case dispatch-carry "$id" pool)
+  read_case "$rec"
+  write_pool_state "$CASE_DIR" "$WT_DIR" "fm-$id"
+  write_slot_marker "$SLOT_DIR" "$id" "$HOME_DIR"
+  write_meta "$HOME_DIR/state/$id.meta" "$id" tmux "$WT_DIR" "$PROJ_DIR"
+  printf 'dispatch_selection=%s\ndispatch_override=captain asked for luna\n' "$selection" >> "$HOME_DIR/state/$id.meta"
+  printf '%s\n' '{"rules":[{"when":"any","use":{"harness":"claude","model":"opus"}}]}' > "$HOME_DIR/config/crew-dispatch.json"
+  printf '%s\n' "{\"task\":\"$id\",\"status\":\"clear\",\"profile\":{\"harness\":\"claude\",\"model\":\"opus\",\"effort\":null,\"prewalk_into\":null},\"selection\":{}}" \
+    > "$HOME_DIR/data/$id/dispatch-resolution.json"
+  create_prior_artifacts "$HOME_DIR/state" "$id"
+  : > "$CASE_DIR/fake/tmux-state/ses-$id.windows"
+
+  run_spawn "$CASE_DIR" "$HOME_DIR" "$id"
+  expect_code 0 "$SPAWN_STATUS" "relaunch under a conflicting clear record should succeed; got: $SPAWN_OUT"
+  assert_equals "$selection" "$(sed -n 's/^dispatch_selection=//p' "$HOME_DIR/state/$id.meta")" "relaunch dropped the recorded dispatch selection"
+  assert_equals 'captain asked for luna' "$(sed -n 's/^dispatch_override=//p' "$HOME_DIR/state/$id.meta")" "relaunch dropped the recorded override reason"
+  pass "fm-spawn --relaunch: skips the dispatch binding and carries its selection and override records"
+}
+
 # --- retired incarnation's busy generation -----------------------------------
 # A stopped incarnation's busy wiring is retired with it. The task record's
 # busy_gen= line names the generation a later steer resolves, so a line left
@@ -1584,6 +1609,7 @@ test_tmux_gone_relaunch_recreates_in_worktree
 test_relaunch_skips_duplicate_brief_guard
 test_relaunch_preserves_delivery_identity_mid_handoff
 test_relaunch_without_delivery_identity_writes_none
+test_relaunch_skips_dispatch_binding_and_keeps_its_records
 test_control_relaunch_retires_recorded_busy_gen
 test_control_exit_retries_busy_retirement stopped
 test_control_exit_retries_busy_retirement closed

@@ -521,6 +521,23 @@ enable_dispatch_profile() {
     > "$home/config/crew-dispatch.json"
 }
 
+# Writes the task record bin/fm-dispatch-resolve.sh leaves in data/<id>/ (its
+# documented shape: task, status, the bound profile axes with null for an unset
+# axis, and the chosen candidate's evidence as selection).
+record_dispatch() {  # <home> <id> <status> [<harness> <model> <effort> <prewalk_into> [<selection json>]]
+  local home=$1 id=$2 status=$3
+  mkdir -p "$home/data/$id"
+  jq -cn --arg id "$id" --arg status "$status" --arg h "${4:-}" --arg m "${5:-}" --arg e "${6:-}" --arg p "${7:-}" \
+    --argjson selection "${8:-null}" '
+    def opt: if . == "" then null else . end;
+    if $status == "clear" then
+      {task: $id, status: $status,
+       profile: {harness: $h, model: ($m | opt), effort: ($e | opt), prewalk_into: ($p | opt)},
+       selection: ($selection // {profile: {harness: $h, model: ($m | opt)}, provider: $h, eligible: true, reason: "ok"})}
+    else {task: $id, status: $status, profile: null, selection: null} end' \
+    > "$home/data/$id/dispatch-resolution.json"
+}
+
 make_seeded_secondmate_home() {
   local home=$1 id=$2
   mkdir -p "$home/bin" "$home/data"
@@ -903,6 +920,146 @@ test_active_dispatch_profile_allows_raw_launch_command() {
   launch=$(cat "$LAUNCH_LOG")
   assert_contains "$launch" "/usr/bin/env $RAW_DIRECT_TRUE --flag __KEEPLITERAL__" "raw launch command changed"
   pass "active crew-dispatch profile preserves raw direct non-OMP launch arguments"
+}
+
+test_recorded_dispatch_selection_refuses_conflicting_flags() {
+  local rec id out status
+  id=$(profile_id profile-selected-conflict-z15c)
+  rec=$(make_spawn_case profile-selected-conflict claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear claude opus high
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+  status=$?
+  expect_code 1 "$status" "flags that differ from the recorded selection should be refused"
+  assert_contains "$out" 'launch flags do not match the clear dispatch selection --harness claude --model opus --effort high' \
+    "refusal did not name the recorded selection"
+  assert_absent "$HOME_DIR/state/$id.meta" "a selection mismatch should refuse before task publication"
+  assert_equals '' "$(cat "$LAUNCH_LOG")" "a selection mismatch must not create a worker"
+  pass "a clear recorded dispatch selection refuses conflicting launch flags"
+}
+
+test_recorded_dispatch_selection_allows_matching_flags_and_unset_effort() {
+  local rec id out status
+  id=$(profile_id profile-selected-match-z15d)
+  rec=$(make_spawn_case profile-selected-match claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear codex gpt-5 ''
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort low)
+  status=$?
+  expect_code 0 "$status" "the recorded selection with a fallback effort should launch: $out"
+  assert_meta_profile "$HOME_DIR/state/$id.meta" codex gpt-5 low
+  assert_no_grep 'dispatch_override=' "$HOME_DIR/state/$id.meta" "a matching launch should record no override"
+  assert_equals "$(jq -c .selection "$HOME_DIR/data/$id/dispatch-resolution.json")" \
+    "$(sed -n 's/^dispatch_selection=//p' "$HOME_DIR/state/$id.meta")" "a matching launch should record the chosen evidence"
+  pass "a clear recorded selection launches its own flags and leaves an unset effort unbound"
+}
+
+test_recorded_dispatch_selection_override_records_reason() {
+  local rec id out status
+  id=$(profile_id profile-selected-override-z15e)
+  rec=$(make_spawn_case profile-selected-override claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear claude opus high
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high \
+    --dispatch-override 'brief needs the strongest reasoning class')
+  status=$?
+  expect_code 0 "$status" "an override with a reason should permit a different launch: $out"
+  assert_contains "$out" "spawned $id harness=codex" "spawn did not report the overridden Codex launch"
+  assert_equals 'brief needs the strongest reasoning class' "$(sed -n 's/^dispatch_override=//p' "$HOME_DIR/state/$id.meta")" \
+    "task metadata omitted the override reason"
+  pass "an override with its reason permits a different launch and is recorded durably"
+}
+
+# A raw command keeps its own options, so matching --model/--effort beside it
+# proves nothing about what the worker runs.
+test_recorded_dispatch_selection_refuses_raw_launch_without_override() {
+  local rec id out status
+  id=$(profile_id profile-selected-raw-z15f)
+  rec=$(make_spawn_case profile-selected-raw claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear custom-agent
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" "custom-agent --flag")
+  status=$?
+  expect_code 1 "$status" "a raw command under a clear selection should be refused without an override"
+  assert_absent "$HOME_DIR/state/$id.meta" "a refused raw launch should not publish the task"
+  assert_equals '' "$(cat "$LAUNCH_LOG")" "a refused raw launch must not create a worker"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" "custom-agent --flag" --dispatch-override 'verifying a new adapter')
+  status=$?
+  expect_code 0 "$status" "a raw command with an override should launch: $out"
+  assert_equals 'verifying a new adapter' "$(sed -n 's/^dispatch_override=//p' "$HOME_DIR/state/$id.meta")" "task metadata omitted the override reason"
+  pass "a clear selection refuses a raw launch command unless an override is recorded"
+}
+
+test_non_clear_dispatch_records_keep_the_manual_intake() {
+  local rec dispatch_status id out status
+  for dispatch_status in ambiguous escalate error off; do
+    id=$(profile_id "profile-nonclear-$dispatch_status-z15g")
+    rec=$(make_spawn_case "profile-nonclear-$dispatch_status" claude "$id")
+    read_case_record "$rec"
+    enable_dispatch_profile "$HOME_DIR"
+    record_dispatch "$HOME_DIR" "$id" "$dispatch_status"
+
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+      "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+    status=$?
+    expect_code 0 "$status" "a $dispatch_status record should accept the manual intake flags: $out"
+    assert_meta_profile "$HOME_DIR/state/$id.meta" codex gpt-5 high
+    assert_no_grep 'dispatch_selection=' "$HOME_DIR/state/$id.meta" "a $dispatch_status record should record no selection"
+    assert_no_grep 'dispatch_override=' "$HOME_DIR/state/$id.meta" "a $dispatch_status record should record no override"
+  done
+  pass "ambiguous, escalate, error, and off records leave the manual intake flags in control"
+}
+
+test_malformed_dispatch_record_refuses() {
+  local rec id out status
+  id=$(profile_id profile-malformed-record-z15h)
+  rec=$(make_spawn_case profile-malformed-record claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  printf '%s\n' '{"task":"another-task","status":"clear","profile":{"harness":"codex"},"selection":{}}' \
+    > "$HOME_DIR/data/$id/dispatch-resolution.json"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex)
+  status=$?
+  expect_code 1 "$status" "a record naming another task should be refused"
+  assert_contains "$out" "malformed dispatch resolution" "refusal did not name the malformed record"
+  assert_absent "$HOME_DIR/state/$id.meta" "a malformed record should refuse before task publication"
+  pass "a malformed dispatch record refuses rather than being selected around"
+}
+
+test_batch_checks_each_task_against_its_own_record() {
+  local rec id1 id2 out status
+  id1=$(profile_id profile-batch-own-a-z15i)
+  id2=$(profile_id profile-batch-own-b-z15j)
+  rec=$(make_spawn_case profile-batch-own claude "$id1" "$id2")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id1" clear codex gpt-5 high
+  record_dispatch "$HOME_DIR" "$id2" clear claude opus high
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id1=$PROJ_DIR" "$id2=$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+  status=$?
+  expect_code 1 "$status" "a batch with one conflicting task record should report failure"
+  assert_meta_profile "$HOME_DIR/state/$id1.meta" codex gpt-5 high
+  assert_absent "$HOME_DIR/state/$id2.meta" "the task whose record selects claude must not launch codex"
+  assert_contains "$out" "batch: FAILED to spawn $id2" "batch did not name the refused task"
+  pass "batch dispatch checks each task against its own recorded selection"
 }
 
 test_raw_omp_spellings_refuse_before_raw_execution() {
@@ -2028,6 +2185,41 @@ test_omp_prewalk_threads_native_target_and_metadata() {
     "OMP Prewalk metadata did not record the exact effort-qualified target"
   unset FM_TEST_OMP_ACK
   pass "OMP profiles opt into native Prewalk with an effort-qualified target"
+}
+
+# The fork's resolver selects on quota and peak-pricing evidence and can pick an
+# OMP Prewalk target; the Prewalk target is a bound launch axis and the chosen
+# evidence must reach the task record unchanged.
+test_recorded_dispatch_selection_carries_prewalk_and_quota_evidence() {
+  local rec id out status launch target selection
+  id=$(profile_id profile-selected-fork-z8or)
+  rec=$(make_spawn_case profile-selected-fork omp "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  export FM_TEST_OMP_ACK="$HOME_DIR/state/$id.omp-started"
+  target=openai-codex/gpt-5.6-luna:xhigh
+  selection='{"profile":{"harness":"omp","model":"openai-codex/gpt-5.6-luna","effort":"xhigh","prewalk_into":"openai-codex/gpt-5.6-luna:xhigh","provider":"google","peak_pricing":{"multiplier":2,"windows":[{"weekdays":["mon","tue","wed","thu","fri"],"start":"01:00","end":"04:00"}]}},"provider":"google","bounds":[{"scope":"all_models","status":"known","pct":72,"runway":"through_reset","spendPriority":0.3}],"scope":"all_models","pct":72,"spendPriority":0.3,"weight":2.6997176151520064,"adjustment":"offpeak=x2","runway":"through_reset","eligible":true,"reason":"ok"}'
+  record_dispatch "$HOME_DIR" "$id" clear omp openai-codex/gpt-5.6-luna xhigh "$target" "$selection"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+    --harness omp --model openai-codex/gpt-5.6-luna --effort xhigh)
+  status=$?
+  expect_code 1 "$status" "dropping the recorded Prewalk target should be refused"
+  assert_contains "$out" "--prewalk-into $target recorded in" "refusal did not name the recorded Prewalk target"
+  assert_absent "$HOME_DIR/state/$id.meta" "a dropped Prewalk target should refuse before task publication"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
+    --harness omp --model openai-codex/gpt-5.6-luna --effort xhigh --prewalk-into "$target")
+  status=$?
+  expect_code 0 "$status" "the recorded OMP selection with its Prewalk target should launch: $out"
+  launch=$(cat "$LAUNCH_LOG")
+  assert_contains "$launch" "--prewalk" "the selected launch did not enable native Prewalk"
+  assert_contains "$launch" "$target" "the selected launch did not carry the recorded Prewalk target"
+  assert_equals "$target" "$(sed -n 's/^prewalk_into=//p' "$HOME_DIR/state/$id.meta")" "task metadata did not record the Prewalk target"
+  assert_equals "$(jq -c . <<<"$selection")" "$(sed -n 's/^dispatch_selection=//p' "$HOME_DIR/state/$id.meta")" \
+    "the chosen quota and peak-pricing evidence did not reach task metadata unchanged"
+  unset FM_TEST_OMP_ACK
+  pass "a clear selection binds its Prewalk target and records its quota and peak evidence unchanged"
 }
 
 test_omp_unusable_prewalk_target_keeps_full_starting_model_trajectory() {
@@ -3562,6 +3754,13 @@ test_active_dispatch_profile_requires_explicit_harness_for_scout
 test_active_dispatch_profile_allows_explicit_harness
 test_active_dispatch_profile_allows_positional_harness
 test_active_dispatch_profile_allows_raw_launch_command
+test_recorded_dispatch_selection_refuses_conflicting_flags
+test_recorded_dispatch_selection_allows_matching_flags_and_unset_effort
+test_recorded_dispatch_selection_override_records_reason
+test_recorded_dispatch_selection_refuses_raw_launch_without_override
+test_non_clear_dispatch_records_keep_the_manual_intake
+test_malformed_dispatch_record_refuses
+test_batch_checks_each_task_against_its_own_record
 test_raw_omp_spellings_refuse_before_raw_execution
 test_ambiguous_raw_omp_spellings_refuse_before_raw_execution
 test_raw_non_omp_launches_keep_their_existing_escape_hatch
@@ -3604,6 +3803,7 @@ test_omp_threads_account_lane_model
 test_omp_broker_env_uses_mode_600_file_without_exposing_bearer
 test_secondmate_descendant_omp_inherits_complete_broker_pair
 test_omp_prewalk_threads_native_target_and_metadata
+test_recorded_dispatch_selection_carries_prewalk_and_quota_evidence
 test_omp_unusable_prewalk_target_keeps_full_starting_model_trajectory
 test_omp_prewalk_accepts_colon_selector_from_launch_worktree_catalog
 test_omp_prewalk_fallback_omits_unsupported_disable_flag
