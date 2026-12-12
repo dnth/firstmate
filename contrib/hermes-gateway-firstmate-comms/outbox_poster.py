@@ -929,7 +929,7 @@ def _merge_thread_record(path: Path, request_id: object, thread_id: str,
     prior_creating = prior.get("creating_title") or ""
     prior_creator = prior.get("creator") or ("adopted" if prior.get("adopted") else "")
     record = {"request_id": request_id if request_id is not None else prior_request,
-              "topic_thread_id": thread_id,
+              "topic_thread_id": thread_id or str(prior.get("topic_thread_id") or ""),
               "topic_name": topic_name or prior_name,
               "creating_title": creating_title or prior_creating}
     kept_creator = creator or (prior_creator if isinstance(prior_creator, str) else "")
@@ -1447,6 +1447,12 @@ def _recorded_starter(payload: dict, home: Path) -> dict:
     return starter
 
 
+def _starter_attempt_limit() -> int:
+    """FM_EXT_MIDDELIVERY_RECOVERY_MAX, the outbox's ambiguous-send budget."""
+    raw = os.environ.get("FM_EXT_MIDDELIVERY_RECOVERY_MAX", "")
+    return int(raw) if raw.isdigit() else 3
+
+
 def slash_starter(payload: dict, home: Path, send: SendFn | None = None) -> dict:
     """Show a top-level slash request in the channel, posting it at most once.
 
@@ -1462,7 +1468,10 @@ def slash_starter(payload: dict, home: Path, send: SendFn | None = None) -> dict
     in place. A transient or ambiguous failure raises DiscordSendError so
     the generation retries; before posting again after an ambiguous outcome
     the poster looks for the earlier post by its nonce, which Discord also
-    enforces, so the command shows once.
+    enforces, so the command shows once. Each ambiguous outcome - a send
+    with an unknown result, a failed lookup, or a post with no message id -
+    counts one attempt; after FM_EXT_MIDDELIVERY_RECOVERY_MAX (default 3)
+    the starter is never tried again and {} lets the reply post in place.
     """
     starter = _recorded_starter(payload, home)
     if _SNOWFLAKE.fullmatch(str(starter.get("message_id") or "")):
@@ -1472,9 +1481,20 @@ def slash_starter(payload: dict, home: Path, send: SendFn | None = None) -> dict
     author = str(context.get("author") or "")
     if not isinstance(invocation, str) or not invocation.strip() or not _SNOWFLAKE.fullmatch(author):
         return {}
+    attempts = starter.get("attempts")
+    attempts = attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else 0
+    if attempts >= _starter_attempt_limit():
+        return {}
     path = request_progress_path(payload, home)
     channel = str(payload.get("channel_id") or "")
     texts = starter.get("texts") or split_reply(f"<@{author}>: {invocation}", home=home)["texts"]
+    state = {"texts": texts, "attempted_at": starter.get("attempted_at"), "attempts": attempts}
+
+    def ambiguous(detail: str) -> DiscordSendError:
+        save_thread_record(path, payload.get("request_id"), "",
+                           starter=dict(state, attempts=attempts + 1))
+        return DiscordSendError("ambiguous", detail)
+
     nonce = hashlib.sha256(f"{payload['slug']}:starter".encode()).hexdigest()[:25]
     post = {"request_id": payload.get("request_id"), "slug": payload.get("slug"),
             "guild_id": payload.get("guild_id"), "channel_id": channel, "thread_id": channel,
@@ -1485,23 +1505,23 @@ def slash_starter(payload: dict, home: Path, send: SendFn | None = None) -> dict
             found = recover_pending_message(post, {"nonce": nonce, "text": texts[0], "names": [],
                                                    "attempted_at": _epoch(starter["attempted_at"])})
         except Exception as err:
-            raise DiscordSendError("ambiguous", f"could not look for the earlier starter post: {err}") from err
+            raise ambiguous(f"could not look for the earlier starter post: {err}") from err
     if found is None:
-        save_thread_record(path, payload.get("request_id"), "",
-                           starter={"texts": texts, "attempted_at": time.time()})
+        state["attempted_at"] = time.time()
+        save_thread_record(path, payload.get("request_id"), "", starter=state)
         try:
             found = (send or discord_send)(post)
         except Exception as err:
             outcome = classify_send_failure(err)
             if outcome == "ambiguous":
-                raise DiscordSendError("ambiguous", f"slash starter post: {err}") from err
+                raise ambiguous(f"slash starter post: {err}") from err
             save_thread_record(path, payload.get("request_id"), "", starter={})
             if outcome == "transient":
                 raise DiscordSendError("transient", f"slash starter post: {err}") from err
             return {}
     message_id = _message_id(found) if isinstance(found, dict) else ""
     if not _SNOWFLAKE.fullmatch(message_id):
-        raise DiscordSendError("ambiguous", "slash starter post returned no message id")
+        raise ambiguous("slash starter post returned no message id")
     starter = {"texts": texts, "message_id": message_id}
     save_thread_record(path, payload.get("request_id"), "", starter=starter)
     return starter

@@ -1240,6 +1240,7 @@ A slash command is an interaction that leaves no message in the channel, so its 
 A command too long for one Discord message starts the thread on its first part, and the rest posts into the thread ahead of the reply.
 The command shows once per request: the poster records the post in the request's thread record, and a send with an unknown outcome is found again by its nonce before any second try.
 A failed post of the command retries the reply when Discord's refusal is temporary or its outcome is unknown, and otherwise leaves the reply to post in place like a failed thread create.
+After `FM_EXT_MIDDELIVERY_RECOVERY_MAX` (default 3) unknown outcomes, counting failed nonce lookups, the poster stops trying the command post and the reply posts in place.
 Replies to Firstmate posts outside the dedicated channel keep their existing routing without creating a thread.
 Names use Firstmate's title from the reply that successfully creates the thread; older queued payloads without a title retain the request-text fallback, then a label-plus-time fallback.
 [`bin/fm-ext-topic.sh`](../bin/fm-ext-topic.sh) owns the exact derivation, bounds, and shared title screen.

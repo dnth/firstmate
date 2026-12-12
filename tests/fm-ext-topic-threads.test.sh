@@ -549,6 +549,92 @@ test_2c_long_slash_command_shows_in_full_before_the_reply() {
   pass "2c a long slash command shows in full ahead of the reply"
 }
 
+# --- 2d. a failed command post retries, never doubles, and never blocks ------
+#
+# A temporary refusal posts nothing and retries the reply; a post with an
+# unknown outcome is found again by its nonce instead of posted twice; a
+# permanent refusal posts the reply in place; and unknown outcomes stop after
+# FM_EXT_MIDDELIVERY_RECOVERY_MAX (default 3) tries, posting the reply in place.
+
+test_2d_slash_command_post_failures_retry_once_and_fall_back() {
+  local home message case_name slugs=()
+  home="$TMP_ROOT/c2d"
+  setup_home "$home"
+  for message in 680000000000000001 680000000000000002 680000000000000003 680000000000000004; do
+    slugs+=("$(intake_as "$home" "check the ${message: -1} lane" "$message" "$CHANNEL" slash "/fm check the ${message: -1} lane")")
+    emit_as "$home" "discord:${GUILD}:${CHANNEL}:${CHANNEL}:$message" answer 1 "Lane checked." \
+      "Firstmate · lane ${message: -1}" >/dev/null || fail "emit refused the slash answer"
+  done
+  for case_name in transient ambiguous permanent unbounded; do
+    if ! home_env "$home" env -u FM_EXT_MIDDELIVERY_RECOVERY_MAX PYTHONPATH="$PLUGIN" "$PYTHON_BIN" - \
+      "$home" "$case_name" "${slugs[@]}" <<'PY'
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+import outbox_poster as poster
+home, case = Path(sys.argv[1]), sys.argv[2]
+slug = dict(zip(["transient", "ambiguous", "permanent", "unbounded"], sys.argv[3:]))[case]
+path = home / "state/ext-outbox" / f"{slug}.answer.1.json"
+payload = json.loads(path.read_text())
+channel, author = payload["channel_id"], "555555555555555555"
+starters, replies, creates, lookups = [], [], [], []
+failures = {"transient": [poster.DiscordSendError("transient", "discord HTTP 500", 500)],
+            "ambiguous": [TimeoutError("timed out")],
+            "permanent": [poster.DiscordSendError("permanent", "discord HTTP 403", 403)],
+            "unbounded": [TimeoutError("timed out")]}[case]
+def send(post):
+    if post["text"].startswith(f"<@{author}>: "):
+        starters.append(post)
+        if failures:
+            raise failures.pop(0)
+        return {"discord_message_id": "880000000000000001"}
+    replies.append((post["thread_id"], post["text"]))
+    return {"discord_message_id": "880000000000000099"}
+def create(parent, name):
+    creates.append(parent["message_id"])
+    return {"thread_id": "990000000000000001"}
+def recover(post, pending):
+    lookups.append(pending["nonce"])
+    if case == "unbounded":
+        raise RuntimeError("discord HTTP 403 reading history")
+    return {"discord_message_id": "880000000000000007"}
+def deliver():
+    with patch.object(poster, "recover_pending_message", recover):
+        return poster.deliver_one(path, send=send, home=home, create_thread=create)
+record = poster.request_progress_path(payload, home)
+def starter_state():
+    return json.loads(record.read_text()).get("starter") if record.exists() else None
+if case == "transient":
+    assert deliver() == "failed" and replies == [] and creates == [], (replies, creates)
+    assert deliver() == "sent"
+    assert len(starters) == 2 and creates == ["880000000000000001"], (starters, creates)
+    assert replies == [("990000000000000001", "Lane checked.")], replies
+    assert lookups == [], "a refused post has no earlier post to look for"
+elif case == "ambiguous":
+    assert deliver() == "failed" and replies == [] and creates == []
+    assert deliver() == "sent"
+    assert len(starters) == 1, "an unknown outcome must not post the command twice"
+    assert len(lookups) == 1 and creates == ["880000000000000007"], (lookups, creates)
+    assert replies == [("990000000000000001", "Lane checked.")], replies
+elif case == "permanent":
+    assert deliver() == "sent"
+    assert len(starters) == 1 and creates == []
+    assert replies == [(channel, "Lane checked.")], replies
+    assert not starter_state(), starter_state()
+else:
+    results = [deliver() for _ in range(4)]
+    assert results == ["failed", "failed", "failed", "sent"], results
+    assert len(starters) == 1, "a failed lookup must never resend the command"
+    assert len(lookups) == 2 and creates == [], (lookups, creates)
+    assert replies == [(channel, "Lane checked.")], replies
+    assert starter_state()["attempts"] == 3, starter_state()
+PY
+    then fail "2d slash command post $case_name failure did not behave as documented"
+    fi
+  done
+  pass "2d a failed command post retries, never doubles, and never blocks the reply"
+}
+
 # --- 3. thread-create failure posts in place without loss or duplication -----
 #
 # A refused thread create (missing permission, archived parent) falls back to
@@ -2639,6 +2725,7 @@ test_1_top_level_replies_share_one_thread
 test_2_in_thread_requests_stay_put
 test_2b_top_level_slash_shows_its_command_and_gets_a_thread
 test_2c_long_slash_command_shows_in_full_before_the_reply
+test_2d_slash_command_post_failures_retry_once_and_fall_back
 test_3_thread_failure_falls_back_without_loss
 test_4_topic_names_bounded_and_threads_admit_nobody
 test_5_thread_record_expires_with_retention
