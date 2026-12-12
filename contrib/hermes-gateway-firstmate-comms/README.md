@@ -152,6 +152,7 @@ The captain can still reply to a plain-text decision.
 
 The plugin registers slash command `fm`, one slash command per user-invocable skill (see [Skill commands](#skill-commands)), and the `pre_gateway_dispatch` hook.
 At registration it also records the systemd unit the gateway runs in, read from the gateway process's own cgroup, at `state/ext-gateway.json` in an opted-in Firstmate home, so `bin/fm-ext-gateway.sh` restarts that gateway without a hard-coded unit name.
+It records the unit only when the gateway process is that unit's systemd main process (`MainPID`), and otherwise removes any earlier record and logs why, so a gateway run in the foreground inside another service never records that service; `bin/fm-ext-gateway.sh` also refuses a unit whose `ExecStart` is not a Hermes gateway.
 Hermes 0.20.x dispatches plugin commands as `handler(user_args)` with no event, so the hook binds each inbound `/fm` or skill command MessageEvent destination task-locally before dispatch and the handler consumes it in the same task.
 Concurrent identical `/fm` texts never share a destination: the binding is task-local, never a shared cache.
 The same hook turns a dedicated-channel message or a reply to a Firstmate post into a request and returns Hermes's skip action for it, so the general agent never answers it as well.

@@ -3,8 +3,9 @@
 # bridge recorded only when the bridge is on, the record names a systemd user
 # unit, and that unit is active; otherwise change nothing and say why.
 #
-# A fake systemctl first on PATH logs every call and answers is-active from a
-# per-case flag, so no test ever reaches the real user manager.
+# A fake systemctl first on PATH logs every call, answers is-active from a
+# per-case flag, and prints ExecStart in systemd's `show` format from a per-case
+# file (default: the unit Hermes installs), so no test reaches the real manager.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -28,6 +29,7 @@ new_case() {
 printf '%s\n' "$*" >> "$FAKE_DIR/systemctl.log"
 case " $* " in
   *" is-active "*) [ -e "$FAKE_DIR/active" ] ;;
+  *" show -p ExecStart "*) cat "$FAKE_DIR/execstart" ;;
   *" restart "*)
     if [ -e "$FAKE_DIR/restart-fails" ]; then
       echo "Job for unit failed." >&2
@@ -38,7 +40,15 @@ esac
 SH
   chmod +x "$fakebin/systemctl"
   : > "$dir/systemctl.log"
+  execstart "$dir" /home/u/.hermes/hermes-agent/.hermes/bin/hermes gateway run
   printf '%s\n' "$dir"
+}
+
+execstart() {  # <case-dir> <argv...>: the unit's ExecStart as `systemctl show` prints it
+  local dir=$1
+  shift
+  printf '{ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n' \
+    "$1" "$*" > "$dir/execstart"
 }
 
 record() {  # <case-dir> <json>
@@ -81,6 +91,26 @@ EOF
   pass "an off bridge, a missing or non-user unit, a malformed name, and an inactive unit skip without a restart"
 }
 
+test_refuses_a_unit_that_is_not_a_hermes_gateway() {
+  local dir out case_name argv
+  while IFS='|' read -r case_name argv; do
+    dir=$(new_case "not-gateway-$case_name")
+    record "$dir" '{"unit":"no-mistakes-daemon.service","scope":"user"}'
+    : > "$dir/active"
+    # shellcheck disable=SC2086 # the case's argv is word-split on purpose
+    execstart "$dir" $argv
+    out=$(run_gateway "$dir") || fail "$case_name: a refusal must exit 0: $out"
+    assert_equals "gateway: skipped: no-mistakes-daemon.service does not run a Hermes gateway" "$out" \
+      "$case_name: the refusal must name the unit and say why"
+    assert_no_grep "restart" "$dir/systemctl.log" "$case_name: a unit that is not a Hermes gateway must never be restarted"
+  done <<'EOF2'
+other-service|/usr/local/bin/no-mistakes daemon run
+hermes-not-gateway|/home/u/.hermes/bin/hermes chat
+gateway-not-hermes|/usr/bin/other-gateway gateway run
+EOF2
+  pass "a recorded unit whose ExecStart is not a Hermes gateway is refused without a restart"
+}
+
 test_failed_restart_is_reported() {
   local dir out code=0
   dir=$(new_case restart-fails)
@@ -96,5 +126,6 @@ test_failed_restart_is_reported() {
 
 test_restarts_the_recorded_active_user_unit
 test_skips_without_restarting
+test_refuses_a_unit_that_is_not_a_hermes_gateway
 test_failed_restart_is_reported
 echo "all fm-ext-gateway tests passed"

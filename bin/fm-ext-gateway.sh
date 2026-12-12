@@ -11,10 +11,13 @@
 # The plugin records the service unit it runs in at state/ext-gateway.json each
 # time the gateway starts (contrib/hermes-gateway-firstmate-comms/gateway_unit.py),
 # read from the gateway process's own cgroup, so no unit name is hard-coded here.
+# It records a unit only when the gateway is that unit's main process.
 # This restarts that unit with `systemctl --user restart` only when all hold:
 #   - the bridge is active for this home (bin/fm-ext-lib.sh fm_ext_active);
 #   - the record names a systemd user unit;
-#   - `systemctl --user is-active` reports that unit active.
+#   - `systemctl --user is-active` reports that unit active;
+#   - the unit's ExecStart runs a Hermes gateway: an executable named `hermes`
+#     with `gateway` among its arguments, such as `hermes gateway run`.
 # Otherwise it changes nothing and says why.
 #
 # A restart cuts any Hermes chat that is mid-reply. Firstmate replies still
@@ -69,6 +72,19 @@ printf '%s\n' "$unit" | grep -Eqx '[A-Za-z0-9@._:-]+\.service' \
   || skip "the recorded gateway unit name is malformed"
 command -v systemctl >/dev/null 2>&1 || skip "systemctl is not available"
 systemctl --user is-active --quiet "$unit" 2>/dev/null || skip "$unit is not active"
+
+# systemd prints ExecStart as `{ path=... ; argv[]=<argv> ; ... }`.
+exec_start=$(systemctl --user show -p ExecStart --value "$unit" 2>/dev/null) || exec_start=
+exec_argv=${exec_start#*"argv[]="}
+exec_argv=${exec_argv%% ;*}
+read -r -a exec_words <<<"$exec_argv"
+hermes_gateway=0
+if [ "${#exec_words[@]}" -gt 1 ] && [ "${exec_words[0]##*/}" = hermes ]; then
+  for word in "${exec_words[@]:1}"; do
+    [ "$word" = gateway ] && hermes_gateway=1
+  done
+fi
+[ "$hermes_gateway" = 1 ] || skip "$unit does not run a Hermes gateway"
 
 if err=$(systemctl --user restart "$unit" 2>&1); then
   echo "gateway: restarted $unit"

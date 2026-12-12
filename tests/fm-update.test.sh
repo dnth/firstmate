@@ -497,6 +497,9 @@ test_gateway_restarts_only_after_firstmate_advances() {
   cat > "$w/fakebin/systemctl" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_FAKE_DIR/systemctl.log"
+case " $* " in
+  *" show -p ExecStart "*) echo '{ path=/opt/hermes/bin/hermes ; argv[]=/opt/hermes/bin/hermes gateway run ; ignore_errors=no }' ;;
+esac
 exit 0
 SH
   chmod +x "$w/fakebin/systemctl"

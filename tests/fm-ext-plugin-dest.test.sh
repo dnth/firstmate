@@ -1192,16 +1192,26 @@ PY
 # --- the gateway records the service unit it runs in -------------------------
 #
 # bin/fm-ext-gateway.sh restarts the unit this record names, so the cgroup
-# parse decides which gateway a restart reaches.
+# parse decides which gateway a restart reaches, and the MainPID check keeps a
+# foreground gateway from recording whatever service it happens to run inside.
+# A fake systemctl first on PATH answers MainPID; the real manager is never asked.
 
 test_gateway_records_its_systemd_unit() {
-  local home off out
+  local home off fakebin out
   home="$TMP_ROOT/gateway-record"
   off="$TMP_ROOT/gateway-record-off"
   setup_home "$home"
   mkdir -p "$off/config"
-  out=$(OFF="$off" plugin_env "$home" 2>&1 <<'PY'
-import json, os, sys
+  fakebin=$(fm_fakebin "$TMP_ROOT/gateway-record-fake")
+  cat > "$fakebin/systemctl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_LOG"
+cat "$FAKE_MAINPID"
+SH
+  chmod +x "$fakebin/systemctl"
+  out=$(PATH="$fakebin:$PATH" OFF="$off" FAKE_LOG="$TMP_ROOT/gateway-record-fake/systemctl.log" \
+    FAKE_MAINPID="$TMP_ROOT/gateway-record-fake/mainpid" plugin_env "$home" 2>&1 <<'PY'
+import json, logging, os, sys
 from pathlib import Path
 import gateway_unit
 cases = {
@@ -1215,9 +1225,28 @@ cases = {
 }
 for name, text in cases.items():
     print("%s=%s" % (name, ":".join(gateway_unit.systemd_unit(text))))
-gateway_unit.record_gateway(Path(sys.argv[1]))
-record = json.loads((Path(sys.argv[1]) / "state" / "ext-gateway.json").read_text())
-print("record-keys=%s" % ",".join(sorted(record)))
+logging.basicConfig(level=logging.INFO, format="log: %(message)s", stream=sys.stdout)
+home = Path(sys.argv[1])
+record_path = home / "state" / "ext-gateway.json"
+fake = Path(os.environ["FAKE_MAINPID"])
+cgroup = Path(os.environ["OFF"]).parent / "gateway-record-cgroup"
+cgroup.write_text("0::/user.slice/user-1001.slice/user@1001.service/app.slice/hermes-gateway.service\n")
+gateway_unit.CGROUP = cgroup
+
+fake.write_text("%d\n" % os.getpid())
+gateway_unit.record_gateway(home)
+record = json.loads(record_path.read_text())
+print("main-record=%s" % json.dumps(record, sort_keys=True))
+
+fake.write_text("1\n")
+gateway_unit.record_gateway(home)
+print("other-main-written=%s" % record_path.exists())
+
+record_path.write_text('{"unit":"stale.service","scope":"user"}\n')
+cgroup.write_text("0::/user.slice/user-1001.slice/session-4.scope\n")
+gateway_unit.record_gateway(home)
+print("no-unit-written=%s" % record_path.exists())
+
 off = Path(os.environ["OFF"])
 gateway_unit.record_gateway(off)
 print("off-written=%s" % (off / "state" / "ext-gateway.json").exists())
@@ -1230,9 +1259,17 @@ PY
   assert_contains "$out" "manager-only=:" "a process in the user manager itself has no gateway unit"
   assert_contains "$out" "session=:" "a gateway started from a login session has no unit"
   assert_contains "$out" "none=:" "no cgroup data means no unit"
-  assert_contains "$out" "record-keys=scope,unit" "an opted-in home must get a record holding exactly unit and scope"
+  assert_contains "$out" 'main-record={"scope": "user", "unit": "hermes-gateway.service"}' \
+    "the unit's main process must record exactly that unit and its scope"
+  assert_grep "--user show -p MainPID --value hermes-gateway.service" "$TMP_ROOT/gateway-record-fake/systemctl.log" \
+    "the user unit's MainPID must be asked of the user manager"
+  assert_contains "$out" "other-main-written=False" \
+    "a gateway that is not the unit's main process must leave no record, not even the earlier one"
+  assert_contains "$out" "log: firstmate-comms: gateway not recorded: this gateway is not the main process of user unit hermes-gateway.service" \
+    "a refused record must log why"
+  assert_contains "$out" "no-unit-written=False" "a gateway outside a systemd unit must remove a stale record"
   assert_contains "$out" "off-written=False" "a home that has not opted in must not get a record"
-  pass "the gateway records its systemd unit, read from its cgroup, only in an opted-in home"
+  pass "the gateway records its systemd unit only as that unit's main process, only in an opted-in home"
 }
 
 # --- /<skill> text files exactly what /fm /<skill> text files ----------------
