@@ -65,9 +65,8 @@ Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
 Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.com>
 Co-authored-by: Devin AI <158243242+devin-ai-integration[bot]@users.noreply.github.com>
 Co-authored-by: firstmate <firstmate@local>
-Co-authored-by: OMP
 Co-authored-by: Codex <noreply@openai.com>
-Generated-by: Claude Code
+Generated-by: Claude Code <noreply@anthropic.com>
 EOF
   # The Cursor trailer is added by git itself after the typed message, the way
   # a runtime appends one the worker never typed.
@@ -97,6 +96,8 @@ A brief generated with config/wait-no-turns stays, as does Claude prose.
 Co-authored-by: Jane Doe <jane@example.com>
 Co-authored-by: Devin Smith <devin@example.com>
 Co-authored-by: Claude Monet <claude.monet@example.com>
+Co-authored-by: Claude <claude.dupont@example.fr>
+Co-authored-by: Kimi <kimi@example.fi>
 Co-authored-by: Sam Roe <sam@anthropic.com>
 Co-authored-by: Claude <noreply@anthropic.com>
 EOF
@@ -107,6 +108,8 @@ EOF
   assert_contains "$body" 'Co-authored-by: Jane Doe <jane@example.com>' "human co-author was stripped"
   assert_contains "$body" 'Co-authored-by: Devin Smith <devin@example.com>' "a human named Devin was stripped"
   assert_contains "$body" 'Co-authored-by: Claude Monet <claude.monet@example.com>' "a human named Claude was stripped"
+  assert_contains "$body" 'Co-authored-by: Claude <claude.dupont@example.fr>' "a human named just Claude was stripped"
+  assert_contains "$body" 'Co-authored-by: Kimi <kimi@example.fi>' "a human named just Kimi was stripped"
   assert_contains "$body" 'Co-authored-by: Sam Roe <sam@anthropic.com>' "a human at a vendor domain was stripped"
   assert_not_contains "$body" 'noreply@anthropic.com' "the Claude bot trailer survived next to humans"
   pass "human co-authors and product-mentioning prose survive the strip"
