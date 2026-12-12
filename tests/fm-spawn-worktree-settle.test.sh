@@ -175,8 +175,11 @@ $1
 EOF
 }
 
-run_settle_spawn() {
-  local id=$1
+# run_spawn_bin <spawn-script> <id> <args...>: run one spawn against the
+# current settle case's fakes.
+run_spawn_bin() {
+  local bin=$1 id=$2
+  shift 2
   FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
     FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
     FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
@@ -187,7 +190,11 @@ run_settle_spawn() {
     FM_TREEHOUSE_LOCAL_ROOT="${FM_TREEHOUSE_LOCAL_ROOT_VALUE:-}" \
     FM_FAKE_READY_PATH="${FM_FAKE_READY_PATH_VALUE:-}" FM_FAKE_READY_FAILED="${FM_FAKE_READY_FAILED_VALUE:-}" FM_FAKE_ENDPOINT_LOG="$CASE_DIR/endpoint.log" IS_SANDBOX="${IS_SANDBOX_VALUE:-}" \
     PATH="$FAKEBIN_DIR:$PATH" \
-    "$SPAWN" "$id" "$PROJ_DIR" --mode no-mistakes --yolo off 2>&1
+    "$bin" "$id" "$@" 2>&1
+}
+
+run_settle_spawn() {
+  run_spawn_bin "$SPAWN" "$1" "$PROJ_DIR" --mode no-mistakes --yolo off
 }
 
 # A relaunched RunPod pane can still expose the prior launch's isolated cwd
@@ -470,6 +477,198 @@ test_spawn_prints_bounded_capacity_line() {
   pass "spawn prints a bounded capacity line and never blocks or fails on it"
 }
 
+# Capacity dispatch gate. A copied root runs the real fm-spawn.sh against a
+# stub fm-capacity.sh that prints canned readings, so no test reaches a real
+# host. The stub logs every full (gate) reading to FM_FAKE_CAPACITY_LOG; the
+# post-spawn --local line always answers.
+GATE_ROOT="$TMP_ROOT/gate-root"
+GATE_SPAWN="$GATE_ROOT/bin/fm-spawn.sh"
+GATE_LOCAL='capacity: free_lanes=unknown reason=no-target lanes=3 target=none secondmates=1 load1=8.00 cores=16 mem_free_pct=21 disk_free_mb=9000 load5=8.00 load15=8.00 qa_stacks=1 at=2026-01-02T03:04:05Z'
+GATE_REMOTE_IDLE='remote mac: capacity: free_lanes=unknown reason=no-target lanes=0 target=none secondmates=0 load1=1.20 cores=12 mem_free_pct=75 disk_free_mb=9000 load5=1.00 load15=1.00 qa_stacks=0 at=2026-01-02T03:04:04Z'
+GATE_REMOTE_BUSY='remote mac: capacity: free_lanes=unknown reason=no-target lanes=2 target=none secondmates=0 load1=9.00 cores=12 mem_free_pct=30 disk_free_mb=9000 load5=9.00 load15=9.00 qa_stacks=0 at=2026-01-02T03:04:04Z'
+GATE_REMOTE_STALE='remote mac: stale (its Firstmate code root has no fm-capacity.sh; run /updatefirstmate to advance it)'
+mkdir -p "$GATE_ROOT"
+cp -R "$ROOT/bin" "$GATE_ROOT/bin"
+cat > "$GATE_ROOT/bin/fm-capacity.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --local ]; then
+  echo 'capacity: free_lanes=unknown reason=no-target lanes=1 target=none secondmates=0 load1=0.10 cores=8 mem_free_pct=50 disk_free_mb=9000 load5=0.10 load15=0.10 qa_stacks=0 at=2026-01-02T03:04:05Z'
+  exit 0
+fi
+printf 'gate\n' >> "${FM_FAKE_CAPACITY_LOG:?}"
+[ -z "${FM_FAKE_CAPACITY_OUT:-}" ] || printf '%s\n' "$FM_FAKE_CAPACITY_OUT"
+exit "${FM_FAKE_CAPACITY_RC:-0}"
+SH
+chmod +x "$GATE_ROOT/bin/fm-capacity.sh"
+
+# make_gate_case <name> <id> [registry]: a settle case whose home registers one
+# remote second mate unless the third argument is "none".
+make_gate_case() {
+  local rec
+  rec=$(make_settle_case "$1" "$2" 0)
+  read_settle_record "$rec"
+  if [ "${3:-remote}" != none ]; then
+    printf '%s\n' '- mac - Remote test second mate. (host: fakemac; root: /remote/root; home: /remote/home; scope: remote test scope; projects: alpha; added 2026-01-01)' \
+      > "$HOME_DIR/data/secondmates.md"
+  fi
+  printf '%s\n' "$rec"
+}
+
+# Earlier tests in this file leave sandbox inputs set, so each gate spawn
+# starts without them.
+gate_spawn() {  # <id> <args...>
+  unset IS_SANDBOX_VALUE FM_FAKE_READY_PATH_VALUE FM_FAKE_READY_FAILED_VALUE FM_TREEHOUSE_LOCAL_ROOT_VALUE
+  FM_FAKE_CAPACITY_LOG="$CASE_DIR/capacity.log" run_spawn_bin "$GATE_SPAWN" "$@"
+}
+
+test_capacity_gate_refuses_when_remote_has_more_headroom() {
+  local id out status
+  set +e  # earlier tests in this file leave errexit on; gate refusals are expected exits
+  id=gate-busy-remote-g1
+  read_settle_record "$(make_gate_case gate-busy-remote "$id")"
+  out=$(FM_FAKE_CAPACITY_OUT="$GATE_LOCAL"$'\n'"$GATE_REMOTE_BUSY" \
+    gate_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a remote without clearly more headroom must not block the local launch"
+  assert_contains "$out" "spawned $id " "the ungated launch did not report success"
+  assert_grep 'capacity_gate=local' "$HOME_DIR/state/$id.meta" "the compared local launch was not recorded"
+  assert_grep 'capacity_reading=local load/core=0.50 mem=21% stacks=1; mac load/core=0.75 mem=30% stacks=0' \
+    "$HOME_DIR/state/$id.meta" "the compared readings were not recorded"
+  assert_not_contains "$out" "warning: capacity gate" "a full comparison must not warn"
+
+  id=gate-ship-refused-g2
+  read_settle_record "$(make_gate_case gate-ship-refused "$id")"
+  out=$(FM_FAKE_CAPACITY_OUT="$GATE_LOCAL"$'\n'"$GATE_REMOTE_IDLE" \
+    gate_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a ship spawn launched locally while the remote had clearly more headroom"
+  assert_contains "$out" "error: remote second mate mac has clearly more headroom than this host (local load/core=0.50 mem=21% stacks=1; mac load/core=0.10 mem=75% stacks=0)" \
+    "the refusal must name the remote and both readings"
+  assert_contains "$out" '--stay-local "<reason>"' "the refusal must name the override"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the refusal recorded task metadata"
+  [ ! -s "$CASE_DIR/endpoint.log" ] || fail "the refusal created a backend endpoint"
+  assert_grep 'gate' "$CASE_DIR/capacity.log" "the refusal did not take a fresh full reading"
+
+  id=gate-scout-refused-g3
+  read_settle_record "$(make_gate_case gate-scout-refused "$id")"
+  out=$(FM_FAKE_CAPACITY_OUT="$GATE_LOCAL"$'\n'"$GATE_REMOTE_IDLE" \
+    gate_spawn "$id" "$PROJ_DIR" --scout)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a scout spawn launched locally while the remote had clearly more headroom"
+  assert_contains "$out" "error: remote second mate mac has clearly more headroom" "the scout refusal must name the remote"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the scout refusal recorded task metadata"
+  pass "a fresh ship or scout spawn refuses when a remote second mate clearly has more headroom"
+}
+
+test_capacity_gate_stay_local_records_reason_and_relaunch_is_ungated() {
+  local id out status meta
+  set +e  # earlier tests in this file leave errexit on; gate refusals are expected exits
+  id=gate-stay-local-g4
+  read_settle_record "$(make_gate_case gate-stay-local "$id")"
+  out=$(FM_FAKE_CAPACITY_OUT="$GATE_LOCAL"$'\n'"$GATE_REMOTE_IDLE" \
+    gate_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --stay-local 'needs the prod VPN on this host')
+  status=$?
+  expect_code 0 "$status" "--stay-local must let the local launch proceed"
+  assert_contains "$out" "notice: mac has clearly more headroom than this host" "the override must stay visible"
+  meta="$HOME_DIR/state/$id.meta"
+  assert_grep 'stay_local=needs the prod VPN on this host' "$meta" "the stay-local reason was not persisted"
+  assert_grep 'capacity_gate=stay-local' "$meta" "the overridden verdict was not persisted"
+  assert_grep 'capacity_reading=local load/core=0.50 mem=21% stacks=1; mac load/core=0.10 mem=75% stacks=0' \
+    "$meta" "the readings behind the override were not persisted"
+
+  # A relaunch replaces the same task in place: it is never gated, even when a
+  # remote now has more headroom, and it keeps the original placement audit.
+  : > "$CASE_DIR/capacity.log"
+  out=$(FM_FAKE_CAPACITY_OUT="$GATE_LOCAL"$'\n'"$GATE_REMOTE_IDLE" FM_FAKE_LIST_WINDOWS="fm-$id" \
+    gate_spawn "$id" --relaunch --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a relaunch must not be capacity-gated"
+  [ ! -s "$CASE_DIR/capacity.log" ] || fail "a relaunch took a gate reading"
+  assert_grep 'stay_local=needs the prod VPN on this host' "$meta" "the relaunch dropped the stay-local reason"
+  assert_grep 'capacity_gate=stay-local' "$meta" "the relaunch dropped the dispatch verdict"
+
+  out=$(gate_spawn "$id" --relaunch --mode no-mistakes --yolo off --stay-local 'again')
+  status=$?
+  [ "$status" -ne 0 ] || fail "--stay-local was accepted on a relaunch"
+  assert_contains "$out" "--stay-local applies only to fresh ship and scout spawns" "the relaunch refusal must explain itself"
+  out=$(gate_spawn "sm-gate-g4" "$HOME_DIR" --secondmate --stay-local 'x')
+  status=$?
+  [ "$status" -ne 0 ] || fail "--stay-local was accepted on a secondmate spawn"
+  assert_contains "$out" "--stay-local applies only to fresh ship and scout spawns" "the secondmate refusal must explain itself"
+  pass "--stay-local persists its reason and verdict, and a relaunch is not gated"
+}
+
+test_capacity_gate_unknown_reading_warns_and_proceeds() {
+  local id out status meta
+  set +e  # earlier tests in this file leave errexit on; gate refusals are expected exits
+  id=gate-no-remote-g5
+  read_settle_record "$(make_gate_case gate-no-remote "$id" none)"
+  out=$(gate_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a home with no remote second mate must still launch"
+  assert_contains "$out" "warning: capacity gate has no usable host comparison for $id (no remote second mate registered)" \
+    "a home with no remote second mate must warn once"
+  meta="$HOME_DIR/state/$id.meta"
+  assert_grep 'capacity_gate=unknown' "$meta" "the unknown verdict was not recorded"
+  assert_grep 'capacity_reading=no remote second mate registered' "$meta" "the unknown reading was not recorded"
+  [ ! -e "$CASE_DIR/capacity.log" ] || fail "with nothing to compare, the gate still probed hosts"
+
+  id=gate-stale-remote-g6
+  read_settle_record "$(make_gate_case gate-stale-remote "$id")"
+  out=$(FM_FAKE_CAPACITY_OUT="$GATE_LOCAL"$'\n'"$GATE_REMOTE_STALE" \
+    gate_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "an unreadable remote must not stall the launch"
+  assert_contains "$out" "warning: capacity gate has no usable host comparison for $id (no remote second mate answered: mac stale (its Firstmate code root has no fm-capacity.sh; run /updatefirstmate to advance it))" \
+    "an unreadable remote must warn with its reason"
+  assert_equals 1 "$(grep -c '^warning: capacity gate' <<<"$out")" "the unknown reading must warn exactly once"
+  assert_grep 'capacity_gate=unknown' "$HOME_DIR/state/$id.meta" "the unknown verdict was not recorded"
+  assert_grep 'capacity_reading=no remote second mate answered: mac stale ' "$HOME_DIR/state/$id.meta" \
+    "the unreadable remote was not recorded"
+
+  id=gate-failed-reading-g7
+  read_settle_record "$(make_gate_case gate-failed-reading "$id")"
+  out=$(FM_FAKE_CAPACITY_RC=1 gate_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a failed capacity reading must not stall the launch"
+  assert_contains "$out" "warning: capacity gate has no usable host comparison for $id (capacity reading failed with exit 1)" \
+    "a failed reading must warn with its exit status"
+  assert_grep 'capacity_reading=capacity reading failed with exit 1' "$HOME_DIR/state/$id.meta" \
+    "the failed reading was not recorded"
+  pass "an absent or unreadable remote reading warns once, records unknown, and launches"
+}
+
+test_capacity_gate_skips_secondmate_homes_and_spawns() {
+  local id out status sm sm_id
+  set +e  # earlier tests in this file leave errexit on; gate refusals are expected exits
+  id=gate-in-secondmate-home-g8
+  read_settle_record "$(make_gate_case gate-in-secondmate-home "$id")"
+  printf 'gate-mate\n' > "$HOME_DIR/.fm-secondmate-home"
+  out=$(FM_FAKE_CAPACITY_OUT="$GATE_LOCAL"$'\n'"$GATE_REMOTE_IDLE" \
+    gate_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "a spawn inside a secondmate home must not be capacity-gated"
+  [ ! -e "$CASE_DIR/capacity.log" ] || fail "a secondmate home's spawn took a gate reading"
+  assert_no_grep 'capacity_gate=' "$HOME_DIR/state/$id.meta" "an ungated spawn recorded a gate verdict"
+
+  sm_id=gate-sm-g9
+  read_settle_record "$(make_gate_case gate-secondmate-spawn "$sm_id")"
+  sm="$CASE_DIR/sm-home"
+  mkdir -p "$sm/bin" "$sm/data"
+  printf '# Firstmate\n' > "$sm/AGENTS.md"
+  printf '%s\n' "$sm_id" > "$sm/.fm-secondmate-home"
+  printf 'charter\n' > "$sm/data/charter.md"
+  printf -- '- %s - Local test second mate. (home: %s; scope: local test scope; projects: ; added 2026-01-01)\n' "$sm_id" "$sm" \
+    >> "$HOME_DIR/data/secondmates.md"
+  out=$(FM_FAKE_CAPACITY_OUT="$GATE_LOCAL"$'\n'"$GATE_REMOTE_IDLE" FM_FAKE_PANE_PATH="$sm" \
+    gate_spawn "$sm_id" "$sm" --secondmate)
+  status=$?
+  assert_not_contains "$out" "clearly more headroom" "a secondmate spawn was capacity-gated"
+  [ ! -e "$CASE_DIR/capacity.log" ] || fail "a secondmate spawn took a gate reading"
+  [ "$status" -eq 0 ] || fail "a secondmate spawn must launch without the capacity gate (exit $status): $out"
+  pass "spawns inside a secondmate home and --secondmate spawns are not gated"
+}
+
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_sleep
 test_spawn_refuses_secondmate_marked_worktree
@@ -480,5 +679,9 @@ test_ship_relaunch_restores_recorded_profile_without_flags
 test_ship_relaunch_refuses_raw_worktree_command
 test_ship_relaunch_refuses_active_tmux_endpoint
 test_spawn_prints_bounded_capacity_line
+test_capacity_gate_refuses_when_remote_has_more_headroom
+test_capacity_gate_stay_local_records_reason_and_relaunch_is_ungated
+test_capacity_gate_unknown_reading_warns_and_proceeds
+test_capacity_gate_skips_secondmate_homes_and_spawns
 
 echo "# all fm-spawn-worktree-settle tests passed"

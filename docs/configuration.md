@@ -328,9 +328,19 @@ The optional local, gitignored `config/lane-capacity` file holds one non-negativ
 `bin/fm-capacity.sh` reads it to report how many lanes are open for queued work, alongside running lanes, 1-, 5-, and 15-minute load against logical cores, free memory, free disk, running `ifc-qa-*` QA stacks, and the UTC time of the reading.
 With the file absent the report prints counts and host figures only, never invents a target, and never advises holding dispatch; a malformed value is reported as invalid rather than guessed.
 Persistent secondmates hold no lane.
-The report adds one row per remote second mate, read on that host through `bin/fm-on.sh` within a short bound, or an explicit `unreachable` row, and `bin/fm-spawn.sh` prints this host's line after every spawn under its own short bound, so a slow or failed reading never blocks or fails the spawn.
+The report adds one row per remote second mate, read on that host through `bin/fm-on.sh` within a short bound, or an explicit `unreachable`, `stale`, or `failed` row, and `bin/fm-spawn.sh` prints this host's line after every spawn under its own short bound, so a slow or failed reading never blocks or fails the spawn.
+A `stale` row means that host's Firstmate code root predates the report, and `/updatefirstmate` advances it.
 The file is a per-machine choice and is not inherited by secondmate homes.
 The script's header owns the output line, the host-constraint thresholds, the remote timeout, and the probe fallbacks.
+
+### Capacity dispatch gate
+
+Before a fresh ship or scout spawn in the main home, `bin/fm-spawn.sh` takes one fresh `bin/fm-capacity.sh` reading and compares load per core, free memory, and running test stacks on this host with each remote second mate.
+When a reachable remote second mate clearly has more headroom, the spawn refuses so the work goes there instead.
+Work that must stay on this host, such as work needing prod, dev, or GPU access, client files, local apps or stacks, or review servers, passes `--stay-local "<reason>"`, and the task record keeps that reason with the readings behind the decision.
+When no remote second mate is registered or no reading is usable, the spawn prints one warning line, records the unknown reading, and launches, so work never silently stalls.
+Relaunches, secondmate spawns, and spawns inside a secondmate home are not gated.
+The `bin/fm-spawn.sh` header owns the thresholds, flag rules, and recorded fields.
 
 ## Secondmate routes (data/secondmates.md)
 

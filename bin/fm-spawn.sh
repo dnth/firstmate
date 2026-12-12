@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--accepted-local-base <full-commit-sha>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--dispatch-override <reason>] [--backend <name>] [--allow-project-omp-extensions] [--allow-duplicate-brief <other-task-id>]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--dispatch-override <reason>] [--backend <name>] [--allow-project-omp-extensions] [--allow-duplicate-brief <other-task-id>]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--accepted-local-base <full-commit-sha>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--dispatch-override <reason>] [--backend <name>] [--allow-project-omp-extensions] [--allow-duplicate-brief <other-task-id>] [--stay-local <reason>]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--dispatch-override <reason>] [--backend <name>] [--allow-project-omp-extensions] [--allow-duplicate-brief <other-task-id>] [--stay-local <reason>]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness] [--model <name>] [--effort <level>] [--prewalk-into <model-spec>] [--backend <name>] [--allow-project-omp-extensions] --secondmate
 #        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--mode <no-mistakes|direct-PR|local-only>] [--yolo <on|off>] [--prewalk-into <model-spec>] [--dispatch-override <reason>] [--allow-project-omp-extensions]
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every fresh
@@ -295,6 +295,27 @@
 # markdown home that keeps no data/backlog.md. A configured non-markdown
 # adapter remains active without a markdown file; any active automatic backend
 # without compatible tasks-axi refuses before creating lifecycle state.
+# Capacity dispatch gate: a fresh ship or scout spawn in a main home (one with
+# no .fm-secondmate-home marker) first takes one fresh bin/fm-capacity.sh
+# reading of this host and every remote second mate in data/secondmates.md,
+# before any lock, endpoint, or local copy exists. A reachable remote second
+# mate has clearly more headroom when it is not constrained itself (load per
+# core below 1 and memory free at least 10%) and, on every axis both readings
+# know, it is no worse than this host by that axis's margin and better by at
+# least that margin on one axis:
+#   load per core (load1 / cores)          margin 0.25
+#   memory free percentage                 margin 20 points
+#   running ifc-qa-* test stacks           margin 1 stack
+# Then the spawn REFUSES, naming the remote, unless --stay-local "<reason>"
+# records why this task must run here (prod, dev, or GPU access, client files,
+# local apps or stacks, review servers). With no remote second mate
+# registered, or no usable reading, it prints one warning line and launches,
+# so work never silently stalls. The record carries capacity_gate=<local|
+# stay-local|unknown> and capacity_reading=<one-line summary, or why it is
+# unknown>, plus stay_local=<reason> whenever the flag is given; a relaunch
+# carries all three forward. Relaunches, --secondmate spawns, and spawns inside
+# a secondmate home are not gated, and --stay-local is refused on --relaunch
+# and --secondmate. A batch passes one --stay-local reason to every pair.
 # On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> [mode=<mode> yolo=<on|off>] window=<backend-target> worktree=<path>
 # A ship task records the explicit mode/yolo it was passed; a secondmate spawn records
 # mode=secondmate, yolo=off, home=, and projects=; a scout records neither, and both the
@@ -438,6 +459,8 @@ ACCEPTED_LOCAL_BASE=
 ACCEPTED_LOCAL_BASE_SET=0
 ALLOW_DUPLICATE_BRIEF=
 ALLOW_DUPLICATE_BRIEF_SET=0
+STAY_LOCAL=
+STAY_LOCAL_SET=0
 MODE_SET=0
 YOLO_SET=0
 TRACEPARENT_SET=0
@@ -465,6 +488,7 @@ for a in "$@"; do
         ;;
       traceparent) TRACEPARENT_ARG=$a; TRACEPARENT_SET=1 ;;
       allow-duplicate-brief) ALLOW_DUPLICATE_BRIEF=$a; ALLOW_DUPLICATE_BRIEF_SET=1 ;;
+      stay-local) STAY_LOCAL=$a; STAY_LOCAL_SET=1 ;;
       mode) MODE=$a; MODE_SET=1 ;;
       yolo) YOLO=$a; YOLO_SET=1 ;;
       *) echo "error: internal parser state for --$want_value" >&2; exit 1 ;;
@@ -512,6 +536,8 @@ for a in "$@"; do
     --traceparent=*) TRACEPARENT_ARG=${a#--traceparent=}; TRACEPARENT_SET=1 ;;
     --allow-duplicate-brief) want_value=allow-duplicate-brief ;;
     --allow-duplicate-brief=*) ALLOW_DUPLICATE_BRIEF=${a#--allow-duplicate-brief=}; ALLOW_DUPLICATE_BRIEF_SET=1 ;;
+    --stay-local) want_value=stay-local ;;
+    --stay-local=*) STAY_LOCAL=${a#--stay-local=}; STAY_LOCAL_SET=1 ;;
     *) POS+=("$a") ;;
   esac
 done
@@ -534,6 +560,19 @@ fi
 if [ "$ALLOW_DUPLICATE_BRIEF_SET" -eq 1 ] && { [ "$RELAUNCH" -eq 1 ] || [ "$KIND" = secondmate ]; }; then
   echo "error: --allow-duplicate-brief applies only to fresh ship and scout spawns; a relaunch reuses its own brief and a secondmate carries a charter" >&2
   exit 1
+fi
+if [ "$STAY_LOCAL_SET" -eq 1 ]; then
+  if [ "$RELAUNCH" -eq 1 ] || [ "$KIND" = secondmate ]; then
+    echo "error: --stay-local applies only to fresh ship and scout spawns; a relaunch keeps its recorded placement and a secondmate is not capacity-gated" >&2
+    exit 1
+  fi
+  case "$STAY_LOCAL" in
+    *[![:space:]]*) ;;
+    *) echo "error: --stay-local requires a non-empty reason" >&2; exit 1 ;;
+  esac
+  case "$STAY_LOCAL" in
+    *[[:cntrl:]]*) echo "error: --stay-local reason must be one line without control characters" >&2; exit 1 ;;
+  esac
 fi
 
 if [ "$RELAUNCH" -eq 1 ]; then
@@ -1622,6 +1661,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ -z "$ACCEPTED_LOCAL_BASE" ] || shared_args+=(--accepted-local-base "$ACCEPTED_LOCAL_BASE")
   [ "$ALLOW_PROJECT_OMP_EXTENSIONS" -eq 0 ] || shared_args+=(--allow-project-omp-extensions)
   [ "$ALLOW_DUPLICATE_BRIEF_SET" -eq 0 ] || shared_args+=(--allow-duplicate-brief "$ALLOW_DUPLICATE_BRIEF")
+  [ "$STAY_LOCAL_SET" -eq 0 ] || shared_args+=(--stay-local "$STAY_LOCAL")
   # One delivery contract applies to every pair in a batch, exactly like the shared
   # harness. Each pair still re-validates it against its own brief, so a batch
   # spanning several modes is two invocations rather than a silent mixed dispatch.
@@ -3504,6 +3544,134 @@ else
     WT=""
   fi
   BRIEF="$DATA/$ID/brief.md"
+fi
+# Capacity dispatch gate (contract and thresholds in the header). It runs
+# before the Treehouse project lock so a slow remote reading never holds that
+# lock against a sibling spawn, and before any endpoint or local copy exists.
+CAPACITY_GATE_LOAD_MARGIN=0.25
+CAPACITY_GATE_MEM_MARGIN=20
+CAPACITY_GATE_STACK_MARGIN=1
+CAPACITY_GATE_REMOTE_LOAD_MAX=1
+CAPACITY_GATE_REMOTE_MEM_MIN=10
+CAPACITY_GATE_LOCAL_BOUND=10
+CAPACITY_GATE=
+CAPACITY_READING=
+capacity_field() {  # <capacity-line> <key> -> value, or empty when absent
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -n 1
+}
+capacity_summary() {  # <capacity-line> -> "load/core=<X> mem=<N>% stacks=<N>"
+  awk -v l="$(capacity_field "$1" load1)" -v c="$(capacity_field "$1" cores)" \
+    -v m="$(capacity_field "$1" mem_free_pct)" -v s="$(capacity_field "$1" qa_stacks)" '
+    function num(x) { return x ~ /^[0-9]+(\.[0-9]+)?$/ }
+    BEGIN {
+      lpc = (num(l) && num(c) && c + 0 > 0) ? sprintf("%.2f", l / c) : "unknown"
+      printf "load/core=%s mem=%s stacks=%s\n", lpc, (num(m) ? m "%" : "unknown"), (num(s) ? s : "unknown")
+    }'
+}
+capacity_remote_clearly_better() {  # <local-line> <remote-line> -> 0 when the remote clearly has more headroom
+  awk -v ll="$(capacity_field "$1" load1)" -v lc="$(capacity_field "$1" cores)" \
+    -v lm="$(capacity_field "$1" mem_free_pct)" -v ls="$(capacity_field "$1" qa_stacks)" \
+    -v rl="$(capacity_field "$2" load1)" -v rc="$(capacity_field "$2" cores)" \
+    -v rm="$(capacity_field "$2" mem_free_pct)" -v rs="$(capacity_field "$2" qa_stacks)" \
+    -v lmargin="$CAPACITY_GATE_LOAD_MARGIN" -v mmargin="$CAPACITY_GATE_MEM_MARGIN" \
+    -v smargin="$CAPACITY_GATE_STACK_MARGIN" -v rload_max="$CAPACITY_GATE_REMOTE_LOAD_MAX" \
+    -v rmem_min="$CAPACITY_GATE_REMOTE_MEM_MIN" '
+    function num(x) { return x ~ /^[0-9]+(\.[0-9]+)?$/ }
+    # axis(d, margin): d > 0 means the remote is ahead. Returns 1 when clearly
+    # ahead, -1 when clearly behind, 0 otherwise.
+    function axis(d, margin) { return d >= margin ? 1 : (-d >= margin ? -1 : 0) }
+    BEGIN {
+      if (!num(rl) || !num(rc) || rc + 0 <= 0 || !num(rm)) exit 1
+      rlpc = rl / rc
+      if (rlpc >= rload_max || rm + 0 < rmem_min) exit 1
+      better = 0
+      if (num(ll) && num(lc) && lc + 0 > 0) {
+        v = axis(ll / lc - rlpc, lmargin); if (v < 0) exit 1; if (v > 0) better = 1
+      }
+      if (num(lm)) { v = axis(rm - lm, mmargin); if (v < 0) exit 1; if (v > 0) better = 1 }
+      if (num(ls) && num(rs)) { v = axis(ls - rs, smargin); if (v < 0) exit 1; if (v > 0) better = 1 }
+      exit !better
+    }'
+}
+capacity_one_line() {  # <text> -> the text with control characters removed
+  printf '%s' "$1" | tr -d '\000-\037\177'
+}
+capacity_gate_unknown() {  # <why>
+  CAPACITY_GATE=unknown
+  CAPACITY_READING=$(capacity_one_line "$1")
+  echo "warning: capacity gate has no usable host comparison for $ID ($CAPACITY_READING); launching on this host and recording the unknown reading" >&2
+}
+capacity_gate_check() {  # -> 1 when a remote second mate clearly has more headroom and no --stay-local reason was given
+  local remotes=0 compared=0 line per_remote bound rc=0 out local_line row id rest better='' unreadable='' summary
+  if [ -f "$DATA/secondmates.md" ] && [ ! -L "$DATA/secondmates.md" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in '- '*) ;; *) continue ;; esac
+      secondmate_registry_parse_line "$line" || continue
+      [ "$SECONDMATE_REGISTRY_REMOTE" -ne 1 ] || remotes=$((remotes + 1))
+    done < "$DATA/secondmates.md"
+  fi
+  if [ "$remotes" -eq 0 ]; then
+    capacity_gate_unknown "no remote second mate registered"
+    return 0
+  fi
+  per_remote=${FM_CAPACITY_REMOTE_TIMEOUT:-5}
+  case "$per_remote" in ''|*[!0-9]*|0) per_remote=5 ;; esac
+  bound=$((remotes * per_remote + CAPACITY_GATE_LOCAL_BOUND))
+  out=$(fm_run_timed "$bound" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    FM_CONFIG_OVERRIDE="$CONFIG" FM_DATA_OVERRIDE="$DATA" \
+    "$SCRIPT_DIR/fm-capacity.sh" 2>/dev/null </dev/null) || rc=$?
+  local_line=$(printf '%s\n' "$out" | sed -n '/^capacity: /{p;q;}')
+  if [ -z "$local_line" ]; then
+    if fm_timed_out "$rc"; then
+      capacity_gate_unknown "capacity reading gave no answer within ${bound}s"
+    else
+      capacity_gate_unknown "capacity reading failed with exit $rc"
+    fi
+    return 0
+  fi
+  summary="local $(capacity_summary "$local_line")"
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    id=${row#remote }
+    id=${id%%:*}
+    rest=${row#remote "$id": }
+    case "$rest" in
+      'capacity: '*)
+        compared=$((compared + 1))
+        summary="$summary; $id $(capacity_summary "$rest")"
+        if capacity_remote_clearly_better "$local_line" "$rest"; then
+          better=${better:+$better, }$id
+        fi
+        ;;
+      *) unreadable=${unreadable:+$unreadable; }"$id $rest" ;;
+    esac
+  done <<CAPEOF
+$(printf '%s\n' "$out" | grep '^remote ' || true)
+CAPEOF
+  if [ "$compared" -eq 0 ]; then
+    capacity_gate_unknown "no remote second mate answered: ${unreadable:-no remote rows}"
+    return 0
+  fi
+  [ -z "$unreadable" ] || summary="$summary; unreadable: $unreadable"
+  CAPACITY_READING=$(capacity_one_line "$summary")
+  if [ -z "$better" ]; then
+    CAPACITY_GATE=local
+    [ -z "$unreadable" ] || echo "warning: capacity gate could not read every remote second mate for $ID ($(capacity_one_line "$unreadable")); compared the rest and launching on this host" >&2
+    return 0
+  fi
+  if [ "$STAY_LOCAL_SET" -eq 1 ]; then
+    CAPACITY_GATE=stay-local
+    echo "notice: $better has clearly more headroom than this host ($CAPACITY_READING); launching $ID here because --stay-local: $STAY_LOCAL" >&2
+    return 0
+  fi
+  echo "error: remote second mate $better has clearly more headroom than this host ($CAPACITY_READING); route $ID there, or pass --stay-local \"<reason>\" when it must run here (prod, dev, or GPU access, client files, local apps or stacks, review servers)" >&2
+  return 1
+}
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] \
+   && [ ! -e "$FM_HOME/$SUB_HOME_MARKER" ] && [ ! -L "$FM_HOME/$SUB_HOME_MARKER" ]; then
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  capacity_gate_check || exit 1
 fi
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   SPAWN_TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$PROJ_ABS") || {
@@ -5603,6 +5771,15 @@ fi
       delivery_value=$(fm_meta_get "$RELAUNCH_META" "$delivery_key")
       [ -z "$delivery_value" ] || echo "$delivery_key=$delivery_value"
     done
+    # The original dispatch's placement audit survives a restart too.
+    for capacity_key in capacity_gate capacity_reading stay_local; do
+      capacity_value=$(fm_meta_get "$RELAUNCH_META" "$capacity_key")
+      [ -z "$capacity_value" ] || echo "$capacity_key=$capacity_value"
+    done
+  else
+    [ -z "$CAPACITY_GATE" ] || echo "capacity_gate=$CAPACITY_GATE"
+    [ -z "$CAPACITY_READING" ] || echo "capacity_reading=$CAPACITY_READING"
+    [ "$STAY_LOCAL_SET" -eq 0 ] || echo "stay_local=$STAY_LOCAL"
   fi
   # The relaunch transaction id lets fm-control classify a post-publish
   # failure as "new record published" rather than "replacement never
