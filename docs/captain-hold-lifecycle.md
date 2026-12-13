@@ -73,8 +73,9 @@ Every captain call has two standing answers besides the choice Firstmate present
 Their accepted text forms are `Save and defer`, `defer`, `defer to <YYYY-MM-DD>`, `defer until <YYYY-MM-DD>`, `defer <YYYY-MM-DD>`, and `abandon`; the [script header](../bin/fm-captain-hold.sh) owns the exact matching.
 `defer` re-holds the task through the same tasks-axi `--until` gate any deferral uses, seven days from today, so the call leaves Captain's Call and the drain, and the dated watcher wake returns it on the date.
 A deferral keeps the call's existing hold reason, which carries the question, and prefixes the revisit date.
-Each form matches only as the whole single-line answer; any other text, including prose that starts with "defer", is the captain's own words and records as an ordinary answer.
-A dated form whose date is not a real future calendar date is `skipped:` instead of being recorded.
+Each form matches only as the whole answer.
+When the text after `defer`, `defer to`, or `defer until` is a single token that is not a real future calendar date (`defer to Friday`, a past date, `2027-02-30`), the answer is `skipped:` with a reason and the call stays held.
+A tail of two or more words, and any other text, is the captain's own words and records as an ordinary answer.
 `abandon` records the captain's words as the resolution and closes the task without doing the work, taking the explicit close-live mode when a live worker record exists.
 Either answer then clears the task's idle worker window, with a gate that matches what the answer does to the work.
 A deferral uses `bin/fm-teardown.sh --close-window-idle`: it stops only an idle worker, never touches the worktree, branch, or files, so unlanded work stays intact and is not a reason to refuse; a worker that is provably mid-turn, or an endpoint that is not this task's recorded one, refuses.

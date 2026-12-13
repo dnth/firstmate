@@ -96,9 +96,11 @@
 # same words typed in chat take one path. "Save and defer" or "defer" re-holds
 # the task through `--until` seven days from today, so the ordinary date gate,
 # board placement, and dated watcher wake resurface it; "defer to YYYY-MM-DD",
-# "defer until YYYY-MM-DD", and "defer YYYY-MM-DD" use that date. Defer-shaped
-# text with no usable future calendar date is skipped with a reason instead of
-# being recorded as an ordinary answer, which would close the call.
+# "defer until YYYY-MM-DD", and "defer YYYY-MM-DD" use that date. When the text
+# after "defer", "defer to", or "defer until" is one token that is not a real
+# future calendar date ("defer to Friday"), the answer is skipped with a reason
+# and the call stays held; a tail of two or more words is ordinary prose and is
+# recorded verbatim.
 # "Abandon" records the captain's words as the resolution and closes the task
 # without doing the work, taking the explicit close-live mode when a live worker
 # record exists. Either answer then clears the task's idle worker window.

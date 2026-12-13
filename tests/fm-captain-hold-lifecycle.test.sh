@@ -1945,7 +1945,7 @@ test_standing_defer_holds_until_and_keeps_unlanded_work() {
 
   # An exact dated form with no usable future date must skip, never close.
   local bad rc
-  for bad in "defer 2020-01-01" "defer 2027-02-30" "defer to 2027-02-30"; do
+  for bad in "defer to Friday" "defer 2020-01-01" "defer 2027-02-30" "defer until 2027-02-30"; do
     rc=0
     out=$(printf '%s\t%s\t%s\n' "$id" "$bad" "" \
       | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "typed chat" \
@@ -1964,7 +1964,7 @@ test_standing_defer_holds_until_and_keeps_unlanded_work() {
 test_prose_starting_with_defer_records_verbatim() {
   local home id out show words
   home=$(make_window_home standing-prose)
-  for words in "Defer the migration; ship the API now." "defer to Friday"; do
+  for words in "Defer the migration; ship the API now." "defer to next week"; do
     id="prose-$(printf '%s' "$words" | tr -cd '[:lower:]' | cut -c1-12)"
     tasks_in "$home" add "$id" "Prose answer fixture" --kind captain --repo sample >/dev/null \
       || fail "could not create the prose fixture"

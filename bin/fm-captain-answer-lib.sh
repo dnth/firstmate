@@ -78,10 +78,11 @@ fm_captain_standard_label() {  # <label>
 }
 
 # Print "defer<TAB><date>", "abandon", or "defer-error<TAB><reason>" for a
-# standing answer, nothing otherwise. Only a whole single-line answer matches:
-# "abandon", "defer", "save and defer", or "defer [to|until] YYYY-MM-DD".
-# Anything else, including prose that starts with "defer", is the captain's
-# own words.
+# standing answer, nothing otherwise. Only a whole answer matches: "abandon",
+# "defer", "save and defer", or "defer [to|until] <one token>". A one-token
+# tail that is not a real future YYYY-MM-DD date ("defer to Friday") is a
+# defer-error, never an ordinary answer. A tail of two or more words, and any
+# other text, is the captain's own words.
 fm_captain_answer_action() {  # <answer>
   local norm date='' reason
   norm=$(fm_captain_answer_normalize "$1")
@@ -94,8 +95,7 @@ fm_captain_answer_action() {  # <answer>
     *) return 0 ;;
   esac
   case "$date" in
-    ''|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
-    *) return 0 ;;
+    *[[:space:]]*) return 0 ;;
   esac
   if [ -n "$date" ]; then
     if ! fm_captain_defer_date_valid "$date"; then
