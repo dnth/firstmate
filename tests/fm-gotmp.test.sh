@@ -70,6 +70,8 @@ make_fake_root() {
   ln -s "$ROOT/bin/fm-treehouse-root-lib.sh" "$fake/bin/fm-treehouse-root-lib.sh"
   # Status-presentation retirement is sourced by teardown.
   ln -s "$ROOT/bin/fm-classify-lib.sh" "$fake/bin/fm-classify-lib.sh"
+  # fm-busy-lib.sh: teardown sources it for the --close-window-idle busy verdict.
+  ln -s "$ROOT/bin/fm-busy-lib.sh" "$fake/bin/fm-busy-lib.sh"
   # fm-wake-lib.sh: teardown sources it for serialized secondmate lifecycle locks.
   ln -s "$ROOT/bin/fm-wake-lib.sh" "$fake/bin/fm-wake-lib.sh"
   # fm-gate-refuse-lib.sh: teardown sources it before any fleet mutation.
@@ -164,6 +166,8 @@ test_teardown_skips_gracefully_without_tasktmp() {
   ln -s "$ROOT/bin/fm-homes-lib.sh" "$fake/bin/fm-homes-lib.sh"
   ln -s "$ROOT/bin/fm-treehouse-root-lib.sh" "$fake/bin/fm-treehouse-root-lib.sh"
   ln -s "$ROOT/bin/fm-classify-lib.sh" "$fake/bin/fm-classify-lib.sh"
+  # fm-busy-lib.sh: teardown sources it for the --close-window-idle busy verdict.
+  ln -s "$ROOT/bin/fm-busy-lib.sh" "$fake/bin/fm-busy-lib.sh"
   ln -s "$ROOT/bin/fm-wake-lib.sh" "$fake/bin/fm-wake-lib.sh"
   # fm-gate-refuse-lib.sh: teardown sources it before any fleet mutation.
   ln -s "$ROOT/bin/fm-gate-refuse-lib.sh" "$fake/bin/fm-gate-refuse-lib.sh"
