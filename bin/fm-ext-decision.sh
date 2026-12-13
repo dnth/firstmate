@@ -903,7 +903,7 @@ command_threads() {
       state=closed
     else
       case "$(fm_ext_decision_key_state "$key" "$occ")" in
-        decided|superseded) state=closed ;;
+        decided|deferred|superseded) state=closed ;;
         open) state=open ;;
         *) state=unknown ;;
       esac

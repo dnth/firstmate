@@ -2112,18 +2112,22 @@ test_24_deferred_captain_call_settles_its_post() {
   open_request "$home"
   emit_decision "$home" 1 '{"key":"hold:'"$id"'","options":[{"label":"North"},{"label":"South"}]}' >/dev/null
   deliver "$home" "$POST"
+  claim_env() {
+    env PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+      FM_CAPTAIN_HOLD_TODAY=2026-12-13 "$ROOT/bin/fm-captain-hold.sh" "$@"
+  }
   printf '%s\tSave and defer\tSave and defer\n' "$id" \
-    | PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
-      FM_CAPTAIN_HOLD_TODAY=2026-12-13 \
-      "$ROOT/bin/fm-captain-hold.sh" answers --source "test button click" >/dev/null 2>&1 \
+    | claim_env answers --source "test button click" >/dev/null 2>&1 \
     || fail "could not defer the captain call"
-  occurrence=$(home_env "$home" "$ROOT/bin/fm-captain-hold.sh" open "$id" --identity) \
+  decision_env() {
+    env PATH="$home/fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+      FM_CAPTAIN_HOLD_TODAY=2026-12-13 "$ROOT/bin/fm-ext-decision.sh" "$@"
+  }
+  occurrence=$(claim_env open "$id" --identity) \
     || fail "could not read the deferred call's lifecycle identity"
-  out=$(home_env "$home" "$ROOT/bin/fm-ext-decision.sh" still-open \
-    --key "hold:$id" --occurrence "$occurrence") || true
+  out=$(decision_env still-open --key "hold:$id" --occurrence "$occurrence") || true
   [ "$out" = deferred ] || fail "still-open reported '$out' for a deferred call"
-  home_env "$home" "$ROOT/bin/fm-ext-decision.sh" posts >/dev/null \
-    || fail "could not settle the deferred post"
+  decision_env posts >/dev/null || fail "could not settle the deferred post"
   text=$(jq -r '.text' "$home/state/ext-outbox/"*.followup.1.settled.json 2>/dev/null | head -1) || text=''
   case "$text" in
     *"Deferred until 2026-12-20"*) ;;

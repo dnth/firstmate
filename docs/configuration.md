@@ -1424,10 +1424,7 @@ The gateway reserves room for the outcome header on the final button-carrying ch
 Its `--mode done|release` is required and never inferred: `done` closes a question and `release` lifts the hold so held work proceeds.
 Its `--recommended` marks the option Firstmate advises, and a post of two or more options is refused without one unless `--no-recommendation "<reason>"` records why the call is a genuine tie; the reason travels to the outbox payload as `no_recommendation_reason`, and a single-option ask needs neither.
 The [ask header](../bin/fm-ext-ask.sh) owns that refusal.
-Every choice post also carries two standard options after Firstmate's own: `Save and defer` and `Abandon`.
-They are never recommended or confirmed, a label already supplied is not duplicated, and `--no-standard-options` omits both.
-Discord allows five buttons in one row, so a caller's own options plus that pair must fit, and an ask that would not is refused before any hold.
-Answering either one records the captain's choice through the same keyed intake as a click on any other option, and the plain-text equivalents `defer`, `defer to <YYYY-MM-DD>`, and `abandon` take the same path; [the hold lifecycle](captain-hold-lifecycle.md#standing-answers-defer-and-abandon) owns the mechanics.
+Every choice post also carries the standard `Save and defer` and `Abandon` options; the [ask header](../bin/fm-ext-ask.sh) owns their flags and button-row fit, and [the hold lifecycle](captain-hold-lifecycle.md#standing-answers-defer-and-abandon) owns what answering them does.
 For a worker's existing keyed status decision, use `bin/fm-ext-emit.sh --decision-file` directly; its [header](../bin/fm-ext-emit.sh) owns the file format and validation.
 If its file omits `sections`, the whole post is treated as protected question text.
 The [emit header's choice guard](../bin/fm-ext-emit.sh) owns the matching rules, including digit-selection cues and standalone choice headings followed by at least two option lines, and routes refused plain-text choices to `bin/fm-ext-ask.sh`.

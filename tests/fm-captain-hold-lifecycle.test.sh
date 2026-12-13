@@ -1932,6 +1932,31 @@ test_standing_defer_holds_until_and_keeps_unlanded_work() {
       >/dev/null 2>&1 || fail "replaying a defer answer failed"
   show=$(tasks_in "$home" show "$id" --full)
   assert_contains "$show" "hold_until: 2027-01-05" "a replayed defer changed its date"
+  # The board's only copy of the question survives a deferral, and repeated
+  # deferrals keep one prefix instead of nesting them.
+  assert_contains "$show" 'deferred to 2027-01-05: needs a call' \
+    "a deferral did not keep the original hold reason"
+
+  out=$(printf '%s\t%s\t%s\n' "$id" "defer until 2027-02-01" "" \
+    | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "typed chat" \
+      2> /dev/null) || fail "defer until <date> was refused"
+  assert_contains "$out" "deferred: $id until 2027-02-01" "the kept defer-until spelling did not work"
+
+  # Defer-shaped text with no usable future date must skip, never close.
+  local bad rc
+  for bad in "defer to Friday" "defer 2020-01-01" "defer 2027-02-30"; do
+    rc=0
+    out=$(printf '%s\t%s\t%s\n' "$id" "$bad" "" \
+      | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "typed chat" \
+        2> /dev/null) || rc=$?
+    [ "$rc" -ne 0 ] || fail "defer-shaped '$bad' was recorded as ordinary words"
+    assert_contains "$out" "skipped: $id (use a real YYYY-MM-DD date" \
+      "'$bad' was not skipped with the date guidance"
+    show=$(tasks_in "$home" show "$id" --full)
+    assert_contains "$show" "held: yes" "'$bad' released the call"
+  done
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "hold_until: 2027-02-01" "an unusable deferral date changed the call"
   pass "a standing defer holds through --until, leaves the live surface, and keeps unlanded work"
 }
 

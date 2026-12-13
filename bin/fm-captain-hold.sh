@@ -16,8 +16,6 @@
 # call and hides it from the live surface until its date, while a review-by
 # date keeps the call live and visible at once.
 # FM_CAPTAIN_HOLD_TODAY is a test-only YYYY-MM-DD override for today's UTC date.
-# FM_CAPTAIN_HOLD_DEFER_DAYS (default 7) is how many days a bare "defer" answer
-# keeps the call off the live surface before it resurfaces.
 #
 # There is no separate decision type. A captain call is an ordinary backlog
 # task held for the captain through this script's mandatory `hold` subcommand,
@@ -96,12 +94,14 @@
 # TWO STANDING ANSWERS. The keyed intake also understands the captain's two
 # standing ways out of a call, so a button label from bin/fm-ext-ask.sh and the
 # same words typed in chat take one path. "Save and defer" or "defer" re-holds
-# the task through `--until` with FM_CAPTAIN_HOLD_DEFER_DAYS from today, so the
-# ordinary date gate, board placement, and dated watcher wake resurface it;
-# "defer to YYYY-MM-DD", "defer until YYYY-MM-DD", and "defer YYYY-MM-DD" use
-# that date. "Abandon" records the captain's words as the resolution and closes
-# the task without doing the work, taking the explicit close-live mode when a
-# live worker record exists. Either answer then clears the task's idle worker
+# the task through `--until` seven days from today, so the ordinary date gate,
+# board placement, and dated watcher wake resurface it; "defer to YYYY-MM-DD",
+# "defer until YYYY-MM-DD", and "defer YYYY-MM-DD" use that date. Defer-shaped
+# text with no usable future calendar date is skipped with a reason instead of
+# being recorded as an ordinary answer, which would close the call.
+# "Abandon" records the captain's words as the resolution and closes the task
+# without doing the work, taking the explicit close-live mode when a live worker
+# record exists. Either answer then clears the task's idle worker
 # window through bin/fm-teardown.sh's guarded --close-window path, which runs
 # the ordinary landed-work safety gate and keeps the worktree, branch, record,
 # and backlog row whenever unlanded work would be lost. Any other text is the
@@ -269,7 +269,10 @@
 # `--deferred-until` prints the future `hold_until` date of an open call and
 # succeeds only while that date is still ahead, so a caller can distinguish a
 # deferred call from a live one; the local Discord bridge uses it to settle a
-# decision post as deferred without treating it as answered.
+# decision post as deferred without treating it as answered. Combined with
+# `--identity`, one read prints the lifecycle identity first and then the
+# deferred date on a second line, empty when the call is not deferred, so a
+# caller never spends two backlog reads on one call.
 #
 # `link` records which supervision endpoint a captain call covers,
 # so the watcher can bound repeat alerts for an endpoint whose fate already
@@ -1791,6 +1794,22 @@ sanitize_reconcile_provenance() {
 DEFER_ANSWER_DEFAULT_DAYS=7
 WINDOW_CLOSE_STATUS=
 
+# A real calendar date strictly after today, in YYYY-MM-DD form. An impossible
+# date (2027-02-30) and a past date are both refused: a past date would leave
+# the call live again at once, and neither can carry the captain's intent.
+defer_date_valid() {  # <YYYY-MM-DD>
+  local date=$1 today normalized
+  case "$date" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) return 1 ;;
+  esac
+  today=$(captain_hold_today) || return 1
+  [ "$date" \> "$today" ] || return 1
+  normalized=$(date -u -d "$date" +%F 2>/dev/null \
+    || date -u -j -f '%Y-%m-%d' "$date" +%F 2>/dev/null) || return 1
+  [ "$normalized" = "$date" ]
+}
+
 captain_hold_today() {
   local today=${FM_CAPTAIN_HOLD_TODAY:-$(date -u +%F)}
   case "$today" in
@@ -1799,32 +1818,36 @@ captain_hold_today() {
   esac
 }
 
-# Print "defer<TAB><date>" or "abandon" for a standing answer, nothing
-# otherwise. Only the labels this repo posts and the documented typed forms
-# match; anything else is the captain's own words and records as an ordinary
-# answer. A bare deferral defaults to the configured interval from today.
+# Print "defer<TAB><date>", "abandon", or "defer-error<TAB><reason>" for a
+# standing answer, nothing otherwise. Only the labels this repo posts and the
+# documented typed forms match; anything else is the captain's own words and
+# records as an ordinary answer. A bare deferral uses seven days from today,
+# and a defer-shaped answer whose date cannot be used is refused rather than
+# closed as an ordinary answer.
 captain_answer_action() {  # <answer>
-  local norm date='' days
+  local norm date='' reason
   norm=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
     | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/[[:space:]][[:space:]]*/ /g')
   case "$norm" in
     abandon) printf 'abandon\n'; return 0 ;;
     defer|'save and defer') ;;
-    'defer to '*) date=${norm#'defer to '} ;;
-    'defer until '*) date=${norm#'defer until '} ;;
+    'defer to '*|'defer until '*)
+      date=${norm#defer }
+      date=${date#to }
+      date=${date#until }
+      ;;
     'defer '*) date=${norm#defer } ;;
     *) return 0 ;;
   esac
   if [ -n "$date" ]; then
-    case "$date" in
-      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
-      *) return 0 ;;
-    esac
+    if ! defer_date_valid "$date"; then
+      reason="use a real YYYY-MM-DD date after $(captain_hold_today), not $date"
+      printf 'defer-error\t%s\n' "$reason"
+      return 0
+    fi
   else
-    days=${FM_CAPTAIN_HOLD_DEFER_DAYS:-$DEFER_ANSWER_DEFAULT_DAYS}
-    case "$days" in ''|*[!0-9]*|0*) days=$DEFER_ANSWER_DEFAULT_DAYS ;; esac
-    date=$(hold_review_by_for_stamp "$(captain_hold_today)" "$days") \
-      || fail "could not compute the deferral date"
+    date=$(hold_review_by_for_stamp "$(captain_hold_today)" "$DEFER_ANSWER_DEFAULT_DAYS") \
+      || { printf 'defer-error\tcould not compute the deferral date\n'; return 0; }
   fi
   printf 'defer\t%s\n' "$date"
 }
@@ -1929,6 +1952,11 @@ command_answers() {
         defer_date=${action#*$'\t'}
         action=defer
         ;;
+      defer-error$'\t'*)
+        printf 'skipped: %s (%s)\n' "$key" "${action#*$'\t'}"
+        skipped=$((skipped + 1))
+        continue
+        ;;
     esac
     resolve_rc=0
     id=$(resolve_entry "$origin" "$key" 2>"$err") || resolve_rc=$?
@@ -2021,7 +2049,20 @@ command_answers() {
       continue
     fi
     if [ "$action" = defer ]; then
-      reason="captain deferred this call: $answer"
+      # The hold reason is the only copy of the question on the board, so a
+      # deferral keeps it and adds the revisit date instead of replacing it.
+      reason=$(show_field_value "$show" hold_reason)
+      # Re-deferring replaces the previous revisit date instead of nesting it.
+      case "$reason" in
+        'deferred to '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]': '*)
+          reason=${reason#*': '} ;;
+      esac
+      if [ -n "$reason" ]; then
+        reason="deferred to $defer_date: $reason"
+      else
+        reason="captain deferred this call to $defer_date: $answer"
+      fi
+      reason=$(sanitize_field "$reason")
       reason=$(printf '%s' "$reason" | tr '()' '  ')
       if "$0" hold "$id" --reason "$reason" --until "$defer_date" </dev/null >/dev/null 2>"$err"; then
         printf 'deferred: %s until %s\n' "$id" "$defer_date"
@@ -2710,14 +2751,21 @@ command_open() {  # <task-id> [--identity] [--deferred-until] [--distinguish-abs
         until=$FM_BACKLOG_ROW_HOLD_UNTIL
         case "$until" in
           [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
-          *) return 1 ;;
+          *) until='' ;;
         esac
-        today=$(captain_hold_today) || return 1
-        if [ "$until" \> "$today" ]; then
+        if [ -n "$until" ]; then
+          today=$(captain_hold_today) || return 1
+          [ "$until" \> "$today" ] || until=''
+        fi
+        if [ "$identity" -eq 1 ]; then
+          # With both flags, the identity line prints first and this second
+          # line carries the future date, empty when the call is not deferred.
           printf '%s\n' "$until"
           return 0
         fi
-        return 1
+        [ -n "$until" ] || return 1
+        printf '%s\n' "$until"
+        return 0
       fi
       return 0
     fi

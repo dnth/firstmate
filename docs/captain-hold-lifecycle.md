@@ -71,7 +71,9 @@ The Captain's Deck plugin is the third: it writes keyed lines itself and calls `
 
 Every captain call has two standing answers besides the choice Firstmate presents, and both take the one keyed intake: a `Save and defer` button from `bin/fm-ext-ask.sh`, or the same words typed in chat.
 Their accepted text forms are `Save and defer`, `defer`, `defer to <YYYY-MM-DD>`, `defer until <YYYY-MM-DD>`, `defer <YYYY-MM-DD>`, and `abandon`; the [script header](../bin/fm-captain-hold.sh) owns the exact matching.
-`defer` re-holds the task through the same tasks-axi `--until` gate any deferral uses, defaulting to `FM_CAPTAIN_HOLD_DEFER_DAYS` (7) from today, so the call leaves Captain's Call and the drain, and the dated watcher wake returns it on the date.
+`defer` re-holds the task through the same tasks-axi `--until` gate any deferral uses, seven days from today, so the call leaves Captain's Call and the drain, and the dated watcher wake returns it on the date.
+A deferral keeps the call's existing hold reason, which carries the question, and prefixes the revisit date.
+Defer-shaped text with no usable future calendar date is `skipped:` instead of being recorded as an ordinary answer.
 `abandon` records the captain's words as the resolution and closes the task without doing the work, taking the explicit close-live mode when a live worker record exists.
 Either answer then asks `bin/fm-teardown.sh --close-window` to clear the task's idle worker window.
 That path runs the ordinary landed-work and dirty-worktree safety gate and stops after the endpoint close: when anything is unlanded it refuses, and the worktree, branch, task record, and backlog row all stay so the work can resume through the normal relaunch path.

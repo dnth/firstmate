@@ -667,7 +667,7 @@ fm_ext_decision_key_outcome() {
   case "$key" in
     hold:*)
       task=${key#hold:}
-      current=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --identity 2>/dev/null)
+      current=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --identity --deferred-until 2>/dev/null)
       rc=$?
       detail=
       if [ "$rc" = 1 ]; then
@@ -677,13 +677,21 @@ fm_ext_decision_key_outcome() {
         rc=$?
         current=
       elif [ "$rc" != 0 ]; then
-        detail=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --identity 2>&1 >/dev/null)
+        detail=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --identity --deferred-until 2>&1 >/dev/null)
       fi
+      until=''
+      case "$current" in
+        *$'\n'*)
+          until=${current#*$'\n'}
+          until=${until%%$'\n'*}
+          current=${current%%$'\n'*}
+          ;;
+      esac
       case "$rc" in
         0)
           if [ -n "$occurrence" ] && [ "$current" != "$occurrence" ]; then
             printf 'superseded\t\n'
-          elif until=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --deferred-until 2>/dev/null); then
+          elif [ -n "$until" ]; then
             printf 'deferred\t%s\n' "$until"
           else
             printf 'open\t\n'

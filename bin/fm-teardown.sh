@@ -285,7 +285,6 @@ FORCE=${2:-}
 CLOSE_WINDOW_ONLY=0
 case "$FORCE" in
   --close-window)
-    [ "$#" -le 2 ] || { echo "error: --close-window takes no other flag" >&2; exit 2; }
     CLOSE_WINDOW_ONLY=1
     FORCE=''
     ;;
