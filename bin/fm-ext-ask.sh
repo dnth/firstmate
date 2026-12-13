@@ -62,8 +62,11 @@
 # "Save and defer" and "Abandon", so the captain can keep a call off the live
 # surface or close it without working through it. They carry no recommendation
 # and no confirmation, and a label the caller already gave is not duplicated.
-# --no-standard-options omits both. Because Discord allows five buttons in one
-# row, a caller's options plus the standard pair must fit
+# --no-standard-options omits both. A caller option the standing-answer matcher
+# would claim (for example "Defer" or "Defer to next release") is refused before
+# any hold, unless it is one of the two standard labels, which are deduplicated
+# and may not be recommended or confirmed. Because Discord allows five buttons
+# in one row, a caller's options plus the standard pair must fit
 # FM_EXT_DECISION_MAX_OPTIONS; otherwise the ask is refused before any hold and
 # names that flag. The answer path maps the two labels, and the plain-text
 # equivalents "defer", "defer to <date>", and "abandon", to the deferral and
@@ -82,6 +85,11 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # shellcheck source=bin/fm-ext-lib.sh
 . "$SCRIPT_DIR/fm-ext-lib.sh"
+# The standing-answer vocabulary owner. It is shared so a caller option the
+# answer matcher would claim is refused here, before any hold, instead of
+# posting a button that can never be recorded.
+# shellcheck source=bin/fm-captain-answer-lib.sh
+. "$SCRIPT_DIR/fm-captain-answer-lib.sh"
 
 usage() {
   cat >&2 <<'EOF'
@@ -212,15 +220,45 @@ if [ "$OPTION_COUNT" -ge 2 ] && [ -z "$NO_RECOMMENDATION_SET" ]; then
     || die "a post of $OPTION_COUNT options must mark one --recommended, or pass --no-recommendation \"<reason>\" when no option is genuinely better"
 fi
 
+# A caller's own option must be recordable, and the two standard labels belong
+# to the append below: refuse a label the standing-answer matcher would claim,
+# and refuse --recommended or --confirm on a standard label, because that would
+# put a star on a label the matcher no longer sees verbatim.
+if [ "$FREE_TEXT" = 0 ]; then
+  while IFS= read -r caller_label; do
+    [ -n "$caller_label" ] || continue
+    standard_key=$(fm_captain_standard_label "$caller_label")
+    if [ -n "$standard_key" ]; then
+      if jq -e --arg lbl "$caller_label" \
+        'any(.[]; .label == $lbl and ((.recommended // false) or (.confirm // false)))' \
+        <<<"$OPTIONS_JSON" >/dev/null 2>&1; then
+        die "the standard option '$caller_label' is never recommended or confirmed; let the post add it, or use --no-standard-options and rename it"
+      fi
+      continue
+    fi
+    case "$(fm_captain_answer_action "$caller_label")" in
+      '') ;;
+      *) die "option '$caller_label' collides with a standing captain answer; rename it (only 'Save and defer' and 'Abandon' are reserved)" ;;
+    esac
+  done <<EOF
+$(jq -r '.[].label' <<<"$OPTIONS_JSON")
+EOF
+fi
+
 # The captain's two standing answers to every call, appended after the caller's
 # own options so a stale or not-now decision can leave the live surface without
 # working through it. The caller's recommendation rule above applies only to
 # its own options; these are never recommended or confirmed.
 if [ "$FREE_TEXT" = 0 ] && [ "$STANDARD_OPTIONS" = 1 ]; then
   for standard_label in "Save and defer" "Abandon"; do
-    jq -e --arg lbl "$standard_label" \
-      'any(.[]; (.label | ascii_downcase) == ($lbl | ascii_downcase))' \
-      <<<"$OPTIONS_JSON" >/dev/null 2>&1 && continue
+    standard_key=$(fm_captain_standard_label "$standard_label")
+    duplicate=0
+    while IFS= read -r caller_label; do
+      [ "$(fm_captain_standard_label "$caller_label")" = "$standard_key" ] && { duplicate=1; break; }
+    done <<EOF
+$(jq -r '.[].label' <<<"$OPTIONS_JSON")
+EOF
+    [ "$duplicate" = 0 ] || continue
     [ "$(jq 'length' <<<"$OPTIONS_JSON")" -lt "$FM_EXT_DECISION_MAX_OPTIONS" ] \
       || die "these options plus the standard Save and defer and Abandon buttons exceed $FM_EXT_DECISION_MAX_OPTIONS buttons; give fewer --option labels or pass --no-standard-options"
     OPTIONS_JSON=$(jq -c --arg lbl "$standard_label" '. + [{"label": $lbl}]' <<<"$OPTIONS_JSON") \

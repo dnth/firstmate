@@ -40,7 +40,7 @@
 #   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
 #   fm-captain-hold.sh verify <origin-id> [--require-answered]
 #   fm-captain-hold.sh due
-#   fm-captain-hold.sh open <task-id> [--identity] [--deferred-until] [--distinguish-absent]
+#   fm-captain-hold.sh open <task-id> [--identity [--deferred-until]] [--distinguish-absent]
 #   fm-captain-hold.sh link <task-id> --endpoint <endpoint-id>
 #   fm-captain-hold.sh endpoint-open <endpoint-id> [--identity]
 #   fm-captain-hold.sh answered <task-id>
@@ -101,10 +101,13 @@
 # being recorded as an ordinary answer, which would close the call.
 # "Abandon" records the captain's words as the resolution and closes the task
 # without doing the work, taking the explicit close-live mode when a live worker
-# record exists. Either answer then clears the task's idle worker
-# window through bin/fm-teardown.sh's guarded --close-window path, which runs
-# the ordinary landed-work safety gate and keeps the worktree, branch, record,
-# and backlog row whenever unlanded work would be lost. Any other text is the
+# record exists. Either answer then clears the task's idle worker window.
+# A deferral uses bin/fm-teardown.sh --close-window-idle, which stops only an
+# idle worker and never touches the worktree, branch, or files, so unlanded
+# work is kept and never blocks it, while a mid-turn worker refuses. An
+# abandonment uses --close-window, the full landed-work safety gate, and keeps
+# the worktree, branch, record, and backlog row whenever unlanded work would be
+# lost. Any other text is the
 # captain's own words and records as an ordinary answer. `answer` itself refuses
 # a decision file that is only a standing answer, so a chat channel that records
 # directly cannot bypass the deferral or abandonment mechanics.
@@ -266,13 +269,12 @@
 # crew task reaches a due stale alarm - its open backlog hold need not appear in
 # the task's last status line - and on a 0 bounds repeated alarms from new pane
 # hashes for the decision.
-# `--deferred-until` prints the future `hold_until` date of an open call and
-# succeeds only while that date is still ahead, so a caller can distinguish a
-# deferred call from a live one; the local Discord bridge uses it to settle a
-# decision post as deferred without treating it as answered. Combined with
-# `--identity`, one read prints the lifecycle identity first and then the
-# deferred date on a second line, empty when the call is not deferred, so a
-# caller never spends two backlog reads on one call.
+# `--deferred-until` is valid only together with `--identity`, and the one
+# read then prints the lifecycle identity on the first line and the future
+# `hold_until` date on the second, empty when the call is not deferred, so a
+# caller never spends two backlog reads on one call. The local Discord bridge
+# uses it to settle a decision post as deferred without treating it as
+# answered.
 #
 # `link` records which supervision endpoint a captain call covers,
 # so the watcher can bound repeat alerts for an endpoint whose fate already
@@ -341,6 +343,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
+# shellcheck source=bin/fm-captain-answer-lib.sh
+. "$SCRIPT_DIR/fm-captain-answer-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-classify-lib.sh"
@@ -476,7 +480,7 @@ load_decision() {  # <path>; sets DECISION_TEXT and DECISION_DIGEST
   if [ -f "$CONFIG/hold-answer-words" ] && is_option_selection "$decision"; then
     fail "decision file contains only option $decision; include the displayed option words"
   fi
-  if [ -n "$(captain_answer_action "$decision")" ]; then
+  if [ -n "$(fm_captain_answer_action "$decision")" ]; then
     fail "decision file holds the standing answer '$decision'; record it through bin/fm-captain-hold.sh answers so its deferral or abandonment mechanics run"
   fi
   DECISION_TEXT=$decision
@@ -1791,77 +1795,33 @@ sanitize_reconcile_provenance() {
 # the idle worker window is cleared only by bin/fm-teardown.sh's guarded
 # --close-window path, which refuses and keeps every record when the task's
 # worktree holds unlanded work.
-DEFER_ANSWER_DEFAULT_DAYS=7
 WINDOW_CLOSE_STATUS=
 
-# A real calendar date strictly after today, in YYYY-MM-DD form. An impossible
-# date (2027-02-30) and a past date are both refused: a past date would leave
-# the call live again at once, and neither can carry the captain's intent.
-defer_date_valid() {  # <YYYY-MM-DD>
-  local date=$1 today normalized
-  case "$date" in
-    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
-    *) return 1 ;;
-  esac
-  today=$(captain_hold_today) || return 1
-  [ "$date" \> "$today" ] || return 1
-  normalized=$(date -u -d "$date" +%F 2>/dev/null \
-    || date -u -j -f '%Y-%m-%d' "$date" +%F 2>/dev/null) || return 1
-  [ "$normalized" = "$date" ]
-}
-
 captain_hold_today() {
-  local today=${FM_CAPTAIN_HOLD_TODAY:-$(date -u +%F)}
-  case "$today" in
-    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) printf '%s\n' "$today" ;;
-    *) fail "FM_CAPTAIN_HOLD_TODAY must be a YYYY-MM-DD date: $today" ;;
-  esac
+  local today
+  today=$(fm_captain_answer_today) \
+    || fail "FM_CAPTAIN_HOLD_TODAY must be a YYYY-MM-DD date: ${FM_CAPTAIN_HOLD_TODAY:-}"
+  printf '%s\n' "$today"
 }
 
-# Print "defer<TAB><date>", "abandon", or "defer-error<TAB><reason>" for a
-# standing answer, nothing otherwise. Only the labels this repo posts and the
-# documented typed forms match; anything else is the captain's own words and
-# records as an ordinary answer. A bare deferral uses seven days from today,
-# and a defer-shaped answer whose date cannot be used is refused rather than
-# closed as an ordinary answer.
-captain_answer_action() {  # <answer>
-  local norm date='' reason
-  norm=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
-    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/[[:space:]][[:space:]]*/ /g')
-  case "$norm" in
-    abandon) printf 'abandon\n'; return 0 ;;
-    defer|'save and defer') ;;
-    'defer to '*|'defer until '*)
-      date=${norm#defer }
-      date=${date#to }
-      date=${date#until }
-      ;;
-    'defer '*) date=${norm#defer } ;;
-    *) return 0 ;;
-  esac
-  if [ -n "$date" ]; then
-    if ! defer_date_valid "$date"; then
-      reason="use a real YYYY-MM-DD date after $(captain_hold_today), not $date"
-      printf 'defer-error\t%s\n' "$reason"
-      return 0
-    fi
-  else
-    date=$(hold_review_by_for_stamp "$(captain_hold_today)" "$DEFER_ANSWER_DEFAULT_DAYS") \
-      || { printf 'defer-error\tcould not compute the deferral date\n'; return 0; }
-  fi
-  printf 'defer\t%s\n' "$date"
-}
+# The standing-answer vocabulary and date rules are owned by
+# bin/fm-captain-answer-lib.sh so bin/fm-ext-ask.sh can refuse a label the
+# matcher would claim before it posts it.
 
-# Clear one held task's idle worker window through the guarded close-only
-# teardown path. A nonzero exit means the safety gate kept the window; its
-# first line says why. Never an error for the answer path: the decision record
-# is already durable and the window is optional cleanup.
-window_close_after_answer() {  # <task-id>
-  local out rc reason
+# Clear one held task's idle worker window through the close-only teardown
+# path. A deferral uses the idle mode: it stops an idle worker and never
+# touches the worktree, branch, or files, so unlanded work is kept and never
+# blocks the close, but a mid-turn worker refuses. An abandonment keeps the
+# full landed-work safety gate. A nonzero exit means the gate kept the window;
+# its first line says why. Never an error for the answer path: the decision
+# record is already durable and the window is optional cleanup.
+window_close_after_answer() {  # <task-id> [idle|guarded]
+  local out rc reason mode=${2:-guarded} flag=--close-window
+  [ "$mode" != idle ] || flag=--close-window-idle
   WINDOW_CLOSE_STATUS=
   rc=0
   out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-teardown.sh" "$1" --close-window 2>&1) || rc=$?
+    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-teardown.sh" "$1" "$flag" 2>&1) || rc=$?
   if [ "$rc" -eq 0 ]; then
     case "$out" in
       *"no live worker record"*)
@@ -1945,7 +1905,7 @@ command_answers() {
         continue
         ;;
     esac
-    action=$(captain_answer_action "$answer") || fail "could not classify the answer"
+    action=$(fm_captain_answer_action "$answer") || fail "could not classify the answer"
     defer_date=''
     case "$action" in
       defer$'\t'*)
@@ -2067,7 +2027,7 @@ command_answers() {
       if "$0" hold "$id" --reason "$reason" --until "$defer_date" </dev/null >/dev/null 2>"$err"; then
         printf 'deferred: %s until %s\n' "$id" "$defer_date"
         deferred=$((deferred + 1))
-        window_close_after_answer "$id"
+        window_close_after_answer "$id" idle
       else
         reason=$(tr -d '\n' < "$err" | sed 's/^fm-captain-hold: //')
         printf 'skipped: %s (%s)\n' "$id" "$reason"
@@ -2713,6 +2673,10 @@ command_open() {  # <task-id> [--identity] [--deferred-until] [--distinguish-abs
       exit 2
       ;;
   esac
+  if [ "$deferred_until" -eq 1 ] && [ "$identity" -eq 0 ]; then
+    printf 'fm-captain-hold: --deferred-until prints the date on the line after --identity; pass both\n' >&2
+    exit 2
+  fi
   data=$(fm_backlog_data_absolute "$DATA") \
     || { printf 'fm-captain-hold: data directory cannot be resolved: %s\n' "$DATA" >&2; exit 2; }
   root=$(fm_backlog_root "$data") \
@@ -2757,15 +2721,9 @@ command_open() {  # <task-id> [--identity] [--deferred-until] [--distinguish-abs
           today=$(captain_hold_today) || return 1
           [ "$until" \> "$today" ] || until=''
         fi
-        if [ "$identity" -eq 1 ]; then
-          # With both flags, the identity line prints first and this second
-          # line carries the future date, empty when the call is not deferred.
-          printf '%s\n' "$until"
-          return 0
-        fi
-        [ -n "$until" ] || return 1
+        # The identity line already printed above; this second line carries
+        # the future date, empty when the call is not deferred.
         printf '%s\n' "$until"
-        return 0
       fi
       return 0
     fi

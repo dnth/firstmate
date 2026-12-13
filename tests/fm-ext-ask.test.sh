@@ -646,14 +646,32 @@ test_14_standard_defer_and_abandon_options() {
 
   home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 3 \
     --task duplicate-call --title "Duplicate call" --repo sample --reason "needs a call" --mode "done" \
-    --text-file "$home/body.txt" --option "Abandon" --recommended --option "Proceed" >/dev/null \
+    --text-file "$home/body.txt" --option "Abandon" --option "Proceed" --recommended >/dev/null \
     || fail "an ask that already named Abandon was refused"
   jq -e '([.decision.options[].label] | map(ascii_downcase) | length == (unique | length))
-    and ([.decision.options[].label] == ["⭐ Abandon","Proceed","Save and defer"])' \
+    and ([.decision.options[].label] == ["Abandon","⭐ Proceed","Save and defer"])' \
     "$(payload_of "$home" answer 3)" >/dev/null \
     || fail "an existing Abandon option was duplicated or reordered"
 
+  # A caller label the answer matcher would claim, and a starred standard
+  # label, are both refused before any hold: every button must be recordable.
   out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 4 \
+    --task defer-label --title "Defer label" --repo sample --reason "needs a call" --mode "done" \
+    --text-file "$home/body.txt" --option "Defer to next release" 2>&1)
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "an ask accepted an option label the standing-answer matcher claims"
+  assert_contains "$out" "collides with a standing captain answer" "the collision refusal did not say why"
+  if home_env "$home" "$ROOT/bin/fm-captain-hold.sh" open defer-label >/dev/null 2>&1; then
+    fail "a refused colliding label left a captain hold behind"
+  fi
+  out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 5 \
+    --task starred-standard --title "Starred standard" --repo sample --reason "needs a call" --mode "done" \
+    --text-file "$home/body.txt" --option "Abandon" --recommended 2>&1)
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "an ask accepted a recommended standard label"
+  assert_contains "$out" "never recommended or confirmed" "the standard-label refusal did not say why"
+
+  out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 6 \
     --task full-row --title "Full row" --repo sample --reason "needs a call" --mode "done" \
     --text-file "$home/body.txt" \
     --option A --recommended --option B --option C --option D 2>&1)
@@ -663,7 +681,7 @@ test_14_standard_defer_and_abandon_options() {
   if home_env "$home" "$ROOT/bin/fm-captain-hold.sh" open full-row >/dev/null 2>&1; then
     fail "a refused ask must not leave a captain hold behind"
   fi
-  pass "14 every choice carries Save and defer and Abandon unless it opts out, and overflow refuses first"
+  pass "14 every choice carries Save and defer and Abandon unless it opts out; collisions and overflow refuse first"
 }
 
 

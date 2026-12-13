@@ -1905,12 +1905,13 @@ test_standing_defer_holds_until_and_keeps_unlanded_work() {
     | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "test button click" \
       2> "$home/defer.err") || fail "the defer answer failed: $(cat "$home/defer.err")"
   assert_contains "$out" "deferred: $id until 2026-12-20" "a bare defer did not default to seven days"
-  assert_grep "window-kept: $id" "$home/defer.err" "a defer over unlanded work did not keep the window"
+  assert_grep "window-closed: $id" "$home/defer.err" \
+    "a defer over unlanded work did not clear the idle window"
   assert_present "$home/state/$id.meta" "a defer dropped the task record"
   assert_present "$proj/scratch.txt" "a defer discarded unlanded work"
   show=$(tasks_in "$home" show "$id" --full)
   assert_contains "$show" "hold_until: 2026-12-20" "the deferral date was not recorded through --until"
-  assert_contains "$show" "held: yes" "the deferred call is not still held"
+  assert_contains "$show" "hold_kind: captain" "the deferred call lost its captain hold"
   assert_contains "$show" "state: queued" "the defer closed the call"
   json=$(run_bearings "$home") || fail "Bearings failed with a deferred call"
   printf '%s' "$json" | jq -e --arg id "$id" \
@@ -1953,7 +1954,7 @@ test_standing_defer_holds_until_and_keeps_unlanded_work() {
     assert_contains "$out" "skipped: $id (use a real YYYY-MM-DD date" \
       "'$bad' was not skipped with the date guidance"
     show=$(tasks_in "$home" show "$id" --full)
-    assert_contains "$show" "held: yes" "'$bad' released the call"
+    assert_contains "$show" "hold_kind: captain" "'$bad' released the call"
   done
   show=$(tasks_in "$home" show "$id" --full)
   assert_contains "$show" "hold_until: 2027-02-01" "an unusable deferral date changed the call"
@@ -2003,9 +2004,16 @@ test_standing_abandon_closes_with_words_and_guarded_window() {
   assert_present "$home/state/$id.meta" "an abandon removed the task record"
   assert_present "$home/projects/sample/base.txt" "an abandon removed the worktree"
   [ -z "$(due_at "$home" 2026-12-13)" ] || fail "an abandoned call stayed due"
+
+  # A recommended option's stored label carries a star; the matcher strips it.
+  id=standing-starred
+  seed_window_call "$home" "$id"
+  out=$(printf '%s\t%s\t%s\n' "$id" "⭐ Abandon" "5. ⭐ Abandon" \
+    | run_captain "$home" answers --source "typed chat" 2> /dev/null) \
+    || fail "a starred standard label was not recorded"
+  assert_contains "$out" "closed: $id" "a starred Abandon did not close the call"
   pass "a standing abandon records the captain's words, closes the call, and clears its window only when safe"
 }
-
 
 # config/hold-answer-words is an opt-in guard: without it, a bare option
 # selection still closes a call and no selected-answer line appears; with it, a

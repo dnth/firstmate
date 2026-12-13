@@ -75,8 +75,10 @@ Their accepted text forms are `Save and defer`, `defer`, `defer to <YYYY-MM-DD>`
 A deferral keeps the call's existing hold reason, which carries the question, and prefixes the revisit date.
 Defer-shaped text with no usable future calendar date is `skipped:` instead of being recorded as an ordinary answer.
 `abandon` records the captain's words as the resolution and closes the task without doing the work, taking the explicit close-live mode when a live worker record exists.
-Either answer then asks `bin/fm-teardown.sh --close-window` to clear the task's idle worker window.
-That path runs the ordinary landed-work and dirty-worktree safety gate and stops after the endpoint close: when anything is unlanded it refuses, and the worktree, branch, task record, and backlog row all stay so the work can resume through the normal relaunch path.
+Either answer then clears the task's idle worker window, with a gate that matches what the answer does to the work.
+A deferral uses `bin/fm-teardown.sh --close-window-idle`: it stops only an idle worker, never touches the worktree, branch, or files, so unlanded work stays intact and is not a reason to refuse; a worker that is provably mid-turn, or an endpoint that is not this task's recorded one, refuses.
+An abandonment uses `bin/fm-teardown.sh --close-window`, which runs the ordinary landed-work and dirty-worktree safety gate and refuses while anything is unlanded.
+Both stop after the endpoint close and keep the worktree, branch, task record, and backlog row, so the work can resume through the normal relaunch path.
 A refusal is reported as `window-kept:` and never fails the answer, because the durable decision is already recorded.
 
 ## Reconcile: re-check reality, never a blind close

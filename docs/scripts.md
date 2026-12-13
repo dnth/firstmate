@@ -27,6 +27,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-backlog-handoff.sh`  | Validate and delegate queued backlog-item moves into a secondmate home               |
 | `fm-backlog-receive.sh`  | Idempotently ingest one confined remote handoff outbox through tasks-axi             |
 | `fm-captain-hold.sh`     | Create, verify, complete, answer, reconcile, and resolve captain-held backlog tasks  |
+| `fm-captain-answer-lib.sh` | Shared standing-answer vocabulary and deferral-date rules for the ask surface and the hold intake |
 | `fm-decision-hold.sh`    | Transitional compatibility shim mapping the retired decision verbs onto fm-captain-hold.sh |
 | `fm-bearings-board.sh`   | Build and arm the interactive Lavish fleet board; writes the durable state/decision-cards store |
 | `fm-tasks-axi.sh`        | Run tasks-axi against this home's backlog from any working directory                 |
@@ -149,7 +150,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode |
 | `fm-promote-transaction.sh` | Execute the pinned store's recoverable scout-to-ship promotion phases              |
 | `fm-worktree-clean-lib.sh` | Own the shared fail-closed worktree cleanliness predicate and the named-head gate on a ship `done:` |
-| `fm-teardown.sh`         | Fail-closed teardown: return landed ship worktrees, require completed scout deliverables, retire secondmate homes; `--close-window` runs the same safety gates and stops at the endpoint close, keeping the worktree, branch, record, and row |
+| `fm-teardown.sh`         | Fail-closed teardown: return landed ship worktrees, require completed scout deliverables, retire secondmate homes; `--close-window` runs the same safety gates and stops at the endpoint close, and `--close-window-idle` closes only an idle worker without the landed-work gate; both keep the worktree, branch, record, and row |
 | `fm-pane-autoclose.sh`   | Close a finished task's Herdr pane after its delivery receipt, gated on a terminal done: claim with its artifact and no remaining follow-on work |
 | `fm-harness.sh`          | Detect the running harness and resolve crew or secondmate harness, model, and effort |
 | `fm-pi-compatible-lib.sh` | Shared membership predicate for the verified Pi-compatible harness family            |

@@ -132,7 +132,12 @@
 #   with the same locked backend close, reaps its stopped processes, and stops
 #   there: the worktree, branch, task record, and backlog row are all kept, so
 #   the task can resume through the normal relaunch path. A parked no-mistakes
-#   run is left intact for that relaunch instead of being aborted. It refuses to discard
+#   run is left intact for that relaunch instead of being aborted.
+#   --close-window-idle is the deferral mode: it validates the same endpoint
+#   identity and refuses a mid-turn worker (bin/fm-busy-lib.sh's semantic
+#   verdict), but skips the landed/dirty worktree gate, because stopping an
+#   idle worker never touches the worktree, branch, or files. Unlanded work is
+#   therefore kept, not a reason to refuse. Abandonment keeps --close-window. It refuses to discard
 #   anything and is never combined with --force. Captain-hold defer and abandon
 #   use it for the optional idle-window clear; a refusal keeps everything and
 #   names why.
@@ -259,6 +264,10 @@ SUB_HOME_MARKER=".fm-secondmate-home"
 . "$SCRIPT_DIR/fm-homes-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# The semantic turn-lifecycle owner: --close-window-idle refuses a mid-turn
+# worker and never guesses from CPU, mtime, or pane rendering.
+# shellcheck source=bin/fm-busy-lib.sh
+. "$SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-gate-refuse-lib.sh
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
@@ -283,9 +292,15 @@ ID=$1
 FORCE=${2:-}
 [ "$#" -le 2 ] || { echo "error: fm-teardown.sh takes at most one flag" >&2; exit 2; }
 CLOSE_WINDOW_ONLY=0
+CLOSE_WINDOW_IDLE=0
 case "$FORCE" in
   --close-window)
     CLOSE_WINDOW_ONLY=1
+    FORCE=''
+    ;;
+  --close-window-idle)
+    CLOSE_WINDOW_ONLY=1
+    CLOSE_WINDOW_IDLE=1
     FORCE=''
     ;;
 esac
@@ -601,6 +616,12 @@ fm_backend_validate_task_endpoint "$META" "$ID" || exit 1
 BACKEND=$FM_BACKEND_VALIDATED_BACKEND
 T=$FM_BACKEND_VALIDATED_TARGET
 WT=$(fm_meta_get "$META" worktree)
+if [ "$CLOSE_WINDOW_IDLE" = 1 ]; then
+  if fm_busy_is_busy "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE"; then
+    echo "REFUSED: task $ID's worker is mid-turn; --close-window-idle closes only an idle worker and leaves the pane untouched" >&2
+    exit 1
+  fi
+fi
 PROJ=$(fm_meta_get "$META" project)
 T_ORCA=
 [ "$BACKEND" != orca ] || T_ORCA=$T
@@ -3157,7 +3178,7 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] &&
   ORCA_PATH_MATCH_VERIFIED=1
 fi
 
-if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ] && [ "$CLOSE_WINDOW_IDLE" = 0 ]; then
   if validate_worktree_teardown_safety; then
     :
   else
@@ -3297,7 +3318,7 @@ fi
 # Writers can save changes while their run concludes or their processes exit.
 # Re-prove the stopped copy on every backend before publishing completion or
 # deleting its branch. Keep the later Treehouse stale-lock callback as well.
-if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ] && [ "$CLOSE_WINDOW_IDLE" = 0 ]; then
   validate_worktree_teardown_safety || exit 1
 fi
 
