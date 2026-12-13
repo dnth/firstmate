@@ -16,6 +16,8 @@
 # call and hides it from the live surface until its date, while a review-by
 # date keeps the call live and visible at once.
 # FM_CAPTAIN_HOLD_TODAY is a test-only YYYY-MM-DD override for today's UTC date.
+# FM_CAPTAIN_HOLD_DEFER_DAYS (default 7) is how many days a bare "defer" answer
+# keeps the call off the live surface before it resurfaces.
 #
 # There is no separate decision type. A captain call is an ordinary backlog
 # task held for the captain through this script's mandatory `hold` subcommand,
@@ -40,7 +42,7 @@
 #   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
 #   fm-captain-hold.sh verify <origin-id> [--require-answered]
 #   fm-captain-hold.sh due
-#   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
+#   fm-captain-hold.sh open <task-id> [--identity] [--deferred-until] [--distinguish-absent]
 #   fm-captain-hold.sh link <task-id> --endpoint <endpoint-id>
 #   fm-captain-hold.sh endpoint-open <endpoint-id> [--identity]
 #   fm-captain-hold.sh answered <task-id>
@@ -72,8 +74,12 @@
 # card.
 #
 # `answer` records the captain's exact words and resolves the call in the same
-# act. It requires a non-empty captain decision file of at most 8192 bytes and
-# writes a resolution block while preserving the leading hold-set stamp until
+# act. It requires a non-empty captain decision file of at most 8192 bytes.
+# With config/hold-answer-words present, it also refuses a file holding only
+# an option selection (one letter or digit, bare, in parentheses, or followed
+# by `.` or `)`, with any surrounding blanks), because the displayed option
+# words must be recorded with it. It writes a resolution block while preserving
+# the leading hold-set stamp until
 # the close succeeds (the previous body is preserved and archived through
 # tasks-axi --archive-body). It closes a question with `tasks-axi done` - or,
 # with `--release`, lifts the hold with `tasks-axi unhold` so a captain-gated
@@ -87,6 +93,21 @@
 # An exact retry also completes unfinished ordering normalization and
 # is idempotent only when its requested close mode
 # matches the newest record; a changed decision or a mode mismatch is rejected.
+# TWO STANDING ANSWERS. The keyed intake also understands the captain's two
+# standing ways out of a call, so a button label from bin/fm-ext-ask.sh and the
+# same words typed in chat take one path. "Save and defer" or "defer" re-holds
+# the task through `--until` with FM_CAPTAIN_HOLD_DEFER_DAYS from today, so the
+# ordinary date gate, board placement, and dated watcher wake resurface it;
+# "defer to YYYY-MM-DD", "defer until YYYY-MM-DD", and "defer YYYY-MM-DD" use
+# that date. "Abandon" records the captain's words as the resolution and closes
+# the task without doing the work, taking the explicit close-live mode when a
+# live worker record exists. Either answer then clears the task's idle worker
+# window through bin/fm-teardown.sh's guarded --close-window path, which runs
+# the ordinary landed-work safety gate and keeps the worktree, branch, record,
+# and backlog row whenever unlanded work would be lost. Any other text is the
+# captain's own words and records as an ordinary answer. `answer` itself refuses
+# a decision file that is only a standing answer, so a chat channel that records
+# directly cannot bypass the deferral or abandonment mechanics.
 # A re-held task may record a new answer on top. On a task already closed outside this script,
 # `answer` records the missing resolution block (the old `repair` path) only
 # when the task still carries the captain-hold provenance tasks-axi preserves
@@ -101,7 +122,16 @@
 # `<task-id>\t<answer>\t<label>[\t<mode>]` lines on stdin and resolves each named
 # task through the very same `answer` path above, so every guard applies
 # identically no matter which channel the answer arrived on. The key IS the
-# task id - no identity arithmetic. The optional fourth field selects the close:
+# task id - no identity arithmetic. With config/hold-answer-words present, an
+# answer that is only an option selection (surrounding blanks ignored) needs
+# the label carrying the option words as the captain saw them; a missing or
+# blank label reports the row `skipped:` and feeds nothing, because missing
+# words are never inferred. With that same flag, blank labels are omitted and
+# a non-reconciled resolution record ends with one `Selected answer:` line only
+# when it holds a single-line selection: the displayed label when present, else
+# the answer, else a decision that is one line long. A multi-line decision with
+# no `Answer:` or `Answer as shown to the captain:` line has no such line.
+# The optional fourth field selects the close:
 # empty or `done` completes the task, `release` lifts the hold so held work
 # resumes, and `close-live` completes a task that carries live worker metadata
 # (the explicit override for the `answer` live-worker guard); anything else is
@@ -236,6 +266,10 @@
 # crew task reaches a due stale alarm - its open backlog hold need not appear in
 # the task's last status line - and on a 0 bounds repeated alarms from new pane
 # hashes for the decision.
+# `--deferred-until` prints the future `hold_until` date of an open call and
+# succeeds only while that date is still ahead, so a caller can distinguish a
+# deferred call from a live one; the local Discord bridge uses it to settle a
+# decision post as deferred without treating it as answered.
 #
 # `link` records which supervision endpoint a captain call covers,
 # so the watcher can bound repeat alerts for an endpoint whose fate already
@@ -302,6 +336,7 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 # shellcheck source=bin/fm-classify-lib.sh
 # shellcheck disable=SC1091
@@ -411,6 +446,22 @@ BINDING_ANY='(any)'
 DECISION_TEXT=''
 DECISION_DIGEST=''
 
+is_blank() {  # <text>
+  case "$1" in *[![:space:]]*) return 1 ;; esac
+  return 0
+}
+
+# Surrounding blanks never turn a bare option into its displayed words.
+is_option_selection() {  # <text>
+  local text=$1
+  text=${text#"${text%%[![:space:]]*}"}
+  text=${text%"${text##*[![:space:]]}"}
+  case "$text" in
+    [A-Za-z0-9]|\([A-Za-z0-9]\)|[A-Za-z0-9][.\)]) return 0 ;;
+  esac
+  return 1
+}
+
 load_decision() {  # <path>; sets DECISION_TEXT and DECISION_DIGEST
   local path=$1 decision
   [ -n "$path" ] || fail "--decision-file is required"
@@ -419,6 +470,12 @@ load_decision() {  # <path>; sets DECISION_TEXT and DECISION_DIGEST
   [ -n "$decision" ] || fail "decision file must not be empty"
   [ "$(printf '%s' "$decision" | LC_ALL=C wc -c | tr -d ' ')" -le 8192 ] \
     || fail "decision file exceeds 8192 bytes"
+  if [ -f "$CONFIG/hold-answer-words" ] && is_option_selection "$decision"; then
+    fail "decision file contains only option $decision; include the displayed option words"
+  fi
+  if [ -n "$(captain_answer_action "$decision")" ]; then
+    fail "decision file holds the standing answer '$decision'; record it through bin/fm-captain-hold.sh answers so its deferral or abandonment mechanics run"
+  fi
   DECISION_TEXT=$decision
   DECISION_DIGEST=$(sha256_text "$decision")
 }
@@ -645,7 +702,7 @@ closed_answer_replay_mode_compatible() {  # <mode> <task-body>
 # reading as the captain's own words. `reconciled` closes a call that went moot
 # and carries verified evidence; every other mode carries what the captain said.
 resolution_block() {  # <mode> [hold-set-stamp]
-  local label='Captain decision:' stamp=${2:-}
+  local label='Captain decision:' stamp=${2:-} selected='' lines
   [ "$1" != reconciled ] || label='Reconciliation evidence:'
   if [ -n "$stamp" ]; then
     printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\nHold stamp: %s\n\n%s\n%s\n' \
@@ -654,6 +711,19 @@ resolution_block() {  # <mode> [hold-set-stamp]
     printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n\n%s\n%s\n' \
       "$DECISION_DIGEST" "$1" "$label" "$DECISION_TEXT"
   fi
+  [ -f "$CONFIG/hold-answer-words" ] || return 0
+  [ "$1" != reconciled ] || return 0
+  # The leading newline lets one pattern find a marker that opens the text.
+  lines=$'\n'$DECISION_TEXT
+  case "$lines" in
+    *$'\nAnswer as shown to the captain: '*)
+      selected=${lines##*$'\nAnswer as shown to the captain: '} ;;
+    *$'\nAnswer: '*) selected=${lines##*$'\nAnswer: '} ;;
+    $'\n'*$'\n'*) ;;
+    *) selected=$DECISION_TEXT ;;
+  esac
+  selected=${selected%%$'\n'*}
+  is_blank "$selected" || printf 'Selected answer: %s\n' "$selected"
 }
 
 # Whether a row ever carried a captain hold: tasks-axi keeps the captain hold
@@ -1705,10 +1775,93 @@ sanitize_reconcile_provenance() {
   printf '%s' "$1" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177' | cut -c1-1024
 }
 
+# --- the captain's two standing answers to a decision ------------------------
+#
+# Besides the words of an answer, the captain has two standing ways out of any
+# call: keep it and leave it off the live surface until a revisit date, or close
+# it without doing the work. Both arrive through this one keyed intake - a
+# button label from bin/fm-ext-ask.sh, or the same words typed in chat - so no
+# channel re-derives the mechanics. A deferral re-records the ordinary
+# tasks-axi --until gate, so the existing dated wake and board placement own
+# resurfacing. An abandonment is an ordinary evidence-free captain close that
+# records the captain's words as the resolution. Neither ever discards work:
+# the idle worker window is cleared only by bin/fm-teardown.sh's guarded
+# --close-window path, which refuses and keeps every record when the task's
+# worktree holds unlanded work.
+DEFER_ANSWER_DEFAULT_DAYS=7
+WINDOW_CLOSE_STATUS=
+
+captain_hold_today() {
+  local today=${FM_CAPTAIN_HOLD_TODAY:-$(date -u +%F)}
+  case "$today" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) printf '%s\n' "$today" ;;
+    *) fail "FM_CAPTAIN_HOLD_TODAY must be a YYYY-MM-DD date: $today" ;;
+  esac
+}
+
+# Print "defer<TAB><date>" or "abandon" for a standing answer, nothing
+# otherwise. Only the labels this repo posts and the documented typed forms
+# match; anything else is the captain's own words and records as an ordinary
+# answer. A bare deferral defaults to the configured interval from today.
+captain_answer_action() {  # <answer>
+  local norm date='' days
+  norm=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
+    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/[[:space:]][[:space:]]*/ /g')
+  case "$norm" in
+    abandon) printf 'abandon\n'; return 0 ;;
+    defer|'save and defer') ;;
+    'defer to '*) date=${norm#'defer to '} ;;
+    'defer until '*) date=${norm#'defer until '} ;;
+    'defer '*) date=${norm#defer } ;;
+    *) return 0 ;;
+  esac
+  if [ -n "$date" ]; then
+    case "$date" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+      *) return 0 ;;
+    esac
+  else
+    days=${FM_CAPTAIN_HOLD_DEFER_DAYS:-$DEFER_ANSWER_DEFAULT_DAYS}
+    case "$days" in ''|*[!0-9]*|0*) days=$DEFER_ANSWER_DEFAULT_DAYS ;; esac
+    date=$(hold_review_by_for_stamp "$(captain_hold_today)" "$days") \
+      || fail "could not compute the deferral date"
+  fi
+  printf 'defer\t%s\n' "$date"
+}
+
+# Clear one held task's idle worker window through the guarded close-only
+# teardown path. A nonzero exit means the safety gate kept the window; its
+# first line says why. Never an error for the answer path: the decision record
+# is already durable and the window is optional cleanup.
+window_close_after_answer() {  # <task-id>
+  local out rc reason
+  WINDOW_CLOSE_STATUS=
+  rc=0
+  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-teardown.sh" "$1" --close-window 2>&1) || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    case "$out" in
+      *"no live worker record"*)
+        WINDOW_CLOSE_STATUS=none
+        printf 'window-none: %s (no live worker record)\n' "$1" >&2
+        ;;
+      *)
+        WINDOW_CLOSE_STATUS=closed
+        printf 'window-closed: %s\n' "$1" >&2
+        ;;
+    esac
+    return 0
+  fi
+  reason=$(printf '%s\n' "$out" | sed -n '1p')
+  WINDOW_CLOSE_STATUS=kept
+  printf 'window-kept: %s (%s)\n' "$1" "${reason:-the guarded close refused}" >&2
+  return 0
+}
+
 command_answers() {
   local origin='' source='' row rest key answer label mode id show state hold_kind body digest legacy_digest legacy_key
   local recorded_digest recorded_mode occurrence tmp err closed=0 skipped=0 steer_failed=0 no_steer=0 reason release_flag tab=$'\t'
-  local resolve_rc
+  local resolve_rc action defer_date want_steer deferred=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --source) shift; source=${1:-} ;;
@@ -1745,6 +1898,14 @@ command_answers() {
     answer=$(sanitize_field "${answer:-}")
     [ -n "$answer" ] || continue
     label=$(sanitize_field "${label:-}")
+    if [ -f "$CONFIG/hold-answer-words" ]; then
+      ! is_blank "$label" || label=''
+      if [ -z "$label" ] && is_option_selection "$answer"; then
+        printf 'skipped: %s (option %s requires its displayed meaning)\n' "$key" "$answer"
+        skipped=$((skipped + 1))
+        continue
+      fi
+    fi
     if [ "$answer" = "$RECONCILE_VALUE" ]; then
       printf 'refused: %s (reconcile requests require a bound captured source)\n' "$key"
       skipped=$((skipped + 1))
@@ -1759,6 +1920,14 @@ command_answers() {
         printf 'skipped: %s (unknown close mode %s)\n' "$key" "$(sanitize_field "$mode")"
         skipped=$((skipped + 1))
         continue
+        ;;
+    esac
+    action=$(captain_answer_action "$answer") || fail "could not classify the answer"
+    defer_date=''
+    case "$action" in
+      defer$'\t'*)
+        defer_date=${action#*$'\t'}
+        action=defer
         ;;
     esac
     resolve_rc=0
@@ -1780,6 +1949,16 @@ command_answers() {
       printf 'skipped: %s (no captain-held task with that id)\n' "$key"
       skipped=$((skipped + 1))
       continue
+    fi
+    if [ "$action" = abandon ]; then
+      # Abandon always closes the call, so it takes the explicit close-live
+      # mode when a live worker record exists; the card's release is for the
+      # work the call gates, not for a captain who abandoned it.
+      if [ -f "$STATE/$id.meta" ] && [ ! -L "$STATE/$id.meta" ]; then
+        release_flag=--close-live
+      else
+        release_flag=''
+      fi
     fi
     keyed_decision_text "$source" "$id" "$answer" "$label" > "$tmp" \
       || fail "cannot stage the captain decision for $id"
@@ -1819,7 +1998,12 @@ command_answers() {
         esac
         printf 'closed: %s\n' "$id"
         closed=$((closed + 1))
-        if [ "$no_steer" != 1 ] \
+        want_steer=1
+        if [ "$action" = abandon ]; then
+          window_close_after_answer "$id"
+          [ "$WINDOW_CLOSE_STATUS" = closed ] && want_steer=0
+        fi
+        if [ "$want_steer" = 1 ] && [ "$no_steer" != 1 ] \
           && ! steer_answered_task "$id" "$origin" "$body" "$answer" "$label" "$digest"; then
           steer_failed=$((steer_failed + 1))
         fi
@@ -1836,6 +2020,20 @@ command_answers() {
       skipped=$((skipped + 1))
       continue
     fi
+    if [ "$action" = defer ]; then
+      reason="captain deferred this call: $answer"
+      reason=$(printf '%s' "$reason" | tr '()' '  ')
+      if "$0" hold "$id" --reason "$reason" --until "$defer_date" </dev/null >/dev/null 2>"$err"; then
+        printf 'deferred: %s until %s\n' "$id" "$defer_date"
+        deferred=$((deferred + 1))
+        window_close_after_answer "$id"
+      else
+        reason=$(tr -d '\n' < "$err" | sed 's/^fm-captain-hold: //')
+        printf 'skipped: %s (%s)\n' "$id" "$reason"
+        skipped=$((skipped + 1))
+      fi
+      continue
+    fi
     # shellcheck disable=SC2086  # release_flag is empty or a single literal flag.
     if "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
       # A parent-channel delivery problem is reported on stderr by the answer
@@ -1843,7 +2041,12 @@ command_answers() {
       [ ! -s "$err" ] || cat "$err" >&2
       printf 'closed: %s\n' "$id"
       closed=$((closed + 1))
-      if [ "$no_steer" != 1 ] \
+      want_steer=1
+      if [ "$action" = abandon ]; then
+        window_close_after_answer "$id"
+        [ "$WINDOW_CLOSE_STATUS" = closed ] && want_steer=0
+      fi
+      if [ "$want_steer" = 1 ] && [ "$no_steer" != 1 ] \
         && ! steer_answered_task "$id" "$origin" "$body" "$answer" "$label" "$digest"; then
         steer_failed=$((steer_failed + 1))
       fi
@@ -1854,7 +2057,7 @@ command_answers() {
     fi
   done
   rm -f -- "$tmp" "$err"
-  printf 'answers: closed=%s skipped=%s steer-failed=%s\n' "$closed" "$skipped" "$steer_failed"
+  printf 'answers: closed=%s deferred=%s skipped=%s steer-failed=%s\n' "$closed" "$deferred" "$skipped" "$steer_failed"
   [ "$skipped" -eq 0 ] && [ "$steer_failed" -eq 0 ]
 }
 
@@ -2448,11 +2651,12 @@ command_answered() {  # <task-id>
 # exist holds nothing. Every read failure over a record that DOES exist is a 2,
 # printed to stderr, because a mechanical closer must never read "cannot tell"
 # as permission to close.
-command_open() {  # <task-id> [--identity] [--distinguish-absent]
-  local id='' identity=0 distinguish_absent=0 data state root file backend show shown_body
+command_open() {  # <task-id> [--identity] [--deferred-until] [--distinguish-absent]
+  local id='' identity=0 deferred_until=0 distinguish_absent=0 data state root file backend show shown_body until today
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --identity) identity=1 ;;
+      --deferred-until) deferred_until=1 ;;
       --distinguish-absent) distinguish_absent=1 ;;
       -*) usage >&2; exit 2 ;;
       *)
@@ -2501,6 +2705,19 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
         printf '%s#%s\n' \
           "$(body_hold_set_timestamp "$(decode_shown_value "$shown_body")")" \
           "$(resolution_record_count "$shown_body")"
+      fi
+      if [ "$deferred_until" -eq 1 ]; then
+        until=$FM_BACKLOG_ROW_HOLD_UNTIL
+        case "$until" in
+          [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+          *) return 1 ;;
+        esac
+        today=$(captain_hold_today) || return 1
+        if [ "$until" \> "$today" ]; then
+          printf '%s\n' "$until"
+          return 0
+        fi
+        return 1
       fi
       return 0
     fi

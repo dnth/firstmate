@@ -2088,6 +2088,53 @@ PY
   pass "23 the plugin finds Firstmate's tools off the hosting PATH, and names a missing one"
 }
 
+# A deferred captain call leaves the live post surface: the post settles as
+# deferred with its date instead of staying open under a live-looking card.
+test_24_deferred_captain_call_settles_its_post() {
+  local home id out fakebin text occurrence
+  command -v tasks-axi >/dev/null 2>&1 || { echo "skip: 24 needs tasks-axi for the captain-call board"; return 0; }
+  local BASE_PATH
+  BASE_PATH="$(dirname "$(command -v tasks-axi)"):${FM_TEST_BASE_PATH:-$PYTHON_DIR:/usr/bin:/bin:/usr/sbin:/sbin}"
+  [ -z "$JQ_DIR" ] || BASE_PATH="$JQ_DIR:$BASE_PATH"
+  home="$TMP_ROOT/c24"
+  setup_home "$home"
+  id=deferred-post-call
+  cp "$ROOT/.tasks.toml" "$home/.tasks.toml"
+  mkdir -p "$home/data"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fakebin="$home/fakebin"
+  fm_fake_exit0 "$fakebin" treehouse no-mistakes gh gh-axi
+  ln -sf "$(command -v tasks-axi)" "$fakebin/tasks-axi"
+  (cd "$home" && tasks-axi add "$id" "Pick the route later" --kind captain --repo sample >/dev/null) \
+    || fail "could not create the deferred-call fixture"
+  home_env "$home" "$ROOT/bin/fm-captain-hold.sh" hold "$id" --reason "route pending" --repo sample \
+    >/dev/null || fail "could not hold the deferred call"
+  open_request "$home"
+  emit_decision "$home" 1 '{"key":"hold:'"$id"'","options":[{"label":"North"},{"label":"South"}]}' >/dev/null
+  deliver "$home" "$POST"
+  printf '%s\tSave and defer\tSave and defer\n' "$id" \
+    | PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+      FM_CAPTAIN_HOLD_TODAY=2026-12-13 \
+      "$ROOT/bin/fm-captain-hold.sh" answers --source "test button click" >/dev/null 2>&1 \
+    || fail "could not defer the captain call"
+  occurrence=$(home_env "$home" "$ROOT/bin/fm-captain-hold.sh" open "$id" --identity) \
+    || fail "could not read the deferred call's lifecycle identity"
+  out=$(home_env "$home" "$ROOT/bin/fm-ext-decision.sh" still-open \
+    --key "hold:$id" --occurrence "$occurrence") || true
+  [ "$out" = deferred ] || fail "still-open reported '$out' for a deferred call"
+  home_env "$home" "$ROOT/bin/fm-ext-decision.sh" posts >/dev/null \
+    || fail "could not settle the deferred post"
+  text=$(jq -r '.text' "$home/state/ext-outbox/"*.followup.1.settled.json 2>/dev/null | head -1) || text=''
+  case "$text" in
+    *"Deferred until 2026-12-20"*) ;;
+    *) fail "the deferred post did not settle with its date: $text" ;;
+  esac
+  jq -e '.kind == "deferred"' "$home/state/ext-outbox/"*.followup.1.settled.json >/dev/null \
+    || fail "the settled post did not record the deferred kind"
+  pass "24 a deferred captain call settles its post as deferred with the revisit date"
+}
+
+
 test_1_buttons_carry_key_and_option_ids_in_the_thread
 test_2_standing_click_files_one_request_for_a_worker_key
 test_3_captain_call_click_is_a_request_the_board_records
@@ -2114,3 +2161,4 @@ test_20_legacy_waiting_receipts_need_no_original_or_payload
 test_21_legacy_settled_choices_survive_reopened_keys
 test_22_replaced_posts_need_a_newer_button_post
 test_23_clicks_find_firstmate_tools_off_the_hosting_path
+test_24_deferred_captain_call_settles_its_post

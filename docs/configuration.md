@@ -252,6 +252,10 @@ No model or network call runs in this path; the rules are deterministic file, pa
 ### Reminders
 
 Creating the local, gitignored `config/open-decision-reminders` presence flag enables overdue reminders for explicitly keyed worker decisions, with at most one reminder per watcher poll and a persisted per-key backoff ledger across watcher restarts.
+With the same flag, the watcher also queues one `check: captain hold <task> recheck due <YYYY-MM-DD>` wake per main-home captain hold and `--until` date, once that date arrives (00:00 UTC), so the first mate can re-validate the deferred call.
+The date comes from the backlog's structured `hold_until` field of a `captain`-kind hold, never from note text; undated holds and answered (Done) rows never fire.
+Each task-and-date pair fires once and survives watcher restarts, and a hold re-held with a new date fires again on that date.
+The backlog is read at most every five minutes.
 Supervisor-reserved `pending-reply-*` keys qualify for neither worker-wait deferral nor reminders; they retain their existing visibility in the general open-decision fold.
 Reminders are `check` wakes emitted outside supervision signal classification, keeping OMP from receiving duplicate wakes for them.
 Reminders are suppressed while the latest task status is paused or captain-held, or while an active backlog captain hold exists, even if the keyed decision remains open.
@@ -261,6 +265,15 @@ Both values must be positive integers of at most nine digits without leading zer
 The first repeated reminder waits the overdue threshold again; subsequent intervals double up to that cap.
 When a decision has no status timestamp, its age starts at the first watcher observation and persists in the timed decision fold across watcher restarts.
 Resolution clears that opening's reminder state, so reopening the same key starts a fresh age and backoff; task retirement also removes its reminder state.
+
+## Answer words (config/hold-answer-words)
+
+The optional local, gitignored `config/hold-answer-words` presence flag enables stricter answer intake and a selected-answer field in captain-call records.
+Create an empty file to enable it.
+`bin/fm-captain-hold.sh --help` owns the accepted input shapes and record format.
+With the file absent, bare option selections remain accepted, blank labels remain unchanged, and resolution records gain no `Selected answer:` field.
+The flag is used only for answer words, takes effect on the next command, and is not inherited by secondmate homes.
+Removing it restores the default intake without rewriting existing records.
 
 ## Trace context propagation (config/trace-context / FM_TRACE_CONTEXT)
 
@@ -1411,6 +1424,10 @@ The gateway reserves room for the outcome header on the final button-carrying ch
 Its `--mode done|release` is required and never inferred: `done` closes a question and `release` lifts the hold so held work proceeds.
 Its `--recommended` marks the option Firstmate advises, and a post of two or more options is refused without one unless `--no-recommendation "<reason>"` records why the call is a genuine tie; the reason travels to the outbox payload as `no_recommendation_reason`, and a single-option ask needs neither.
 The [ask header](../bin/fm-ext-ask.sh) owns that refusal.
+Every choice post also carries two standard options after Firstmate's own: `Save and defer` and `Abandon`.
+They are never recommended or confirmed, a label already supplied is not duplicated, and `--no-standard-options` omits both.
+Discord allows five buttons in one row, so a caller's own options plus that pair must fit, and an ask that would not is refused before any hold.
+Answering either one records the captain's choice through the same keyed intake as a click on any other option, and the plain-text equivalents `defer`, `defer to <YYYY-MM-DD>`, and `abandon` take the same path; [the hold lifecycle](captain-hold-lifecycle.md#standing-answers-defer-and-abandon) owns the mechanics.
 For a worker's existing keyed status decision, use `bin/fm-ext-emit.sh --decision-file` directly; its [header](../bin/fm-ext-emit.sh) owns the file format and validation.
 If its file omits `sections`, the whole post is treated as protected question text.
 The [emit header's choice guard](../bin/fm-ext-emit.sh) owns the matching rules, including digit-selection cues and standalone choice headings followed by at least two option lines, and routes refused plain-text choices to `bin/fm-ext-ask.sh`.
@@ -1450,7 +1467,7 @@ When Firstmate records an answer on any channel, the gateway edits only the last
 For a new post, it adds a bold outcome header above the exact original text whenever both fit Discord's 2,000-character limit.
 The uniquely chosen option is success-colored and gains a `✓`; every other option and Discuss are grey, and all buttons are disabled.
 When no single option matches, every button is grey; a click waiting for Firstmate to record it still highlights the clicked option.
-The outcome names the clicker when the recorded answer matches that post's click, and otherwise names the captain when the answer names exactly one option by number or label; `✅ Decided <time>` covers answers without one unique option, and `Closed - no longer needed <time>` covers a decision closed without an answer or replaced by a later lifecycle.
+The outcome names the clicker when the recorded answer matches that post's click, and otherwise names the captain when the answer names exactly one option by number or label; `✅ Decided <time>` covers answers without one unique option, `⏸️ Deferred until <date> <time>` covers a call the captain deferred, and `Closed - no longer needed <time>` covers a decision closed without an answer or replaced by a later lifecycle.
 When a newer post replaces an older one for the same decision, the older outcome header links to the newest post when its message id is known and otherwise says `Replaced by a newer question`.
 Structured posts reserve space for that header, so a normal settlement edit needs no truncation.
 Legacy posts, identified by missing original chunks or legacy decision records without section metadata, receive only button updates in every outcome state; their message text stays byte for byte unchanged, even if an earlier version replaced it with a waiting line.

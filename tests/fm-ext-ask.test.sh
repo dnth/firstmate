@@ -86,7 +86,7 @@ test_1_ask_holds_and_posts_buttons_in_text_order() {
     --task "$TASK" --title "Pick the route" --repo sample --reason "route pending" --mode "done" \
     --text-file "$home/body.txt" --explanation-file "$home/explanation.txt" \
     --option "North" --recommended --option "South" --option "Merge it" \
-    --option "Hold" --confirm) || fail "fm-ext-ask refused a valid choice"
+    --option "Hold" --confirm --no-standard-options) || fail "fm-ext-ask refused a valid choice"
   [ -n "$slug" ] || fail "fm-ext-ask printed no slug"
 
   show=$(cd "$home" && PATH="$home/fakebin:$BASE_PATH" tasks-axi show "$TASK" --full)
@@ -127,8 +127,11 @@ test_1_ask_holds_and_posts_buttons_in_text_order() {
   home_env "$home" "$ASK" --request-id "$RID" --kind followup --generation 2 \
     --task "$TASK" --reason "still pending" --mode "done" --text-file "$home/body.txt" \
     --option "North" --recommended --option "South" >/dev/null || fail "refreshing an active hold must succeed"
-  jq -e '.decision.options | length == 2' "$(payload_of "$home" followup 2)" >/dev/null \
-    || fail "the refreshed post lost its buttons"
+  jq -e '(.decision.options | length == 4)
+    and ([.decision.options[].label] | index("Save and defer") != null)
+    and ([.decision.options[].label] | index("Abandon") != null)' \
+    "$(payload_of "$home" followup 2)" >/dev/null \
+    || fail "the refreshed post lost its buttons or the standard options"
   # A choice post may also retitle the thread it lands in.
   home_env "$home" "$ASK" --request-id "$RID" --kind followup --generation 3 \
     --task "$TASK" --reason "still pending" --mode "done" --text-file "$home/body.txt" \
@@ -607,6 +610,63 @@ test_13_free_text_asks_a_question_without_buttons() {
   pass "13 --free-text asks a question without buttons"
 }
 
+# Every choice post carries the captain's two standing options unless the ask
+# opts out, a duplicate label is not repeated, and a post whose own options
+# leave no room for the pair is refused before any hold.
+test_14_standard_defer_and_abandon_options() {
+  local home=$TMP_ROOT/c14 payload out rc
+  command -v tasks-axi >/dev/null 2>&1 || { echo "skip: 14 needs tasks-axi for the captain-call board"; return 0; }
+  BASE_PATH="$(dirname "$(command -v tasks-axi)"):$BASE_PATH"
+  setup_home "$home"
+  cp "$ROOT/.tasks.toml" "$home/.tasks.toml"
+  mkdir -p "$home/data"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  ln -sf "$(command -v tasks-axi)" "$home/fakebin/tasks-axi"
+  fm_fake_exit0 "$home/fakebin" treehouse no-mistakes gh gh-axi
+  printf 'Pick one.' > "$home/body.txt"
+
+  home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 1 \
+    --task standard-call --title "Standard call" --repo sample --reason "needs a call" --mode "done" \
+    --text-file "$home/body.txt" --option "Proceed" >/dev/null \
+    || fail "an ask with the default standard options was refused"
+  payload=$(payload_of "$home" answer 1)
+  jq -e '([.decision.options[].label] == ["Proceed","Save and defer","Abandon"])
+    and ([.decision.options[] | has("recommended")] | all(. == false))
+    and ([.decision.options[].confirm] | all(. == false))' "$payload" >/dev/null \
+    || fail "the standard options were missing, starred, or confirmed: $(jq -c .decision.options "$payload")"
+  jq -e '.decision.sections.options == "1. Proceed\n2. Save and defer\n3. Abandon"' "$payload" >/dev/null \
+    || fail "the numbered text did not list the standard options in button order"
+
+  home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 2 \
+    --task opt-out-call --title "Opt-out call" --repo sample --reason "needs a call" --mode "done" \
+    --text-file "$home/body.txt" --option "Proceed" --no-standard-options >/dev/null \
+    || fail "an ask with --no-standard-options was refused"
+  jq -e '([.decision.options[].label] == ["Proceed"])' "$(payload_of "$home" answer 2)" >/dev/null \
+    || fail "--no-standard-options did not omit the pair"
+
+  home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 3 \
+    --task duplicate-call --title "Duplicate call" --repo sample --reason "needs a call" --mode "done" \
+    --text-file "$home/body.txt" --option "Abandon" --recommended --option "Proceed" >/dev/null \
+    || fail "an ask that already named Abandon was refused"
+  jq -e '([.decision.options[].label] | map(ascii_downcase) | length == (unique | length))
+    and ([.decision.options[].label] == ["⭐ Abandon","Proceed","Save and defer"])' \
+    "$(payload_of "$home" answer 3)" >/dev/null \
+    || fail "an existing Abandon option was duplicated or reordered"
+
+  out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 4 \
+    --task full-row --title "Full row" --repo sample --reason "needs a call" --mode "done" \
+    --text-file "$home/body.txt" \
+    --option A --recommended --option B --option C --option D 2>&1)
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "an ask whose own options leave no room for the pair was accepted"
+  assert_contains "$out" "--no-standard-options" "the overflow refusal did not name the opt-out"
+  if home_env "$home" "$ROOT/bin/fm-captain-hold.sh" open full-row >/dev/null 2>&1; then
+    fail "a refused ask must not leave a captain hold behind"
+  fi
+  pass "14 every choice carries Save and defer and Abandon unless it opts out, and overflow refuses first"
+}
+
+
 test_1_ask_holds_and_posts_buttons_in_text_order
 test_2_mode_is_required_and_pre_hold_refusals
 test_3_emit_refuses_a_choice_without_buttons
@@ -620,3 +680,4 @@ test_10_digit_choice_cues_and_headings_require_buttons
 test_11_bold_headings_allow_colons_inside_or_outside
 test_12_force_push_flags_require_confirmation
 test_13_free_text_asks_a_question_without_buttons
+test_14_standard_defer_and_abandon_options

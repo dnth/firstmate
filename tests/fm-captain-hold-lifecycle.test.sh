@@ -61,6 +61,12 @@ run_bearings() {  # <home>
     "$BEARINGS" --json
 }
 
+run_bearings_at() {  # <home> <utc-now>
+  local home=$1 now=$2
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_BEARINGS_NOW="$now" \
+    "$BEARINGS" --json
+}
+
 run_teardown() {  # <home> <id>
   local home=$1 id=$2
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
@@ -1856,6 +1862,175 @@ test_review_lifecycle_regressions() (
   pass "due rejects arguments and validates the test-only clock"
 )
 
+# The captain's two standing answers: a defer re-holds the call with --until and
+# clears its idle window only through the guarded close path, and an abandon
+# closes it with the captain's words. Unlanded work is never discarded.
+make_window_home() {  # <name>; prints a home whose project is a real git repo
+  local home proj
+  home=$(make_home "$1")
+  proj="$home/projects/sample"
+  mkdir -p "$proj"
+  git -C "$proj" init -q -b main
+  printf 'base\n' > "$proj/base.txt"
+  git -C "$proj" add base.txt
+  git -C "$proj" -c user.email=t@t -c user.name=t commit -q -m base
+  printf '%s\n' "$home"
+}
+
+seed_window_call() {  # <home> <id>
+  local home=$1 id=$2 proj="$1/projects/sample"
+  fm_write_meta "$home/state/$id.meta" \
+    "window=firstmate:fm-$id" \
+    "worktree=$proj" \
+    "project=$proj" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "spawn_gen=standing-answer-$id-g1"
+  tasks_in "$home" add "$id" "Standing answer fixture" --kind captain --repo sample >/dev/null \
+    || fail "could not create the standing-answer fixture"
+  run_captain "$home" hold "$id" --reason "needs a call" >/dev/null \
+    || fail "could not hold the standing-answer fixture"
+}
+
+test_standing_defer_holds_until_and_keeps_unlanded_work() {
+  local home id out show json proj
+  command -v git >/dev/null 2>&1 || { echo "skip: standing defer needs git"; return 0; }
+  home=$(make_window_home standing-defer)
+  id=standing-defer
+  proj="$home/projects/sample"
+  printf 'scratch\n' > "$proj/scratch.txt"
+  seed_window_call "$home" "$id"
+
+  out=$(printf '%s\t%s\t%s\n' "$id" "Save and defer" "Save and defer" \
+    | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "test button click" \
+      2> "$home/defer.err") || fail "the defer answer failed: $(cat "$home/defer.err")"
+  assert_contains "$out" "deferred: $id until 2026-12-20" "a bare defer did not default to seven days"
+  assert_grep "window-kept: $id" "$home/defer.err" "a defer over unlanded work did not keep the window"
+  assert_present "$home/state/$id.meta" "a defer dropped the task record"
+  assert_present "$proj/scratch.txt" "a defer discarded unlanded work"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "hold_until: 2026-12-20" "the deferral date was not recorded through --until"
+  assert_contains "$show" "held: yes" "the deferred call is not still held"
+  assert_contains "$show" "state: queued" "the defer closed the call"
+  json=$(run_bearings "$home") || fail "Bearings failed with a deferred call"
+  printf '%s' "$json" | jq -e --arg id "$id" \
+    '(.decisions_open | any(.id == $id) | not)
+      and (.gates | any(.id == $id and (.reason | test("deferred until 2026-12-20"))))' \
+    >/dev/null || fail "a deferred call did not leave Captain's Call: $json"
+  json=$(run_bearings_at "$home" 2026-12-20T00:00:00Z) \
+    || fail "Bearings failed on the deferral date"
+  printf '%s' "$json" | jq -e --arg id "$id" \
+    '(.decisions_open | any(.id == $id)) and (.gates | any(.id == $id) | not)' \
+    >/dev/null || fail "a deferred call did not return to Captain's Call on its date: $json"
+
+  out=$(printf '%s\t%s\t%s\n' "$id" "defer to 2027-01-05" "Save and defer" \
+    | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "typed chat" \
+      2> /dev/null) || fail "an explicit defer date failed"
+  assert_contains "$out" "deferred: $id until 2027-01-05" "an explicit defer date was ignored"
+  printf '%s\t%s\t%s\n' "$id" "defer to 2027-01-05" "Save and defer" \
+    | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "typed chat" \
+      >/dev/null 2>&1 || fail "replaying a defer answer failed"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "hold_until: 2027-01-05" "a replayed defer changed its date"
+  pass "a standing defer holds through --until, leaves the live surface, and keeps unlanded work"
+}
+
+test_standing_abandon_closes_with_words_and_guarded_window() {
+  local home id out show rc
+  command -v git >/dev/null 2>&1 || { echo "skip: standing abandon needs git"; return 0; }
+  home=$(make_window_home standing-abandon)
+  # A direct answer must not bypass the standing-answer mechanics.
+  id=standing-abandon-direct
+  tasks_in "$home" add "$id" "Direct abandon fixture" --kind captain --repo sample >/dev/null
+  run_captain "$home" hold "$id" --reason "needs a call" >/dev/null
+  printf 'Abandon\n' > "$home/direct-abandon.txt"
+  rc=0
+  run_captain "$home" answer "$id" --decision-file "$home/direct-abandon.txt" \
+    > "$home/direct-abandon.out" 2> "$home/direct-abandon.err" || rc=$?
+  [ "$rc" -ne 0 ] || fail "a direct answer accepted a standing answer without its mechanics"
+  assert_grep "standing answer" "$home/direct-abandon.err" \
+    "the direct-answer refusal did not name the standing answer"
+
+  id=standing-abandon
+  seed_window_call "$home" "$id"
+
+  # Unlanded work keeps the window even though the decision still closes.
+  printf 'scratch\n' > "$home/projects/sample/scratch.txt"
+  out=$(printf '%s\t%s\t%s\n' "$id" "Abandon" "Abandon" \
+    | run_captain "$home" answers --source "test button click" 2> "$home/abandon-dirty.err") \
+    || fail "an abandon over unlanded work failed: $(cat "$home/abandon-dirty.err")"
+  assert_contains "$out" "closed: $id" "an abandon did not close the decision"
+  assert_grep "window-kept: $id" "$home/abandon-dirty.err" "an abandon over unlanded work did not keep the window"
+  assert_present "$home/projects/sample/scratch.txt" "an abandon discarded unlanded work"
+  rm -f "$home/projects/sample/scratch.txt"
+
+  # A second call abandons cleanly and clears its idle window.
+  id=standing-abandon-clean
+  seed_window_call "$home" "$id"
+  out=$(printf '%s\t%s\t%s\n' "$id" "Abandon" "Abandon" \
+    | run_captain "$home" answers --source "typed chat" 2> "$home/abandon-clean.err") \
+    || fail "a clean abandon failed: $(cat "$home/abandon-clean.err")"
+  assert_contains "$out" "closed: $id" "a clean abandon did not close the decision"
+  assert_grep "window-closed: $id" "$home/abandon-clean.err" "a clean abandon did not clear its idle window"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "state: done" "an abandoned call left the live set"
+  assert_contains "$show" "Answer: Abandon" "an abandon did not record the captain's words"
+  assert_present "$home/state/$id.meta" "an abandon removed the task record"
+  assert_present "$home/projects/sample/base.txt" "an abandon removed the worktree"
+  [ -z "$(due_at "$home" 2026-12-13)" ] || fail "an abandoned call stayed due"
+  pass "a standing abandon records the captain's words, closes the call, and clears its window only when safe"
+}
+
+
+# config/hold-answer-words is an opt-in guard: without it, a bare option
+# selection still closes a call and no selected-answer line appears; with it, a
+# bare selection is refused everywhere and the displayed words are recorded.
+test_answer_words_are_opt_in() {
+  local home id show out rc
+  home=$(make_home answer-words)
+  id='answer-words-call'
+  tasks_in "$home" add "$id" "Choose the start state" --kind captain --repo sample >/dev/null \
+    || fail "could not create the answer-words fixture"
+  run_captain "$home" hold "$id" --reason "A: Off until checks pass. B: On now." >/dev/null \
+    || fail "could not hold the answer-words fixture"
+  printf 'A\n' > "$home/bare.txt"
+
+  run_captain "$home" answer "$id" --decision-file "$home/bare.txt" >/dev/null \
+    || fail "a bare option was refused without the opt-in"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "state: done" "the default intake did not close the call"
+  case "$show" in *"Selected answer:"*) fail "the default intake added an opt-in selected-answer line" ;; esac
+
+  touch "$home/config/hold-answer-words"
+  id='answer-words-strict'
+  tasks_in "$home" add "$id" "Choose the strict start state" --kind captain --repo sample >/dev/null
+  run_captain "$home" hold "$id" --reason "A: Off until checks pass. B: On now." >/dev/null
+  rc=0
+  out=$(run_captain "$home" answer "$id" --decision-file "$home/bare.txt" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "the opt-in accepted a bare option selection"
+  assert_contains "$out" "include the displayed option words" "the refusal did not ask for the displayed words"
+  rc=0
+  out=$(printf '%s\tA\t\n' "$id" \
+    | run_captain "$home" answers --source "test button click") || rc=$?
+  [ "$rc" -ne 0 ] || fail "the keyed intake reported success for an unlabeled option"
+  assert_contains "$out" "skipped: $id (option A requires its displayed meaning)" \
+    "the keyed intake did not name the missing displayed meaning"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "held: yes" "an unlabeled option selection released the call"
+  out=$(printf '%s\tA\tOff until checks pass.\n' "$id" \
+    | run_captain "$home" answers --source "test button click") \
+    || fail "the keyed intake refused an option with its displayed words"
+  assert_contains "$out" "closed: $id" "the labelled option did not close its call"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "Answer: A" "the labelled option lost the raw selection"
+  assert_contains "$show" "Answer as shown to the captain: Off until checks pass." \
+    "the labelled option lost its displayed meaning"
+  assert_contains "$show" "Selected answer: Off until checks pass." \
+    "the labelled option did not expose its selected-answer line"
+  pass "answer words are opt-in and record the displayed option words once enabled"
+}
+
+
 test_review_lifecycle_regressions || fail "review lifecycle regressions failed"
 
 test_uninventoried_report_decision_refuses_completion
@@ -1871,6 +2046,7 @@ test_resolve_matches_quoted_blocked_by_edges
 test_bound_channel_answers_close_their_holds_at_answer_time
 test_unbound_source_closes_no_hold
 test_answer_preserves_every_unrouted_close_guard
+test_answer_words_are_opt_in
 test_chat_channel_feeds_the_same_keyed_answer_intake
 test_deck_style_answers_close_plain_task_id_holds
 test_reconcile_requests_and_outcomes
@@ -1882,6 +2058,8 @@ test_past_due_call_marked_due_while_held
 test_due_reads_the_whole_body_not_a_listing_preview
 test_due_advisory_rechecks_eligibility
 test_deferred_hold_leaves_captains_call_until_due
+test_standing_defer_holds_until_and_keeps_unlanded_work
+test_standing_abandon_closes_with_words_and_guarded_window
 test_board_build_writes_decision_cards
 test_out_of_band_close_is_recordable
 test_answer_refuses_close_while_worker_is_live

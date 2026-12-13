@@ -17,7 +17,10 @@ Retries of an active hold preserve its hold-set timestamp and every body line, w
 
 The `answer` subcommand records the captain's exact words and resolves the call in the same act: it closes a question-shaped call, while `answer --release` frees a captain-gated work item to proceed without completing it.
 The [script header](../bin/fm-captain-hold.sh) owns the live-worker guard and explicit close override.
-It requires a non-empty captain decision file of at most 8192 bytes, durably writes a resolution block carrying the decision digest and a `Resolution mode:` while retaining the leading hold-set stamp until the selected `tasks-axi done` or `tasks-axi unhold` transition succeeds, then restores the successful record's resolution-first body ordering (the previous body remains preserved below the block and archived through tasks-axi `--archive-body`).
+It requires a non-empty captain decision file of at most 8192 bytes.
+With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`; the [script header](../bin/fm-captain-hold.sh) owns the exact refused shapes.
+It durably writes a resolution block carrying the decision digest and a `Resolution mode:` while retaining the leading hold-set stamp until the selected `tasks-axi done` or `tasks-axi unhold` transition succeeds, then restores the successful record's resolution-first body ordering (the previous body remains preserved below the block and archived through tasks-axi `--archive-body`).
+With answer words enabled, a non-reconciled block also ends with at most one single-line `Selected answer:` field, and the script header owns how that value is chosen and when it is absent.
 If the close is interrupted, the still-held task therefore keeps its original age basis.
 A matching retry also completes any resolution-first normalization left unfinished after the close itself succeeded.
 An exact retry is idempotent only when the requested close mode matches the newest record; a drifted answer or mode mismatch is rejected, while a re-held task accepts a new answer as a new record on top.
@@ -47,7 +50,7 @@ If this fork's teardown ever learns to close rows automatically, adopt upstream'
 "A keyed answer resolves its matching captain-held task" is one capability with one owner.
 `answers` is its channel-agnostic entry point: it reads `<task-id>\t<answer>\t<label>[\t<mode>]` lines and resolves each named task through the same `answer` path, so every guard applies identically no matter which channel the answer arrived on.
 The optional mode column carries a card-declared close; the [script header](../bin/fm-captain-hold.sh) owns accepted modes and their mapping to `answer`.
-A key that names no task, names a task that is not captain-held, or names a task already closed is reported as `skipped:` and feeds nothing; a replay whose answer and requested close mode match the newest record is an idempotent `closed:`, while a mode mismatch is skipped; and the command exits nonzero when any key was skipped or a required steer failed.
+A key that names no task, names a task that is not captain-held, or names a task already closed is reported as `skipped:` and feeds nothing; with answer words enabled, an option selection with an empty or blank label is skipped naming the missing displayed meaning, because the option words are never inferred; a replay whose answer and requested close mode match the newest record is an idempotent `closed:`, while a mode mismatch is skipped; and the command exits nonzero when any key was skipped or a required steer failed.
 `--source` is provenance text recorded in the durable decision, never a behavior switch, and the command carries no per-channel branch.
 The Captain's Deck Herdr plugin calls this entry point directly as `answers --source <provenance>`; its answer keys are the captain-held task ids it read from `decisions_open`.
 After a key closes, `answers` also steers the owning task through `bin/fm-send.sh` so the captain's words reach the worker as a durable inbox record plus the ordinary doorbell: the owner is the recorded `Origin:` task when the call was minted for another task's review, else the legacy `<origin>-decision-<key>` prefix, else the held task itself, and the first candidate with `state/<id>.meta` wins.
@@ -63,6 +66,16 @@ Three channels feed that one intake today, and all are ordinary callers rather t
 `bin/fm-procevent.sh` is the captured-result channel: after capture, a bound source has its result passed to `bin/fm-procevent-<adapter>.sh answers <result-file>` and whatever that prints is piped into the intake, so any adapter with an `answers` command works and the runner names no adapter, parses no result, and carries no decision rule.
 The Captain's Deck plugin is the third: it writes keyed lines itself and calls `answers` directly.
 `bin/fm-procevent-lavish.sh answers` is the adapter command for the board; it reads only rows tagged `choice`, relays a card's declared close mode, and can never let freeform captain prose forge a task id or a mode.
+
+## Standing answers: defer and abandon
+
+Every captain call has two standing answers besides the choice Firstmate presents, and both take the one keyed intake: a `Save and defer` button from `bin/fm-ext-ask.sh`, or the same words typed in chat.
+Their accepted text forms are `Save and defer`, `defer`, `defer to <YYYY-MM-DD>`, `defer until <YYYY-MM-DD>`, `defer <YYYY-MM-DD>`, and `abandon`; the [script header](../bin/fm-captain-hold.sh) owns the exact matching.
+`defer` re-holds the task through the same tasks-axi `--until` gate any deferral uses, defaulting to `FM_CAPTAIN_HOLD_DEFER_DAYS` (7) from today, so the call leaves Captain's Call and the drain, and the dated watcher wake returns it on the date.
+`abandon` records the captain's words as the resolution and closes the task without doing the work, taking the explicit close-live mode when a live worker record exists.
+Either answer then asks `bin/fm-teardown.sh --close-window` to clear the task's idle worker window.
+That path runs the ordinary landed-work and dirty-worktree safety gate and stops after the endpoint close: when anything is unlanded it refuses, and the worktree, branch, task record, and backlog row all stay so the work can resume through the normal relaunch path.
+A refusal is reported as `window-kept:` and never fails the answer, because the durable decision is already recorded.
 
 ## Reconcile: re-check reality, never a blind close
 

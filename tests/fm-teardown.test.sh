@@ -4473,5 +4473,66 @@ test_second_mate_pr_ready_teardown_leaves_main_tracking_the_pr() {
   pass "AC2: a mate tears down its worker at PR-ready and main still tracks the PR to merge"
 }
 
+
+# --close-window is the guarded idle-window clear a deferred or abandoned
+# captain call uses: every ordinary safety gate still runs, but the script stops
+# after the endpoint close and keeps the worktree, branch, task record, and
+# backlog row. These two cases pin both sides of that boundary.
+test_close_window_closes_endpoint_and_keeps_records() {
+  local case_dir rc
+  case_dir=$(make_case close-window-allowed)
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  git -C "$case_dir/project" fetch -q origin
+
+  set +e
+  run_teardown "$case_dir" --close-window > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "close-window: a landed, clean task should clear its window: $(cat "$case_dir/stderr")"
+  assert_grep "close-window task-x1 complete" "$case_dir/stdout" "close-window: no completion line"
+  assert_grep "worktree, branch, task record, and backlog row kept" "$case_dir/stdout" \
+    "close-window: the completion line did not name what was kept"
+  assert_present "$case_dir/state/task-x1.meta" "close-window: the task record was removed"
+  assert_present "$case_dir/wt/feature.txt" "close-window: the worktree was removed"
+  git -C "$case_dir/wt" rev-parse --verify refs/heads/fm/task-x1 >/dev/null 2>&1 \
+    || fail "close-window: the task branch was deleted"
+  pass "--close-window closes the endpoint and keeps the worktree, branch, record, and row"
+}
+
+test_close_window_refuses_unlanded_work() {
+  local case_dir rc
+  case_dir=$(make_case close-window-unlanded)
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' "unlanded scratch" > "$case_dir/wt/scratch.txt"
+  cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_FAKE_TMUX_CLOSE_LOG"
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/tmux"
+  : > "$case_dir/tmux.log"
+
+  set +e
+  FM_FAKE_TMUX_CLOSE_LOG="$case_dir/tmux.log" \
+    run_teardown "$case_dir" --close-window > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "close-window: unlanded work must refuse the window clear"
+  assert_grep REFUSED "$case_dir/stderr" "close-window: no REFUSED line in stderr"
+  assert_grep "uncommitted changes" "$case_dir/stderr" "close-window: refusal did not cite uncommitted changes"
+  assert_present "$case_dir/state/task-x1.meta" "close-window: refusal dropped the task record"
+  assert_present "$case_dir/wt/scratch.txt" "close-window: refusal discarded unlanded work"
+  if grep -q 'kill-window' "$case_dir/tmux.log" 2>/dev/null; then
+    fail "close-window: the endpoint was closed despite unlanded work"
+  fi
+  pass "--close-window refuses and keeps everything when the worktree holds unlanded work"
+}
+
 test_ordinary_teardown_still_retires_its_own_poll_and_refuses_an_unsafe_one
 test_second_mate_pr_ready_teardown_leaves_main_tracking_the_pr
+test_close_window_closes_endpoint_and_keeps_records
+test_close_window_refuses_unlanded_work

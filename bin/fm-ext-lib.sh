@@ -662,7 +662,7 @@ fm_ext_decision_diag() {
 #               last message, empty when it failed without one
 # Returns 1 only for a malformed key.
 fm_ext_decision_key_outcome() {
-  local key=$1 occurrence=${2:-} rest task slug file rc out mode answer count current stamp detail
+  local key=$1 occurrence=${2:-} rest task slug file rc out mode answer count current stamp detail until
   fm_ext_decision_key_valid "$key" || return 1
   case "$key" in
     hold:*)
@@ -683,6 +683,8 @@ fm_ext_decision_key_outcome() {
         0)
           if [ -n "$occurrence" ] && [ "$current" != "$occurrence" ]; then
             printf 'superseded\t\n'
+          elif until=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --deferred-until 2>/dev/null); then
+            printf 'deferred\t%s\n' "$until"
           else
             printf 'open\t\n'
           fi
