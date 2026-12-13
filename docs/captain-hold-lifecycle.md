@@ -71,7 +71,7 @@ The Captain's Deck plugin is the third: it writes keyed lines itself and calls `
 
 Every captain call has two standing answers besides the choice Firstmate presents, and both take the one keyed intake: a `Save and defer` button from `bin/fm-ext-ask.sh`, or the same words typed in chat.
 Their accepted text forms are `Save and defer`, `defer`, `defer to <YYYY-MM-DD>`, `defer until <YYYY-MM-DD>`, `defer <YYYY-MM-DD>`, and `abandon`; the [script header](../bin/fm-captain-hold.sh) owns the exact matching.
-`defer` re-holds the task through the same tasks-axi `--until` gate any deferral uses, seven days from today, so the call leaves Captain's Call and the drain, and the dated watcher wake returns it on the date.
+`defer` re-holds the task through the same tasks-axi `--until` gate any deferral uses, seven days from today, so the call leaves Captain's Call and the drain until the date gate returns it; with [reminders](configuration.md#reminders) enabled, the watcher also wakes Firstmate on that date.
 A deferral keeps the call's existing hold reason, which carries the question, and prefixes the revisit date.
 Each form matches only as the whole answer.
 When the text after `defer`, `defer to`, or `defer until` is a single token that is not a real future calendar date (`defer to Friday`, a past date, `2027-02-30`), the answer is `skipped:` with a reason and the call stays held.
