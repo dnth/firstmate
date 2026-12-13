@@ -78,20 +78,23 @@ fm_captain_standard_label() {  # <label>
 }
 
 # Print "defer<TAB><date>", "abandon", or "defer-error<TAB><reason>" for a
-# standing answer, nothing otherwise. Only the documented typed forms and the
-# standard labels match; anything else is the captain's own words.
+# standing answer, nothing otherwise. Only a whole single-line answer matches:
+# "abandon", "defer", "save and defer", or "defer [to|until] YYYY-MM-DD".
+# Anything else, including prose that starts with "defer", is the captain's
+# own words.
 fm_captain_answer_action() {  # <answer>
   local norm date='' reason
   norm=$(fm_captain_answer_normalize "$1")
   case "$norm" in
     abandon) printf 'abandon\n'; return 0 ;;
     defer|'save and defer') ;;
-    'defer to '*|'defer until '*)
-      date=${norm#defer }
-      date=${date#to }
-      date=${date#until }
-      ;;
+    'defer to '*) date=${norm#defer to } ;;
+    'defer until '*) date=${norm#defer until } ;;
     'defer '*) date=${norm#defer } ;;
+    *) return 0 ;;
+  esac
+  case "$date" in
+    ''|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
     *) return 0 ;;
   esac
   if [ -n "$date" ]; then

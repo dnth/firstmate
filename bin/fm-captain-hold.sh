@@ -1792,9 +1792,10 @@ sanitize_reconcile_provenance() {
 # tasks-axi --until gate, so the existing dated wake and board placement own
 # resurfacing. An abandonment is an ordinary evidence-free captain close that
 # records the captain's words as the resolution. Neither ever discards work:
-# the idle worker window is cleared only by bin/fm-teardown.sh's guarded
-# --close-window path, which refuses and keeps every record when the task's
-# worktree holds unlanded work.
+# a deferral clears the window through bin/fm-teardown.sh --close-window-idle,
+# which stops only an idle worker and keeps the worktree, branch, and files; an
+# abandonment uses --close-window, which keeps the full landed-work gate and
+# refuses when the task's worktree holds unlanded work.
 WINDOW_CLOSE_STATUS=
 
 captain_hold_today() {
@@ -1813,7 +1814,7 @@ captain_hold_today() {
 # touches the worktree, branch, or files, so unlanded work is kept and never
 # blocks the close, but a mid-turn worker refuses. An abandonment keeps the
 # full landed-work safety gate. A nonzero exit means the gate kept the window;
-# its first line says why. Never an error for the answer path: the decision
+# its first REFUSED:/error: line says why. Never an error for the answer path: the decision
 # record is already durable and the window is optional cleanup.
 window_close_after_answer() {  # <task-id> [idle|guarded]
   local out rc reason mode=${2:-guarded} flag=--close-window
@@ -1821,7 +1822,8 @@ window_close_after_answer() {  # <task-id> [idle|guarded]
   WINDOW_CLOSE_STATUS=
   rc=0
   out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-teardown.sh" "$1" "$flag" 2>&1) || rc=$?
+    FM_CONFIG_OVERRIDE="$CONFIG" FM_TEARDOWN_GUARD_DONE=1 \
+    "$SCRIPT_DIR/fm-teardown.sh" "$1" "$flag" 2>&1) || rc=$?
   if [ "$rc" -eq 0 ]; then
     case "$out" in
       *"no live worker record"*)
@@ -1835,7 +1837,8 @@ window_close_after_answer() {  # <task-id> [idle|guarded]
     esac
     return 0
   fi
-  reason=$(printf '%s\n' "$out" | sed -n '1p')
+  reason=$(printf '%s\n' "$out" | grep -m1 -E '^(REFUSED|error):') \
+    || reason=$(printf '%s\n' "$out" | sed -n '1p')
   WINDOW_CLOSE_STATUS=kept
   printf 'window-kept: %s (%s)\n' "$1" "${reason:-the guarded close refused}" >&2
   return 0

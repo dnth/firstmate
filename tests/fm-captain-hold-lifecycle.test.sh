@@ -1943,9 +1943,9 @@ test_standing_defer_holds_until_and_keeps_unlanded_work() {
       2> /dev/null) || fail "defer until <date> was refused"
   assert_contains "$out" "deferred: $id until 2027-02-01" "the kept defer-until spelling did not work"
 
-  # Defer-shaped text with no usable future date must skip, never close.
+  # An exact dated form with no usable future date must skip, never close.
   local bad rc
-  for bad in "defer to Friday" "defer 2020-01-01" "defer 2027-02-30"; do
+  for bad in "defer 2020-01-01" "defer 2027-02-30" "defer to 2027-02-30"; do
     rc=0
     out=$(printf '%s\t%s\t%s\n' "$id" "$bad" "" \
       | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "typed chat" \
@@ -1959,6 +1959,37 @@ test_standing_defer_holds_until_and_keeps_unlanded_work() {
   show=$(tasks_in "$home" show "$id" --full)
   assert_contains "$show" "hold_until: 2027-02-01" "an unusable deferral date changed the call"
   pass "a standing defer holds through --until, leaves the live surface, and keeps unlanded work"
+}
+
+test_prose_starting_with_defer_records_verbatim() {
+  local home id out show words
+  home=$(make_window_home standing-prose)
+  for words in "Defer the migration; ship the API now." "defer to Friday"; do
+    id="prose-$(printf '%s' "$words" | tr -cd '[:lower:]' | cut -c1-12)"
+    tasks_in "$home" add "$id" "Prose answer fixture" --kind captain --repo sample >/dev/null \
+      || fail "could not create the prose fixture"
+    run_captain "$home" hold "$id" --reason "needs a call" >/dev/null \
+      || fail "could not hold the prose fixture"
+    out=$(printf '%s\t%s\t%s\n' "$id" "$words" "" \
+      | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "typed chat" \
+        2> "$home/prose.err") || fail "'$words' was not recorded: $out $(cat "$home/prose.err")"
+    assert_contains "$out" "closed: $id" "'$words' did not close as an ordinary answer"
+    show=$(tasks_in "$home" show "$id" --full)
+    assert_contains "$show" "state: done" "'$words' did not complete the call"
+    assert_contains "$show" "$words" "'$words' was not recorded verbatim"
+  done
+
+  id=prose-file
+  tasks_in "$home" add "$id" "Prose file fixture" --kind captain --repo sample >/dev/null
+  run_captain "$home" hold "$id" --reason "needs a call" >/dev/null
+  printf 'Defer the migration.\n\nShip the API now and revisit the schema later.\n' > "$home/prose.txt"
+  run_captain "$home" answer "$id" --decision-file "$home/prose.txt" >/dev/null 2> "$home/prose-file.err" \
+    || fail "a multi-paragraph answer starting with Defer was refused: $(cat "$home/prose-file.err")"
+  show=$(tasks_in "$home" show "$id" --full)
+  assert_contains "$show" "state: done" "a multi-paragraph Defer answer did not complete the call"
+  assert_contains "$show" "Ship the API now and revisit the schema later." \
+    "a multi-paragraph Defer answer was not recorded verbatim"
+  pass "prose that starts with defer is the captain's own words, recorded verbatim"
 }
 
 test_standing_abandon_closes_with_words_and_guarded_window() {
@@ -1986,7 +2017,8 @@ test_standing_abandon_closes_with_words_and_guarded_window() {
     | run_captain "$home" answers --source "test button click" 2> "$home/abandon-dirty.err") \
     || fail "an abandon over unlanded work failed: $(cat "$home/abandon-dirty.err")"
   assert_contains "$out" "closed: $id" "an abandon did not close the decision"
-  assert_grep "window-kept: $id" "$home/abandon-dirty.err" "an abandon over unlanded work did not keep the window"
+  assert_grep "window-kept: $id (REFUSED: " "$home/abandon-dirty.err" \
+    "an abandon over unlanded work did not report the teardown refusal as the reason"
   assert_present "$home/projects/sample/scratch.txt" "an abandon discarded unlanded work"
   rm -f "$home/projects/sample/scratch.txt"
 
@@ -2092,6 +2124,7 @@ test_due_reads_the_whole_body_not_a_listing_preview
 test_due_advisory_rechecks_eligibility
 test_deferred_hold_leaves_captains_call_until_due
 test_standing_defer_holds_until_and_keeps_unlanded_work
+test_prose_starting_with_defer_records_verbatim
 test_standing_abandon_closes_with_words_and_guarded_window
 test_board_build_writes_decision_cards
 test_out_of_band_close_is_recordable

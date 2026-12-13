@@ -79,7 +79,7 @@ The absence of a routed work item is not a divergence and the guard never requir
 8. Confirm Bearings reflects the outcome: answered or reconciled-moot calls leave Captain's Call, released work resumes, active reconciliations remain held, and deferred calls sit in Charted Next with their date.
 
 `Save and defer` and `Abandon` are standing answers on every call, not free text: the first re-holds the task through `--until` and takes it off the live surface until its date, and the second closes it with the captain's words and no work done.
-Both clear the idle worker window only through the guarded `bin/fm-teardown.sh --close-window` path, which keeps the worktree, branch, record, and board row whenever unlanded work exists.
+How each clears the idle worker window is owned by [Standing answers: defer and abandon](../../../docs/captain-hold-lifecycle.md#standing-answers-defer-and-abandon).
 A reported `window-kept:` is that safety gate working, not a failed answer.
 Discord choice posts carry both options automatically; `bin/fm-ext-ask.sh --no-standard-options` omits them.
 `bin/fm-captain-hold.sh --help` owns command syntax, close modes, legacy-identity compatibility, completion attestation, retry behavior, and close ordering.

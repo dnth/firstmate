@@ -127,8 +127,8 @@
 #   decision's current one - a captain call's `fm-captain-hold.sh open
 #   --identity`, or a worker key's status_key_occurrence - so a request queued
 #   before its question was answered and reopened never answers the new
-#   question. Prints open, decided, superseded, or unknown; exits 0 only for
-#   open, 2 for unknown, and 1 otherwise. Read-only.
+#   question. Prints open, decided, deferred, superseded, or unknown; exits 0
+#   only for open, 2 for unknown, and 1 otherwise. Read-only.
 #
 # Post records expire with the bridge retention window, so their buttons
 # expire with them. Discord text is untrusted and never reaches a shell

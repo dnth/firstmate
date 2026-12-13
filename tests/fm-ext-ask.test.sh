@@ -657,7 +657,7 @@ test_14_standard_defer_and_abandon_options() {
   # label, are both refused before any hold: every button must be recordable.
   out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 4 \
     --task defer-label --title "Defer label" --repo sample --reason "needs a call" --mode "done" \
-    --text-file "$home/body.txt" --option "Defer to next release" 2>&1)
+    --text-file "$home/body.txt" --option "Defer" 2>&1)
   rc=$?
   [ "$rc" -ne 0 ] || fail "an ask accepted an option label the standing-answer matcher claims"
   assert_contains "$out" "collides with a standing captain answer" "the collision refusal did not say why"
