@@ -124,10 +124,23 @@
 # leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
-# Usage: fm-teardown.sh <task-id> [--force]
+# Usage: fm-teardown.sh <task-id> [--force | --close-window | --close-window-idle]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks, and discards secondmate child work for kind=secondmate. Only use it
 #   when the captain has explicitly said to discard the work.
+#   --close-window runs every ordinary safety gate, closes this task's endpoint
+#   with the same locked backend close, reaps its stopped processes, and stops
+#   there: the worktree, branch, task record, and backlog row are all kept, so
+#   the task can resume through the normal relaunch path. A parked no-mistakes
+#   run is left intact for that relaunch instead of being aborted.
+#   --close-window-idle is the deferral mode: it validates the same endpoint
+#   identity and refuses a mid-turn worker (bin/fm-busy-lib.sh's semantic
+#   verdict), but skips the landed/dirty worktree gate, because stopping an
+#   idle worker never touches the worktree, branch, or files. Unlanded work is
+#   therefore kept, not a reason to refuse. Abandonment keeps --close-window. It refuses to discard
+#   anything and is never combined with --force. Captain-hold defer and abandon
+#   use it for the optional idle-window clear; a refusal keeps everything and
+#   names why.
 #
 # Transient / stale worktree git lock recovery (teardown-lock-race): a crew process
 # killed mid-git-operation can leave a .git/worktrees/<wt>/index.lock (or, for a
@@ -251,6 +264,10 @@ SUB_HOME_MARKER=".fm-secondmate-home"
 . "$SCRIPT_DIR/fm-homes-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# The semantic turn-lifecycle owner: --close-window-idle refuses a mid-turn
+# worker and never guesses from CPU, mtime, or pane rendering.
+# shellcheck source=bin/fm-busy-lib.sh
+. "$SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-gate-refuse-lib.sh
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
@@ -273,6 +290,20 @@ if [ "$#" -lt 1 ] || ! fm_task_id_path_safe "$1"; then
 fi
 ID=$1
 FORCE=${2:-}
+[ "$#" -le 2 ] || { echo "error: fm-teardown.sh takes at most one flag" >&2; exit 2; }
+CLOSE_WINDOW_ONLY=0
+CLOSE_WINDOW_IDLE=0
+case "$FORCE" in
+  --close-window)
+    CLOSE_WINDOW_ONLY=1
+    FORCE=''
+    ;;
+  --close-window-idle)
+    CLOSE_WINDOW_ONLY=1
+    CLOSE_WINDOW_IDLE=1
+    FORCE=''
+    ;;
+esac
 # Role partition: a forced teardown discards work, and the supervision branch
 # never discards anything (contract: bin/fm-lease-lib.sh).
 # shellcheck source=bin/fm-lease-lib.sh
@@ -314,6 +345,20 @@ trap teardown_exit_cleanup EXIT
 fm_lease_guard "$ID" "teardown"
 
 META="$STATE/$ID.meta"
+if [ "$CLOSE_WINDOW_ONLY" = 1 ]; then
+  # The guarded idle-window clear a deferred or abandoned captain call uses:
+  # every ordinary safety gate below still runs, then the script stops after
+  # the endpoint is closed, keeping the worktree, branch, task record, and
+  # backlog row so the work can resume through the normal relaunch path.
+  if [ ! -f "$META" ] || [ -L "$META" ]; then
+    echo "close-window $ID: no live worker record; nothing to close"
+    exit 0
+  fi
+  if [ "$(fm_meta_get "$META" kind)" = secondmate ]; then
+    echo "REFUSED: $ID is a persistent secondmate home; close-window never closes a supervision pane" >&2
+    exit 1
+  fi
+fi
 TREEHOUSE_SLOT_LOCK_REQUIRED=0
 if [ -f "$META" ] && [ ! -L "$META" ]; then
   TEARDOWN_LOCK_KIND=$(fm_meta_get "$META" kind)
@@ -571,6 +616,12 @@ fm_backend_validate_task_endpoint "$META" "$ID" || exit 1
 BACKEND=$FM_BACKEND_VALIDATED_BACKEND
 T=$FM_BACKEND_VALIDATED_TARGET
 WT=$(fm_meta_get "$META" worktree)
+if [ "$CLOSE_WINDOW_IDLE" = 1 ]; then
+  if fm_busy_is_busy "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE"; then
+    echo "REFUSED: task $ID's worker is mid-turn; --close-window-idle closes only an idle worker and leaves the pane untouched" >&2
+    exit 1
+  fi
+fi
 PROJ=$(fm_meta_get "$META" project)
 T_ORCA=
 [ "$BACKEND" != orca ] || T_ORCA=$T
@@ -617,7 +668,7 @@ MODE=$(grep '^mode=' "$META" | cut -d= -f2- || true)
 # everything is intact.
 TEARDOWN_BACKLOG_APPLIES=0
 TEARDOWN_BACKLOG_SKIP_REASON=
-if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
+if [ "$CLOSE_WINDOW_ONLY" = 0 ] && fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
   TEARDOWN_BACKLOG_APPLIES=1
 else
   TEARDOWN_BACKLOG_GATE_STATUS=$?
@@ -3127,7 +3178,7 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] &&
   ORCA_PATH_MATCH_VERIFIED=1
 fi
 
-if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ] && [ "$CLOSE_WINDOW_IDLE" = 0 ]; then
   if validate_worktree_teardown_safety; then
     :
   else
@@ -3203,7 +3254,10 @@ fi
 
 if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
   discover_task_worktree_processes worktree "$WT" "$TASK_TMP" || exit 1
-  conclude_task_no_mistakes_run "$WT"
+  # A close-window keeps the task record and worktree for a later relaunch, so
+  # its validation run stays too: aborting a parked run would discard the
+  # evidence the captain deferred, and a relaunched worker can still answer it.
+  [ "$CLOSE_WINDOW_ONLY" = 1 ] || conclude_task_no_mistakes_run "$WT"
 elif [ "$KIND" != secondmate ]; then
   discover_task_worktree_processes tasktmp "$TASK_TMP" || exit 1
 fi
@@ -3264,8 +3318,13 @@ fi
 # Writers can save changes while their run concludes or their processes exit.
 # Re-prove the stopped copy on every backend before publishing completion or
 # deleting its branch. Keep the later Treehouse stale-lock callback as well.
-if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ] && [ "$CLOSE_WINDOW_IDLE" = 0 ]; then
   validate_worktree_teardown_safety || exit 1
+fi
+
+if [ "$CLOSE_WINDOW_ONLY" = 1 ]; then
+  echo "close-window $ID complete (window $T closed; worktree, branch, task record, and backlog row kept)"
+  exit 0
 fi
 
 # Record the exact backlog close after that proof: a process killed between

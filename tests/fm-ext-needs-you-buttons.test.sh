@@ -242,12 +242,14 @@ test_3_ask_requires_a_recommendation_or_a_reason() {
     "$(payload_of "$home" followup 1)" >/dev/null \
     || fail "the recommended payload changed"
 
-  # A single option needs neither.
+  # A single caller option needs neither; the standard Save and defer and
+  # Abandon buttons follow it and never count toward the recommendation rule.
   home_env "$home" "$ASK" --request-id "$RID" --kind final --generation 1 \
     --task one-call --title "One call" --repo sample --reason "needs a call" --mode "done" \
     --text-file "$home/body.txt" --option "Only route" >/dev/null \
     || fail "ask refused a single-option choice"
-  jq -e '(.decision.options | length) == 1 and .decision.options[0].label == "Only route"
+  jq -e '[.decision.options[].label] == ["Only route", "Save and defer", "Abandon"]
+    and ([.decision.options[] | select(.recommended // false)] | length) == 0
     and (has("no_recommendation_reason") | not)' \
     "$(payload_of "$home" final 1)" >/dev/null || fail "the single-option payload changed"
 

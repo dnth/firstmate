@@ -41,6 +41,8 @@
 #                                        another channel that names exactly one
 #                                        option (see answer_option below)
 #   ✅ Decided <time>                    an answer with no unique option match
+#   ⏸️ Deferred until <date> <time>      the captain deferred the call to that
+#                                        date; it returns to the live surface then
 #   Closed - no longer needed <time>     closed with no captain answer: the
 #                                        task's terminal outcome, moved to a
 #                                        captain call, reconciled as moot, gone,
@@ -125,8 +127,8 @@
 #   decision's current one - a captain call's `fm-captain-hold.sh open
 #   --identity`, or a worker key's status_key_occurrence - so a request queued
 #   before its question was answered and reopened never answers the new
-#   question. Prints open, decided, superseded, or unknown; exits 0 only for
-#   open, 2 for unknown, and 1 otherwise. Read-only.
+#   question. Prints open, decided, deferred, superseded, or unknown; exits 0
+#   only for open, 2 for unknown, and 1 otherwise. Read-only.
 #
 # Post records expire with the bridge retention window, so their buttons
 # expire with them. Discord text is untrusted and never reaches a shell
@@ -490,6 +492,7 @@ outcome_text() {
         printf '✅ %s chosen by the captain %s' "$label" "$(discord_time "$NOW")"
       fi
       ;;
+    deferred) printf '⏸️ Deferred until %s %s' "$answer" "$(discord_time "$NOW")" ;;
     *) printf 'Closed - no longer needed %s' "$(discord_time "$NOW")" ;;
   esac
 }
@@ -539,7 +542,7 @@ settle_if_closed() {  # <stem> [newer]
   state=${outcome%%$'\t'*}
   case "$state" in
     open) return 1 ;;
-    decided|superseded)
+    decided|deferred|superseded)
       option=
       [ "$state" != decided ] || option=$(answer_option "$stem" "${outcome#*$'\t'}")
       settle_post "$stem" "$state" "$(outcome_text "$stem" "$state" "${outcome#*$'\t'}")" "$option" \
@@ -673,6 +676,7 @@ command_click() {
     0)
       case "$(jq -r '.kind' "$OUTBOX/$stem.settled.json" 2>/dev/null)" in
         replaced) notice 4 "A newer post replaced this decision - use that one. This click changed nothing." ;;
+        deferred) notice 4 "This decision is deferred: $(settle_text "$stem") - this click changed nothing." ;;
       esac
       notice 4 "Already decided: $(settle_text "$stem") - this click changed nothing."
       ;;
@@ -899,7 +903,7 @@ command_threads() {
       state=closed
     else
       case "$(fm_ext_decision_key_state "$key" "$occ")" in
-        decided|superseded) state=closed ;;
+        decided|deferred|superseded) state=closed ;;
         open) state=open ;;
         *) state=unknown ;;
       esac

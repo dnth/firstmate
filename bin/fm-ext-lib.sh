@@ -662,12 +662,12 @@ fm_ext_decision_diag() {
 #               last message, empty when it failed without one
 # Returns 1 only for a malformed key.
 fm_ext_decision_key_outcome() {
-  local key=$1 occurrence=${2:-} rest task slug file rc out mode answer count current stamp detail
+  local key=$1 occurrence=${2:-} rest task slug file rc out mode answer count current stamp detail until
   fm_ext_decision_key_valid "$key" || return 1
   case "$key" in
     hold:*)
       task=${key#hold:}
-      current=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --identity 2>/dev/null)
+      current=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --identity --deferred-until 2>/dev/null)
       rc=$?
       detail=
       if [ "$rc" = 1 ]; then
@@ -677,12 +677,22 @@ fm_ext_decision_key_outcome() {
         rc=$?
         current=
       elif [ "$rc" != 0 ]; then
-        detail=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --identity 2>&1 >/dev/null)
+        detail=$("$_FM_EXT_LIB_DIR/fm-captain-hold.sh" open "$task" --identity --deferred-until 2>&1 >/dev/null)
       fi
+      until=''
+      case "$current" in
+        *$'\n'*)
+          until=${current#*$'\n'}
+          until=${until%%$'\n'*}
+          current=${current%%$'\n'*}
+          ;;
+      esac
       case "$rc" in
         0)
           if [ -n "$occurrence" ] && [ "$current" != "$occurrence" ]; then
             printf 'superseded\t\n'
+          elif [ -n "$until" ]; then
+            printf 'deferred\t%s\n' "$until"
           else
             printf 'open\t\n'
           fi

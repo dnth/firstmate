@@ -6169,11 +6169,104 @@ test_remote_inconclusive_probes_never_raise_a_verdict
 test_remote_unreachable_alert_claim_is_atomic
 test_remote_unreachable_route_names_are_independent
 test_remote_unreachable_reset_serializes_with_claim
+# An arrived captain-hold --until date queues one check wake per task and date,
+# and the durable ledger keeps a watcher restart from refiring it.
+test_captain_hold_due_ticks_once_per_task_and_date() {
+  local dir home state config count
+  command -v tasks-axi >/dev/null 2>&1 || { echo "skip: captain-hold due needs tasks-axi"; return 0; }
+  dir=$(make_case captain-hold-due)
+  home="$dir/home"; state="$dir/state"; config="$home/config"
+  mkdir -p "$home/data" "$home/state" "$config"
+  cp "$ROOT/.tasks.toml" "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  (cd "$home" && tasks-axi add due-a "Due, with comma" --kind captain >/dev/null) \
+    || fail "could not create the due fixture"
+  (cd "$home" && tasks-axi hold due-a --reason pick --kind captain --until 2026-11-14 >/dev/null)
+  (cd "$home" && tasks-axi add future-b "Future" --kind captain >/dev/null)
+  (cd "$home" && tasks-axi hold future-b --reason pick --kind captain --until 2026-11-15 >/dev/null)
+  (cd "$home" && tasks-axi add undated-c "Undated" --kind captain >/dev/null)
+  (cd "$home" && tasks-axi hold undated-c --reason pick --kind captain >/dev/null)
+  (cd "$home" && tasks-axi add other-d "Other kind" --kind ship >/dev/null)
+  (cd "$home" && tasks-axi hold other-d --reason wait --kind external --until 2026-11-10 >/dev/null)
+
+  run_due() {  # <now>
+    FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data" \
+      FM_CONFIG_OVERRIDE="$config" \
+      bash -c '. "$1"; captain_hold_due_tick "$2"' _ "$WATCH" "$1"
+  }
+  run_due 1700000000 || fail "the disabled due tick failed"
+  [ ! -e "$state/.wake-queue" ] || fail "the disabled flag queued a captain-hold wake"
+  : > "$config/open-decision-reminders"
+  run_due 1794614400 || fail "the arrived-date tick failed"
+  count=$(grep -Fc $'\tcheck\tcaptain-hold-due:' "$state/.wake-queue" 2>/dev/null || true)
+  [ "$count" = 1 ] || fail "an arrived date did not queue exactly one wake: $count"
+  grep -F $'\tcaptain-hold-due:due-a:2026-11-14\t' "$state/.wake-queue" >/dev/null \
+    || fail "the wake key did not name the task and date: $(cat "$state/.wake-queue")"
+  grep -F 'check: captain hold due-a recheck due 2026-11-14' "$state/.wake-queue" >/dev/null \
+    || fail "the wake reason did not name the arrived date"
+  run_due 1794614400 || fail "the repeated same-second tick failed"
+  run_due 1794615000 || fail "the throttled tick failed"
+  count=$(grep -Fc $'\tcheck\tcaptain-hold-due:' "$state/.wake-queue" 2>/dev/null || true)
+  [ "$count" = 1 ] || fail "a throttled or repeated read refired a pair: $count"
+  rm -f -- "$state/.captain-hold-due-checked"
+  run_due 1794700800 || fail "the next-day tick failed"
+  count=$(grep -Fc $'\tcheck\tcaptain-hold-due:' "$state/.wake-queue" 2>/dev/null || true)
+  [ "$count" = 2 ] || fail "the next date did not queue its wake: $count"
+  grep -F 'check: captain hold future-b recheck due 2026-11-15' "$state/.wake-queue" >/dev/null \
+    || fail "the second reason did not name the next task and date"
+  rm -f -- "$state/.captain-hold-due-checked"
+  run_due 1794700800 || fail "the restart tick failed"
+  count=$(grep -Fc $'\tcheck\tcaptain-hold-due:' "$state/.wake-queue" 2>/dev/null || true)
+  [ "$count" = 2 ] || fail "a restart's fresh read refired a recorded pair: $count"
+  pass "an arrived captain-hold date wakes once per task and date; undated and other kinds stay quiet"
+}
+
+test_captain_hold_due_skips_done_rows_and_refires_a_redate() {
+  local dir home state config count
+  command -v tasks-axi >/dev/null 2>&1 || { echo "skip: captain-hold due needs tasks-axi"; return 0; }
+  dir=$(make_case captain-hold-redate)
+  home="$dir/home"; state="$dir/state"; config="$home/config"
+  mkdir -p "$home/data" "$home/state" "$config"
+  cp "$ROOT/.tasks.toml" "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  : > "$config/open-decision-reminders"
+  run_due() {  # <now>
+    FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data" \
+      FM_CONFIG_OVERRIDE="$config" \
+      bash -c '. "$1"; captain_hold_due_tick "$2"' _ "$WATCH" "$1"
+  }
+  (cd "$home" && tasks-axi add done-e "Answered" --kind captain >/dev/null)
+  (cd "$home" && tasks-axi hold done-e --reason pick --kind captain --until 2026-11-10 >/dev/null)
+  (cd "$home" && tasks-axi 'done' done-e >/dev/null)
+  run_due 1794614400 || fail "the Done-row tick failed"
+  count=$(grep -Fc $'\tcheck\tcaptain-hold-due:' "$state/.wake-queue" 2>/dev/null || true)
+  [ "${count:-0}" = 0 ] || fail "an answered (Done) captain hold queued a wake: $count"
+  (cd "$home" && tasks-axi add re-dated "Re-dated" --kind captain >/dev/null)
+  (cd "$home" && tasks-axi hold re-dated --reason pick --kind captain --until 2026-11-14 >/dev/null)
+  rm -f -- "$state/.captain-hold-due-checked"
+  run_due 1794614400 || fail "the first re-date tick failed"
+  count=$(grep -Fc $'\tcheck\tcaptain-hold-due:' "$state/.wake-queue" 2>/dev/null || true)
+  [ "$count" = 1 ] || fail "the first dated hold did not fire"
+  (cd "$home" && tasks-axi hold re-dated --reason pick --kind captain --until 2026-12-01 >/dev/null)
+  rm -f -- "$state/.captain-hold-due-checked"
+  run_due 1794614400 || fail "the future re-date tick failed"
+  count=$(grep -Fc $'\tcheck\tcaptain-hold-due:' "$state/.wake-queue" 2>/dev/null || true)
+  [ "$count" = 1 ] || fail "a future re-date fired early: $count"
+  rm -f -- "$state/.captain-hold-due-checked"
+  run_due 1796083200 || fail "the new-date tick failed"
+  count=$(grep -Fc $'\tcheck\tcaptain-hold-due:' "$state/.wake-queue" 2>/dev/null || true)
+  [ "$count" = 2 ] || fail "a re-dated hold did not fire on its new date: $count"
+  pass "a Done captain hold stays quiet and a re-dated hold fires again on its new date"
+}
+
+
 test_remote_unreachable_window_validation
 test_remote_conclusive_stale_age_escalates
 test_remote_unreachable_episode_alerts_once
 test_remote_deadline_gtimeout_fallback
 test_remote_deadline_perl_process_group_fallback
+test_captain_hold_due_ticks_once_per_task_and_date
+test_captain_hold_due_skips_done_rows_and_refires_a_redate
 test_secondmate_stale_supervisor_beacon_escalates
 test_secondmate_capture_failure_escalates
 test_secondmate_changing_capture_escalates

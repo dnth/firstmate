@@ -7,8 +7,8 @@
 #     --task <task-id> [--title <title>] [--repo <repo>] --reason <reason>
 #     (--text-file <path> | --text-file -) [--explanation-file <path>]
 #     --option <label> [--recommended] [--confirm]
-#     [--option <label> [--recommended] [--confirm]] ... (1-5 options)
-#     [--no-recommendation "<reason>"]
+#     [--option <label> [--recommended] [--confirm]] ... (1-3 default, up to 5 with --no-standard-options)
+#     [--no-standard-options] [--no-recommendation "<reason>"]
 #     --mode done|release [--thread-title <text>] [--thread-retitle <text>]
 #   fm-ext-ask.sh ... --free-text [--thread-title <text>] [--thread-retitle <text>]
 #     (the same flags, with no --option, for a question answered in words)
@@ -58,6 +58,19 @@
 # characters) rides to the outbox payload as no_recommendation_reason through
 # the emit header's flag of the same name. A single-option ask needs neither.
 # A reason alongside --recommended is contradictory and refused before any hold.
+# Every choice post also carries two standard options after the caller's own:
+# "Save and defer" and "Abandon", so the captain can keep a call off the live
+# surface or close it without working through it. They carry no recommendation
+# and no confirmation, and a label the caller already gave is not duplicated.
+# --no-standard-options omits both. A caller option the standing-answer matcher
+# would claim (for example "Defer" or "Defer to next release") is refused before
+# any hold, unless it is one of the two standard labels, which are deduplicated
+# and may not be recommended or confirmed. Because Discord allows five buttons
+# in one row, a caller's options plus the standard pair must fit
+# FM_EXT_DECISION_MAX_OPTIONS; otherwise the ask is refused before any hold and
+# names that flag. The answer path maps the two labels, and the plain-text
+# equivalents "defer", "defer to <date>", and "abandon", to the deferral and
+# close mechanics owned by bin/fm-captain-hold.sh's answers intake.
 # Before mutating the hold, retries with the same request, kind, and generation
 # defer to emit's existing outbox identity: a receipt is a no-op success;
 # a posting marker without a receipt is refused as mid-delivery; otherwise an
@@ -72,6 +85,11 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # shellcheck source=bin/fm-ext-lib.sh
 . "$SCRIPT_DIR/fm-ext-lib.sh"
+# The standing-answer vocabulary owner. It is shared so a caller option the
+# answer matcher would claim is refused here, before any hold, instead of
+# posting a button that can never be recorded.
+# shellcheck source=bin/fm-captain-answer-lib.sh
+. "$SCRIPT_DIR/fm-captain-answer-lib.sh"
 
 usage() {
   cat >&2 <<'EOF'
@@ -108,6 +126,7 @@ OPTIONS_JSON='[]'
 NO_RECOMMENDATION=
 NO_RECOMMENDATION_SET=
 FREE_TEXT=0
+STANDARD_OPTIONS=1
 case "${1:-}" in
   --help|-h) help; exit 0 ;;
   '') usage; exit 2 ;;
@@ -130,6 +149,7 @@ while [ "$#" -gt 0 ]; do
     --thread-retitle) shift; THREAD_RETITLE=${1:-} ;;
     --no-recommendation) shift; NO_RECOMMENDATION=${1:-}; NO_RECOMMENDATION_SET=1 ;;
     --free-text) FREE_TEXT=1 ;;
+    --no-standard-options) STANDARD_OPTIONS=0 ;;
     --option)
       shift
       OPTIONS_JSON=$(jq -c --arg lbl "${1:-}" '. + [{"label": $lbl}]' <<<"$OPTIONS_JSON") \
@@ -198,6 +218,52 @@ fi
 if [ "$OPTION_COUNT" -ge 2 ] && [ -z "$NO_RECOMMENDATION_SET" ]; then
   jq -e 'any(.[]; .recommended // false)' <<<"$OPTIONS_JSON" >/dev/null 2>&1 \
     || die "a post of $OPTION_COUNT options must mark one --recommended, or pass --no-recommendation \"<reason>\" when no option is genuinely better"
+fi
+
+# A caller's own option must be recordable, and the two standard labels belong
+# to the append below: refuse a label the standing-answer matcher would claim,
+# and refuse --recommended or --confirm on a standard label, because that would
+# put a star on a label the matcher no longer sees verbatim.
+if [ "$FREE_TEXT" = 0 ]; then
+  while IFS= read -r caller_label; do
+    [ -n "$caller_label" ] || continue
+    standard_key=$(fm_captain_standard_label "$caller_label")
+    if [ -n "$standard_key" ]; then
+      if jq -e --arg lbl "$caller_label" \
+        'any(.[]; .label == $lbl and ((.recommended // false) or (.confirm // false)))' \
+        <<<"$OPTIONS_JSON" >/dev/null 2>&1; then
+        die "the standard option '$caller_label' is never recommended or confirmed; let the post add it, or use --no-standard-options and rename it"
+      fi
+      continue
+    fi
+    case "$(fm_captain_answer_action "$caller_label")" in
+      '') ;;
+      *) die "option '$caller_label' collides with a standing captain answer; rename it (only 'Save and defer' and 'Abandon' are reserved)" ;;
+    esac
+  done <<EOF
+$(jq -r '.[].label' <<<"$OPTIONS_JSON")
+EOF
+fi
+
+# The captain's two standing answers to every call, appended after the caller's
+# own options so a stale or not-now decision can leave the live surface without
+# working through it. The caller's recommendation rule above applies only to
+# its own options; these are never recommended or confirmed.
+if [ "$FREE_TEXT" = 0 ] && [ "$STANDARD_OPTIONS" = 1 ]; then
+  for standard_label in "Save and defer" "Abandon"; do
+    standard_key=$(fm_captain_standard_label "$standard_label")
+    duplicate=0
+    while IFS= read -r caller_label; do
+      [ "$(fm_captain_standard_label "$caller_label")" = "$standard_key" ] && { duplicate=1; break; }
+    done <<EOF
+$(jq -r '.[].label' <<<"$OPTIONS_JSON")
+EOF
+    [ "$duplicate" = 0 ] || continue
+    [ "$(jq 'length' <<<"$OPTIONS_JSON")" -lt "$FM_EXT_DECISION_MAX_OPTIONS" ] \
+      || die "these options plus the standard Save and defer and Abandon buttons exceed $FM_EXT_DECISION_MAX_OPTIONS buttons; give fewer --option labels or pass --no-standard-options"
+    OPTIONS_JSON=$(jq -c --arg lbl "$standard_label" '. + [{"label": $lbl}]' <<<"$OPTIONS_JSON") \
+      || die "could not record the standard option" 1
+  done
 fi
 
 KEY="hold:$TASK"

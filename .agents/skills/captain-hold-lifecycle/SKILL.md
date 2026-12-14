@@ -66,8 +66,21 @@ The absence of a routed work item is not a divergence and the guard never requir
 3. Hold that task - or create one captain-held task for the review's open questions - with a concise reason carrying the question and options.
 4. Run `complete` with the full captain-held inventory for that review pass.
 5. Relay the choices to the captain as decisions from Bearings' Captain's Call section under `AGENTS.md` section 9; do not use the word hold in captain chat.
-6. Close each call only through `answer` (or a channel that feeds `answers`), close a board-requested moot call through evidence-backed `reconcile close`, record a still-active reconciliation through `reconcile note`, use `--until` when the captain defers it, or confirm a channel already closed it.
-7. Confirm Bearings reflects the outcome: answered or reconciled-moot calls leave Captain's Call, released work resumes, active reconciliations remain held, and deferred calls sit in Charted Next with their date.
+6. When the home enables [answer words](../../../docs/configuration.md#answer-words-confighold-answer-words), record each answer with the option words the captain saw, not a bare selection.
+   Example for task `sample-start-state`, whose question shows `A: Off until checks pass.` and `B: On now.`, when the captain picks A:
 
+   ```sh
+   printf 'sample-start-state\tA\tOff until checks pass.\n' \
+     | bin/fm-captain-hold.sh answers --source "captain interview"
+   ```
+
+   `tasks-axi show sample-start-state --full` must then print `state: done` and `Selected answer: Off until checks pass.`.
+7. Close each call only through `answer` (or a channel that feeds `answers`), close a board-requested moot call through evidence-backed `reconcile close`, record a still-active reconciliation through `reconcile note`, use `--until` when the captain defers it, or confirm a channel already closed it.
+8. Confirm Bearings reflects the outcome: answered or reconciled-moot calls leave Captain's Call, released work resumes, active reconciliations remain held, and deferred calls sit in Charted Next with their date.
+
+`Save and defer` and `Abandon` are standing answers on every call, not free text: the first re-holds the task through `--until` and takes it off the live surface until its date, and the second closes it with the captain's words and no work done.
+How each clears the idle worker window is owned by [Standing answers: defer and abandon](../../../docs/captain-hold-lifecycle.md#standing-answers-defer-and-abandon).
+A reported `window-kept:` is that safety gate working, not a failed answer.
+Discord choice posts carry both options automatically; `bin/fm-ext-ask.sh --no-standard-options` omits them.
 `bin/fm-captain-hold.sh --help` owns command syntax, close modes, legacy-identity compatibility, completion attestation, retry behavior, and close ordering.
 `docs/captain-hold-lifecycle.md` records the mechanism and regression evidence without restating this policy.
