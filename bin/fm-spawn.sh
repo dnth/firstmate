@@ -55,6 +55,15 @@
 #   that task's content; a match against any other task still refuses. A
 #   relaunch reuses its own brief by design and skips the check, so the flag is
 #   refused on --relaunch and --secondmate.
+#   A fresh ship or scout spawn also enforces the eval brief contract before
+#   endpoint creation. A brief with a "# Eval contract" block (scaffolded by
+#   bin/fm-brief.sh --eval) must carry a non-empty, non-placeholder value for
+#   every required field prod_model=, prod_effort=, prod_source=,
+#   judge_model=, and judge_effort=; the refusal names the first missing or
+#   placeholder field. An unflagged brief without that block whose Task section
+#   names a benchmark, eval sweep, or golden-set run is refused and told to
+#   re-scaffold with bin/fm-brief.sh --eval. The keyword match is limited to
+#   the brief's Task section so ordinary tasks pass.
 #   --harness <name> is the explicit per-spawn harness/profile adapter. The old
 #   positional harness arg still works for back-compat.
 #   --model <name> and --effort <low|medium|high|xhigh|max> are concrete profile
@@ -3748,6 +3757,64 @@ fi
 if ! "$SCRIPT_DIR/fm-budget.sh" parse "$BRIEF" >/dev/null; then
   echo "error: $KIND brief for $ID has an invalid Budget line; fix it before spawn (bin/fm-budget.sh --help)" >&2
   exit 1
+fi
+
+# Eval brief contract, checked before any endpoint exists. A "# Eval contract"
+# block (from bin/fm-brief.sh --eval) must fill every required field with a
+# concrete value. An unflagged brief whose Task section clearly describes a
+# benchmark, eval sweep, or golden-set run without that block refuses and names
+# the re-scaffold path, so the deviating or judge-less brief cannot launch.
+brief_task_section() {  # <brief>
+  awk '
+    /^# / { in_task = ($0 ~ /^# Task[[:space:]]*$/); if (in_task) next }
+    in_task { print }
+  ' "$1"
+}
+brief_eval_contract_value() {  # <brief> <field> -> prints raw value, fails when absent
+  awk -v field="$2" '
+    /^# / {
+      if ($0 ~ /^# Eval contract[[:space:]]*$/) { in_eval = 1; next }
+      if (in_eval) { exit }
+    }
+    in_eval && index($0, field "=") == 1 {
+      print substr($0, length(field) + 2)
+      found = 1
+      exit
+    }
+    END { if (!found) exit 1 }
+  ' "$1"
+}
+eval_contract_value_is_placeholder() {  # <value>
+  local value=$1
+  value=$(printf '%s' "$value" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [ -n "$value" ] || return 0
+  case "$value" in
+    *'{'*|*'}'*|*'<'*|*'>'*) return 0 ;;
+  esac
+  case "$value" in
+    [Tt][Oo][Dd][Oo]*|[Tt][Bb][Dd]*|[Pp][Ll][Aa][Cc][Ee][Hh][Oo][Ll][Dd][Ee][Rr]*|[Rr][Ee][Pp][Ll][Aa][Cc][Ee]*|[Cc][Hh][Aa][Nn][Gg][Ee][Mm][Ee]*|[Ff][Ii][Ll][Ll][-_[:space:]]*|[Xx][Xx][Xx]*|.) return 0 ;;
+  esac
+  return 1
+}
+if [ "$KIND" != secondmate ]; then
+  if grep -Eq '^# Eval contract[[:space:]]*$' "$BRIEF"; then
+    for eval_field in prod_model prod_effort prod_source judge_model judge_effort; do
+      if ! eval_value=$(brief_eval_contract_value "$BRIEF" "$eval_field"); then
+        echo "error: $KIND brief $ID has an Eval contract block but is missing the required field '$eval_field='; fill every required field before spawn" >&2
+        exit 1
+      fi
+      if eval_contract_value_is_placeholder "$eval_value"; then
+        echo "error: $KIND brief $ID's Eval contract field '$eval_field=' is empty or still a placeholder ('$eval_value'); fill it with a concrete value before spawn" >&2
+        exit 1
+      fi
+    done
+  else
+    eval_task_text=$(brief_task_section "$BRIEF")
+    if printf '%s\n' "$eval_task_text" | grep -Eiq '(^|[^[:alnum:]_])(benchmark(s|ing)?|golden[ -]sets?|eval[ -](sweep|run)s?|evaluation[ -]sweeps?|model[ -]evals?)([^[:alnum:]_]|$)'; then
+      echo "error: $KIND brief $ID's Task section describes a benchmark, eval sweep, or golden-set run but the brief has no Eval contract block; re-scaffold it with bin/fm-brief.sh --eval and fill prod_model=, prod_effort=, prod_source=, judge_model=, and judge_effort= before spawn" >&2
+      exit 1
+    fi
+  fi
 fi
 
 # Brief/spawn delivery agreement, checked before any endpoint exists.

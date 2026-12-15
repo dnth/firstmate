@@ -6,11 +6,22 @@
 # placeholder with the task description, concrete outcomes, and context, and may adjust other sections
 # when the task genuinely deviates (e.g. working an existing external PR instead
 # of shipping a new one).
-# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--herdr-lab] [--orchestrate] [--screen-change] [--budget '<step> <duration> <stop>']...
-#        fm-brief.sh <task-id> <repo-name> --scout [--herdr-lab] [--budget '<step> <duration> <stop>']...
+# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--herdr-lab] [--orchestrate] [--screen-change] [--eval] [--budget '<step> <duration> <stop>']...
+#        fm-brief.sh <task-id> <repo-name> --scout [--herdr-lab] [--eval] [--budget '<step> <duration> <stop>']...
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
 #        fm-brief.sh --render-ship-delivery <task-id> <no-mistakes|direct-PR|local-only>
 #        fm-brief.sh --mark-screen-change <task-id>
+#   --eval marks a ship or scout brief as a benchmark/eval task: it adds an
+#   "# Eval contract" block with prod_model=, prod_effort=, prod_source=,
+#   judge_model=, and judge_effort=, and states that benchmarks run only at the
+#   production-resolved model and effort unless a `captain-approved deviation:`
+#   line names the approval. bin/fm-spawn.sh refuses an eval-flagged brief while
+#   any field is empty or a placeholder, and refuses an unflagged brief whose
+#   Task section describes a benchmark, eval sweep, or golden-set run without an
+#   Eval contract block. An eval brief's definition of done requires the grader
+#   script, per-run results, and per-run judge verdicts under data/<task-id>/,
+#   and an eval report may cite only surviving paths there, never worktree-only
+#   paths.
 #   --budget marks a ship or scout task as live-ops: it is repeatable, takes one
 #   step budget in the format bin/fm-budget.sh owns (everything after its
 #   "Budget: " prefix), and refuses any value that parser refuses, so a budget
@@ -326,6 +337,7 @@ HERDR_LAB=0
 NO_PROJECTS=0
 ORCHESTRATE=0
 SCREEN_CHANGE=0
+EVAL=0
 BUDGET_LINES=
 MODE=
 MODE_SET=0
@@ -350,6 +362,7 @@ for a in "$@"; do
     --herdr-lab) HERDR_LAB=1 ;;
     --orchestrate) ORCHESTRATE=1 ;;
     --screen-change) SCREEN_CHANGE=1 ;;
+    --eval) EVAL=1 ;;
     --no-projects) NO_PROJECTS=1 ;;
     --mode) want_value=mode ;;
     --budget) want_value=budget ;;
@@ -401,6 +414,11 @@ fi
 
 if [ "$NO_PROJECTS" -eq 1 ] && [ "$KIND" != secondmate ]; then
   echo "error: --no-projects applies only to --secondmate charters" >&2
+  exit 1
+fi
+
+if [ "$EVAL" -eq 1 ] && [ "$KIND" = secondmate ]; then
+  echo "error: --eval applies only to crewmate ship or scout briefs" >&2
   exit 1
 fi
 
@@ -703,6 +721,31 @@ A long live step without a Budget line here is not budgeted; append \`needs-deci
 EOF
 fi
 
+EVAL_CONTRACT_SECTION=
+EVAL_SCOUT_DOD=
+EVAL_SHIP_DOD=
+if [ "$EVAL" -eq 1 ]; then
+  IFS= read -r -d '' EVAL_CONTRACT_SECTION <<EOF || true
+# Eval contract
+Benchmarks run only at the production-resolved model and effort unless a \`captain-approved deviation:\` line names the approval.
+Fill every field below with concrete values; \`bin/fm-spawn.sh\` refuses an eval brief while any field is empty or a placeholder.
+prod_model={PROD_MODEL}
+prod_effort={PROD_EFFORT}
+prod_source={PROD_SOURCE}
+judge_model={JUDGE_MODEL}
+judge_effort={JUDGE_EFFORT}
+
+EOF
+  IFS= read -r -d '' EVAL_SCOUT_DOD <<EOF || true
+This is an eval task: the worktree and worker session are discarded at teardown, so only \`data/$ID/\` survives.
+Before reporting done, copy the grader script, the per-run results, and the per-run judge verdicts for every run under \`data/$ID/\`.
+The report may cite only surviving paths under \`data/$ID/\`, never worktree-only paths.
+EOF
+  IFS= read -r -d '' EVAL_SHIP_DOD <<EOF || true
+Before reporting done, copy the grader script, the per-run results, and the per-run judge verdicts for every run under \`data/$ID/\`; any report or PR evidence may cite only surviving paths under \`data/$ID/\`, never worktree-only paths.
+EOF
+fi
+
 if [ "$KIND" = scout ]; then
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.
@@ -710,7 +753,7 @@ You are a crewmate: an autonomous worker agent managed by firstmate. Work on you
 # Task
 {TASK}
 
-${BUDGET_SECTION}$HERDR_SECTION
+${EVAL_CONTRACT_SECTION}${BUDGET_SECTION}$HERDR_SECTION
 
 # Setup
 You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch.
@@ -758,7 +801,7 @@ ${PREAMBLE_SECTION:+$PREAMBLE_SECTION
 Write your findings to \`$DATA/$ID/report.md\`.
 The report must stand alone: what you did, what you found, the evidence (commands run, output, file:line references), and what you recommend.
 $CONFIDENCE_SECTION
-Before reporting done, read and follow \`$FM_ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md\` and pass its shared completion gate for the report and any visual review.
+${EVAL_SCOUT_DOD}Before reporting done, read and follow \`$FM_ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md\` and pass its shared completion gate for the report and any visual review.
 When the report is complete, append \`done: {one-line conclusion} - report at data/$ID/report.md\` to the status file and stop.
 If your findings reveal work that should ship (e.g. you reproduced a bug and the fix is clear), say so in the report; firstmate may promote this task in place, and you would then receive mode-specific ship instructions as a follow-up message.
 EOF
@@ -815,7 +858,7 @@ ${ORCHESTRATION_FRONTMATTER:+$ORCHESTRATION_FRONTMATTER}You are a crewmate: an a
 # Task
 {TASK}
 
-# Acceptance criteria
+${EVAL_CONTRACT_SECTION}# Acceptance criteria
 - AC1: {ACCEPTANCE CRITERION}${SCREEN_CHANGE_AC:+
 $SCREEN_CHANGE_AC}${FIRSTMATE_VERIFICATION_AC:+
 $FIRSTMATE_VERIFICATION_AC}
@@ -879,7 +922,7 @@ Keep it proportionate: skip \`AGENTS.md\` edits for trivial tasks that produced 
 
 ${PREAMBLE_SECTION:+$PREAMBLE_SECTION
 
-}$DOD
+}$DOD$EVAL_SHIP_DOD
 EOF
 if ! FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" FM_STATE_OVERRIDE="$STATE" \
   FM_RECEIPT_SCAFFOLD_BRIEF="$SHIP_BRIEF" "$FM_ROOT/bin/fm-receipt-store.sh" "$ID" scaffold; then

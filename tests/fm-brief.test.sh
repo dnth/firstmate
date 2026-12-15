@@ -1509,9 +1509,62 @@ test_brief_preamble_skips_secondmate_charter() {
   pass "fm-brief: secondmate charters stay free of the captain worker preamble"
 }
 
+# --eval adds the Eval contract block to ship and scout briefs and makes the
+# definition of done require surviving grading evidence under data/<id>/.
+# Non-eval briefs stay free of the contract, and secondmate charters refuse it.
+test_eval_scaffold_contract_and_evidence_preservation() {
+  local home brief field out status scout
+  home="$TMP_ROOT/eval-scaffold"
+  mkdir -p "$home/data" "$home/config"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" eval-scout-x1 some-proj --scout --eval >/dev/null 2>&1 \
+    || fail "--scout --eval should scaffold"
+  scout="$home/data/eval-scout-x1/brief.md"
+  assert_present "$scout" "eval scout brief was not scaffolded"
+  assert_grep '# Eval contract' "$scout" "eval scout brief is missing the Eval contract block"
+  assert_grep 'production-resolved model and effort' "$scout" \
+    "eval scout brief omitted the production-resolved model and effort rule"
+  assert_grep 'captain-approved deviation:' "$scout" \
+    "eval scout brief omitted the captain-approved deviation marker"
+  for field in prod_model prod_effort prod_source judge_model judge_effort; do
+    assert_grep "${field}=" "$scout" "eval scout brief is missing the required field ${field}="
+  done
+  assert_grep 'grader script' "$scout" "eval scout definition of done omitted the grader script requirement"
+  assert_grep 'per-run results' "$scout" "eval scout definition of done omitted per-run results"
+  assert_grep 'per-run judge verdicts' "$scout" "eval scout definition of done omitted per-run judge verdicts"
+  assert_grep "under \`data/eval-scout-x1/\`" "$scout" \
+    "eval scout definition of done did not anchor preserved evidence under data/<id>/"
+  assert_grep 'report may cite only surviving paths' "$scout" \
+    "eval scout definition of done did not forbid worktree-only report citations"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" eval-ship-x1 some-proj --mode direct-PR --eval >/dev/null 2>&1 \
+    || fail "--mode direct-PR --eval should scaffold"
+  brief="$home/data/eval-ship-x1/brief.md"
+  assert_present "$brief" "eval ship brief was not scaffolded"
+  assert_grep '# Eval contract' "$brief" "eval ship brief is missing the Eval contract block"
+  assert_grep 'judge_effort=' "$brief" "eval ship brief is missing judge_effort="
+  assert_grep 'per-run judge verdicts' "$brief" \
+    "eval ship definition of done omitted the evidence-preservation requirement"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" plain-scout-x2 some-proj --scout >/dev/null 2>&1 \
+    || fail "plain scout should scaffold"
+  assert_no_grep '# Eval contract' "$home/data/plain-scout-x2/brief.md" \
+    "a non-eval scout brief carried an Eval contract block"
+
+  status=0
+  out=$(FM_SECONDMATE_CHARTER='Supervise alpha.' FM_HOME="$home" \
+    "$ROOT/bin/fm-brief.sh" eval-mate-x3 --secondmate --no-projects --eval 2>&1) || status=$?
+  [ "$status" -ne 0 ] || fail "--eval on a secondmate charter should be refused"
+  assert_contains "$out" "--eval applies only to crewmate ship or scout briefs" \
+    "secondmate --eval refusal did not explain its scope"
+  assert_absent "$home/data/eval-mate-x3/brief.md" "a refused --eval secondmate charter still wrote a brief"
+  pass "fm-brief: --eval scaffolds the contract and grading-evidence definition of done"
+}
+
 test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
+test_eval_scaffold_contract_and_evidence_preservation
 test_completion_boundary_contract_in_briefs
 test_ship_modes_generate_clean_briefs
 test_ship_mode_is_required_and_closed_set
