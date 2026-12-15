@@ -1290,6 +1290,170 @@ release	1200	escalate-only	2026-12-11 captain: \"no supported abort, let it fini
   pass "fm-brief.sh: --budget scaffolds parseable live-ops budgets and refuses one with no stop action"
 }
 
+# Release-family brief templates (--template): InfoConnect's four release steps
+# scaffold from tracked data files instead of hand-copied briefs. The fixture
+# profile carries values no real release ever had, so the size-block assertions
+# prove the numbers came from the project clone's qa/dev-size-profile.json read
+# at scaffold time, not from the template files.
+make_release_template_home() {  # <home>
+  local home=$1
+  mkdir -p "$home/data" "$home/state" "$home/projects/infoconnect-search-engine/qa"
+  cat > "$home/projects/infoconnect-search-engine/qa/dev-size-profile.json" <<'EOF'
+{
+  "schema": "ic-qa/size-profile-v1",
+  "measured_at": "2026-12-11",
+  "release": "v0.12.0 fixture",
+  "manifests": 411,
+  "points": {"content": 1111, "fuzzy": 2222, "metadata": 3333, "manifest": 411},
+  "points_total": 7077,
+  "measured_steps_seconds": {"build": 1883, "cutover_drain": 363, "backup": 1540, "payload_indexes": 23, "cutover": 75, "outage": 2006}
+}
+EOF
+}
+
+# AC1: one command scaffolds each of the four InfoConnect release briefs, with
+# the size and step-time block filled from qa/dev-size-profile.json.
+test_release_templates_scaffold_all_four_with_size_profile() {
+  local home brief out status template rows
+  home="$TMP_ROOT/release-templates-ac1"
+  make_release_template_home "$home"
+  for template in ic-dev-deploy ic-prod-deploy ic-boat-qa ic-tag; do
+    if [ "$template" = ic-dev-deploy ] || [ "$template" = ic-prod-deploy ]; then
+      out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "brief-tpl-$template" --template "$template" \
+        --budget 'cutover 40m stop-signal TERM' 2>&1); status=$?
+    else
+      out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "brief-tpl-$template" infoconnect-search-engine \
+        --template "$template" 2>&1); status=$?
+    fi
+    expect_code 0 "$status" "template $template should scaffold: $out"
+    assert_contains "$out" "scout template $template" "the scaffold must name the template it used"
+    brief="$home/data/brief-tpl-$template/brief.md"
+    assert_present "$brief" "template $template left no brief.md"
+    assert_grep '# Size and step-time profile' "$brief" "template $template lacks the size block"
+    assert_grep 'Manifests: 411' "$brief" "template $template did not fill Manifests from the profile"
+    assert_grep 'content 1111, fuzzy 2222, metadata 3333, manifest 411 (total 7077)' "$brief" \
+      "template $template did not fill per-lane points from the profile"
+    assert_grep 'cutover_drain 363, backup 1540, outage 2006' "$brief" \
+      "template $template did not fill drain, backup and outage times from the profile"
+    assert_no_grep '{{' "$brief" "template $template left an unexpanded placeholder"
+    [ "$(grep -cF '{TASK}' "$brief")" = 1 ] \
+      || fail "template $template must keep exactly one {TASK} fill site"
+    if [ "$template" = ic-dev-deploy ] || [ "$template" = ic-prod-deploy ]; then
+      assert_grep '# Live-ops budgets' "$brief" "deploy template $template lacks its budget section"
+      rows=$("$ROOT/bin/fm-budget.sh" parse "$brief") || fail "deploy template $template Budget lines must parse"
+      assert_equals "cutover	2400	signal	TERM" "$rows" \
+        "deploy template $template must declare exactly the requested budget"
+    fi
+  done
+  assert_grep 'worktree of infoconnect-search-engine' "$home/data/brief-tpl-ic-dev-deploy/brief.md" \
+    "an omitted repo must default to the manifest project"
+  pass "fm-brief.sh: --template scaffolds all four release briefs with the profile-filled size block"
+}
+
+# AC2: deploy and Boat QA templates always carry the Console three-scope smoke
+# section, with a fresh page load per scope, before/after screenshots, and the
+# rollback trigger.
+test_release_deploy_and_qa_templates_require_console_three_scope_smoke() {
+  local home brief out status template scope
+  home="$TMP_ROOT/release-templates-ac2"
+  make_release_template_home "$home"
+  for template in ic-dev-deploy ic-prod-deploy ic-boat-qa; do
+    if [ "$template" = ic-boat-qa ]; then
+      out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "brief-smoke-$template" infoconnect-search-engine \
+        --template "$template" 2>&1); status=$?
+    else
+      out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "brief-smoke-$template" --template "$template" \
+        --budget 'cutover 40m stop-signal TERM' 2>&1); status=$?
+    fi
+    expect_code 0 "$status" "template $template should scaffold: $out"
+    brief="$home/data/brief-smoke-$template/brief.md"
+    assert_grep '# Console three-scope smoke' "$brief" "template $template lacks the smoke section"
+    for scope in Content Metadata Both; do
+      assert_grep "$scope" "$brief" "template $template smoke section must name the $scope scope"
+    done
+  # shellcheck disable=SC2016 # Literal backticks must remain unexpanded.
+    assert_grep 'headless `chrome-devtools-axi`' "$brief" \
+      "template $template must drive the scopes through headless chrome-devtools-axi"
+    assert_grep 'Fresh page load per scope' "$brief" \
+      "template $template must require a fresh page load per scope"
+    assert_grep 'appends text' "$brief" "template $template must state the reused-page append hazard"
+    assert_grep 'before/after screenshots' "$brief" "template $template must require before/after screenshots"
+    assert_grep 'Rollback trigger' "$brief" "template $template must carry the rollback trigger"
+  done
+  pass "fm-brief.sh: deploy and Boat QA templates carry the Console three-scope smoke section"
+}
+
+# AC3 (deploy half): a deploy template refuses to scaffold without at least one
+# --budget, so budgets can never again be dropped by a hand-copied brief.
+test_release_deploy_templates_refuse_missing_budget() {
+  local home brief out status template
+  home="$TMP_ROOT/release-templates-ac3"
+  make_release_template_home "$home"
+  for template in ic-dev-deploy ic-prod-deploy; do
+    brief="$home/data/brief-nobudget-$template/brief.md"
+    status=0
+    out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "brief-nobudget-$template" \
+      --template "$template" 2>&1) || status=$?
+    [ "$status" -ne 0 ] || fail "template $template scaffolded a deploy brief without --budget"
+    assert_contains "$out" "requires at least one --budget" "the refusal must name the missing budget"
+    assert_absent "$brief" "a refused deploy template must leave no brief behind"
+  done
+  pass "fm-brief.sh: deploy templates refuse to scaffold without --budget"
+}
+
+# AC3 (tag half): the tag template tags the QA'd commit only, after checking it
+# is an ancestor of origin/main - never main HEAD - with post-QA docs fixes on
+# main only.
+test_release_tag_template_pins_qa_commit() {
+  local home brief out status
+  home="$TMP_ROOT/release-templates-tag"
+  make_release_template_home "$home"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-tag-inv infoconnect-search-engine \
+    --template ic-tag 2>&1); status=$?
+  expect_code 0 "$status" "the tag template should scaffold without --budget: $out"
+  brief="$home/data/brief-tag-inv/brief.md"
+  assert_grep '# Tag invariant' "$brief" "the tag template lacks the tag invariant"
+  assert_grep 'git merge-base --is-ancestor <qa-sha> origin/main' "$brief" \
+    "the tag template must check the QA commit is an ancestor of origin/main"
+  assert_grep "Tag the QA'd commit \`<qa-sha>\` only" "$brief" \
+    "the tag template must tag the QA'd commit only"
+  # shellcheck disable=SC2016 # Literal backticks must remain unexpanded.
+  assert_grep 'Never tag `main` HEAD' "$brief" "the tag template must forbid tagging main HEAD"
+  assert_grep 'origin/main` HEAD' "$brief" "the tag template must forbid tagging origin/main HEAD"
+  # shellcheck disable=SC2016 # Literal backticks must remain unexpanded.
+  assert_grep 'Post-QA docs fixes go to `main` only' "$brief" \
+    "post-QA docs fixes must go to main only"
+  pass "fm-brief.sh: the tag template pins the QA'd commit and forbids tagging main"
+}
+
+# The size block is read at scaffold time: a missing or incomplete profile
+# refuses loudly instead of emitting a brief with a stale or empty block.
+test_release_templates_refuse_without_size_profile() {
+  local home brief out status profile
+  home="$TMP_ROOT/release-templates-noprofile"
+  mkdir -p "$home/data" "$home/state" "$home/projects/infoconnect-search-engine/qa"
+  brief="$home/data/brief-noprofile/brief.md"
+  status=0
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-noprofile infoconnect-search-engine \
+    --template ic-tag 2>&1) || status=$?
+  [ "$status" -ne 0 ] || fail "a template scaffolded without a size profile"
+  assert_contains "$out" "size profile" "the refusal must name the missing size profile"
+  assert_absent "$brief" "a refused template must leave no brief behind"
+
+  profile="$home/projects/infoconnect-search-engine/qa/dev-size-profile.json"
+  cat > "$profile" <<'EOF'
+{"schema": "ic-qa/size-profile-v1", "measured_at": "2026-12-11", "release": "v0.12.0 fixture", "manifests": 411, "points": {"content": 1, "fuzzy": 2, "metadata": 3, "manifest": 411}, "points_total": 417, "measured_steps_seconds": {"build": 1, "cutover_drain": 1, "backup": 2, "payload_indexes": 3, "cutover": 4}}
+EOF
+  brief="$home/data/brief-badprofile/brief.md"
+  status=0
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-badprofile infoconnect-search-engine \
+    --template ic-tag 2>&1) || status=$?
+  [ "$status" -ne 0 ] || fail "a template scaffolded with an incomplete size profile"
+  assert_contains "$out" "outage" "the refusal must name the missing profile field"
+  assert_absent "$brief" "a refused template must leave no brief behind"
+  pass "fm-brief.sh: templates refuse without a complete size profile"
+}
+
 # The captain's worker-relevant standing preferences live in the active home's
 # private, gitignored config/brief-preamble.md. Every ship and scout scaffold
 # carries them verbatim, once, under one labeled section appended after the task
@@ -1545,3 +1709,8 @@ test_concurrent_ship_scaffold_has_one_owner
 test_ship_scaffold_rejects_destination_swap_and_retries_cleanly
 test_screen_change_criteria_are_declared_and_markable
 test_live_ops_budget_scaffold_and_refusal
+test_release_templates_scaffold_all_four_with_size_profile
+test_release_deploy_and_qa_templates_require_console_three_scope_smoke
+test_release_deploy_templates_refuse_missing_budget
+test_release_tag_template_pins_qa_commit
+test_release_templates_refuse_without_size_profile

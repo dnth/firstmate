@@ -1,0 +1,58 @@
+{
+  "project": "infoconnect-search-engine",
+  "size_profile": "qa/dev-size-profile.json",
+  "profile_fields": {
+    "measured_at": "measured_at",
+    "release": "release",
+    "manifests": "manifests",
+    "points_content": "points.content",
+    "points_fuzzy": "points.fuzzy",
+    "points_metadata": "points.metadata",
+    "points_manifest": "points.manifest",
+    "points_total": "points_total",
+    "measured_build": "measured_steps_seconds.build",
+    "measured_cutover_drain": "measured_steps_seconds.cutover_drain",
+    "measured_backup": "measured_steps_seconds.backup",
+    "measured_payload_indexes": "measured_steps_seconds.payload_indexes",
+    "measured_cutover": "measured_steps_seconds.cutover",
+    "measured_outage": "measured_steps_seconds.outage"
+  },
+  "templates": {
+    "ic-dev-deploy": {
+      "title": "InfoConnect dev deploy",
+      "body": "dev-deploy.tmpl",
+      "requires_budget": true,
+      "required_headings": [
+        "# Size and step-time profile",
+        "# Console three-scope smoke"
+      ]
+    },
+    "ic-prod-deploy": {
+      "title": "InfoConnect prod deploy",
+      "body": "prod-deploy.tmpl",
+      "requires_budget": true,
+      "required_headings": [
+        "# Size and step-time profile",
+        "# Console three-scope smoke"
+      ]
+    },
+    "ic-boat-qa": {
+      "title": "InfoConnect Boat QA",
+      "body": "boat-qa.tmpl",
+      "requires_budget": false,
+      "required_headings": [
+        "# Size and step-time profile",
+        "# Console three-scope smoke"
+      ]
+    },
+    "ic-tag": {
+      "title": "InfoConnect tag",
+      "body": "tag.tmpl",
+      "requires_budget": false,
+      "required_headings": [
+        "# Size and step-time profile",
+        "# Tag invariant"
+      ]
+    }
+  }
+}

@@ -1,0 +1,14 @@
+# Task
+{TASK}
+
+{{include:size-profile.tmpl}}
+
+# Release step: Boat QA
+Run release QA on fresh Boat boxes against the exact QA candidate commit and produce a GO/NO-GO verdict for that commit only, using the dev profile above as the real-size floor and timing reference.
+- Real-size upgrade rehearsal at or above the profile's floor fraction (Manifests and Qdrant points), recording every step time, outage, drain, and `RELEASE_OK` against the profile and budgets.
+- QA scope: document processing, Console plus API search QA with before/after query-set comparison, release program checks, rollback rehearsal, and fresh install. Carry a prior QA result only with proof the exercised code is unchanged (`git diff --stat`); otherwise re-run.
+- Boat rules: fresh boxes, total cost cap, billing and usage records before each delete, copy artifacts off and sha-verify them, delete every box you created and prove a 404, and never touch shared dev, SIT, prod, or GPU stacks.
+- Verdict: `GO <sha>` only when every scoped case passed, was correctly carried, or is an accepted known issue; a NOT RUN scope is not a GO.
+- Deliverable: write the report to `data/{{task_id}}/report.md`, first line `IC-QA-<short>: GO <sha>` or `IC-QA-<short>: NO-GO <sha> <reason>`, with scope evidence, corpus size vs dev, the measured step table, findings, screenshots, and cost and 404 proof.
+
+{{include:console-smoke.tmpl}}

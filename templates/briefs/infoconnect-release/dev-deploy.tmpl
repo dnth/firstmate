@@ -1,0 +1,15 @@
+# Task
+{TASK}
+
+{{include:size-profile.tmpl}}
+
+# Release step: dev deploy
+Deploy the release to the dev server's main instance only, using the dev profile above to sanity-check expected size and step times.
+- Phase A is read-only: deliver and sha-verify the release bundle, confirm the target tag commit, record the before state (health, containers, disk, Qdrant memory, Redis users, corpus size, release-step marks), and capture API and SIT replay baselines before anything stops.
+- Phase B runs the documented release sequence from the deployment checkout, with each long step under its declared budget wrapper.
+- Smoke checks after `RELEASE_OK`: health and version, container health, workers with 0 restarts, logs clean of new errors, API and SIT replay comparisons, one small real PDF upload to the QA client, and rollback readiness.
+- On any failure after cutover starts, let the release rollback gate act or run the documented rollback, re-run the smoke checks on the outgoing version, append `blocked:` with the exact error, and stop. Do not retry a release that aborted before cutover.
+- Never print keys, `.env` values, or passwords. Name the exact host, Compose project, and checkout in every command.
+- Deliverable: write the report to `data/{{task_id}}/report.md`, first line `DEPLOY <version>: DONE <target>` or `DEPLOY <version>: FAILED <target> <step> <reason>`, with state, outage and phase times, a step table with evidence, every smoke result with before/after tables, and rollback state.
+
+{{include:console-smoke.tmpl}}

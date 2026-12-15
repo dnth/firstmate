@@ -8,6 +8,7 @@
 # of shipping a new one).
 # Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--herdr-lab] [--orchestrate] [--screen-change] [--budget '<step> <duration> <stop>']...
 #        fm-brief.sh <task-id> <repo-name> --scout [--herdr-lab] [--budget '<step> <duration> <stop>']...
+#        fm-brief.sh <task-id> [<repo-name>] --template <name> [--herdr-lab] [--budget '<step> <duration> <stop>']...
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
 #        fm-brief.sh --render-ship-delivery <task-id> <no-mistakes|direct-PR|local-only>
 #        fm-brief.sh --mark-screen-change <task-id>
@@ -19,6 +20,13 @@
 #   the Budget lines and the exact deadline-wrapper command for each step.
 #   --scout writes the scout contract instead: the deliverable is a report at
 #   data/<task-id>/report.md (no branch, no push, no PR) and the worktree is scratch.
+#   --template <name> writes a release-family scout brief from a tracked
+#   template under templates/briefs/*/manifest.json; bin/fm-brief-template-lib.sh
+#   owns the manifest and placeholder contract. It implies --scout and refuses
+#   --mode. The template's profile placeholders fill at scaffold time from the
+#   project clone's size profile, and the manifest's required headings and
+#   requires_budget rule are enforced before the brief exists. repo-name
+#   defaults to the manifest's project when omitted.
 #   --secondmate writes a persistent secondmate charter. The project list
 #   is cloned into the secondmate home, while the natural-language scope
 #   tells the main firstmate when to route work there; routine churn stays in its own home;
@@ -142,6 +150,8 @@ esac
 . "$SCRIPT_DIR/fm-marker-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-brief-template-lib.sh
+. "$SCRIPT_DIR/fm-brief-template-lib.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 # The completion-reporting bound quoted into every crewmate brief; fm-watch.sh
 # enforces it as the idle-with-open-work escalation and fm-classify-lib.sh owns
@@ -329,6 +339,8 @@ SCREEN_CHANGE=0
 BUDGET_LINES=
 MODE=
 MODE_SET=0
+TEMPLATE=
+TEMPLATE_SET=0
 POS=()
 want_value=
 for a in "$@"; do
@@ -338,6 +350,7 @@ for a in "$@"; do
     esac
     case "$want_value" in
       mode) MODE=$a; MODE_SET=1 ;;
+      template) TEMPLATE=$a; TEMPLATE_SET=1 ;;
       budget) BUDGET_LINES="${BUDGET_LINES}Budget: $a"$'\n' ;;
       *) echo "error: internal parser state for --$want_value" >&2; exit 1 ;;
     esac
@@ -352,8 +365,10 @@ for a in "$@"; do
     --screen-change) SCREEN_CHANGE=1 ;;
     --no-projects) NO_PROJECTS=1 ;;
     --mode) want_value=mode ;;
+    --template) want_value=template ;;
     --budget) want_value=budget ;;
     --budget=*) BUDGET_LINES="${BUDGET_LINES}Budget: ${a#--budget=}"$'\n' ;;
+    --template=*) TEMPLATE=${a#--template=}; TEMPLATE_SET=1 ;;
     --mode=*) MODE=${a#--mode=}; MODE_SET=1 ;;
     # yolo never reaches the worker: it is firstmate's merge authority, not a
     # brief input. Refuse it loudly so it is never silently dropped here and then
@@ -366,6 +381,18 @@ done
 
 # Ship delivery mode is an explicit per-task decision (AGENTS.md section 7). A
 # missing or invalid value stops the scaffold rather than silently defaulting.
+
+# A named release template scaffolds a scout release brief: it implies --scout
+# and refuses --mode, which only shapes ship delivery contracts.
+if [ "$TEMPLATE_SET" -eq 1 ]; then
+  [ -n "$TEMPLATE" ] || { echo "error: --template requires a template name" >&2; exit 1; }
+  [ "$KIND" != secondmate ] || { echo "error: --template applies to scout release briefs, not secondmate charters" >&2; exit 1; }
+  if [ "$MODE_SET" -eq 1 ]; then
+    echo "error: --template scaffolds a scout release brief; --mode applies only to ship briefs" >&2
+    exit 1
+  fi
+  KIND=scout
+fi
 if [ "$KIND" = ship ]; then
   [ "$MODE_SET" -eq 1 ] || {
     echo "error: ship briefs require --mode <no-mistakes|direct-PR|local-only>; resolve it at intake from the captain's instruction and the project's registered posture in data/projects.md" >&2
@@ -410,6 +437,21 @@ if [ -n "$BUDGET_LINES" ]; then
     echo "error: --budget refused; see bin/fm-budget.sh --help for the Budget line format" >&2
     exit 1
   }
+fi
+
+REPO=
+if [ "${#POS[@]}" -ge 2 ]; then
+  REPO=${POS[1]}
+fi
+TEMPLATE_BODY=
+if [ "$TEMPLATE_SET" -eq 1 ]; then
+  BUDGET_PRESENT=0
+  [ -z "$BUDGET_LINES" ] || BUDGET_PRESENT=1
+  if ! fm_brief_template_prepare "$TEMPLATE" "$ID" "$REPO" "$FM_HOME" "$FM_ROOT" "$BUDGET_PRESENT"; then
+    exit 1
+  fi
+  REPO=$FM_BRIEF_TEMPLATE_REPO
+  TEMPLATE_BODY=$FM_BRIEF_TEMPLATE_BODY
 fi
 
 BRIEF="$DATA/$ID/brief.md"
@@ -609,8 +651,6 @@ $PREAMBLE_BODY"
   fi
 fi
 
-REPO=${POS[1]}
-
 # True when the ship task's repo argument resolves to a checkout (main checkout
 # or any worktree) of the same git repository as this code root. This is a
 # best-effort convenience for pre-filling the AC99 verification criterion, not
@@ -703,12 +743,19 @@ A long live step without a Budget line here is not budgeted; append \`needs-deci
 EOF
 fi
 
+# The task block is the template body for --template scaffolds; the standard
+# two-line block below is byte-identical to the pre-template output otherwise.
+TASK_SECTION='# Task
+{TASK}'
+if [ "$TEMPLATE_SET" -eq 1 ]; then
+  TASK_SECTION=$TEMPLATE_BODY
+fi
+
 if [ "$KIND" = scout ]; then
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.
 
-# Task
-{TASK}
+$TASK_SECTION
 
 ${BUDGET_SECTION}$HERDR_SECTION
 
@@ -763,7 +810,11 @@ When the report is complete, append \`done: {one-line conclusion} - report at da
 If your findings reveal work that should ship (e.g. you reproduced a bug and the fix is clear), say so in the report; firstmate may promote this task in place, and you would then receive mode-specific ship instructions as a follow-up message.
 EOF
 BRIEF_COMMITTED=1
-echo "scaffolded: $BRIEF (scout; replace {TASK})"
+if [ "$TEMPLATE_SET" -eq 1 ]; then
+  echo "scaffolded: $BRIEF (scout template $TEMPLATE; replace {TASK})"
+else
+  echo "scaffolded: $BRIEF (scout; replace {TASK})"
+fi
 exit 0
 fi
 

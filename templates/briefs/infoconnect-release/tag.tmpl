@@ -1,0 +1,16 @@
+# Task
+{TASK}
+
+{{include:size-profile.tmpl}}
+
+# Release step: tag
+Tag the QA'd release commit on the captain's explicit word, using the profile above only as release context. Do not deploy anything and touch no server.
+
+# Tag invariant
+- Before tagging, check the QA'd commit `<qa-sha>` is an ancestor of `origin/main` with `git merge-base --is-ancestor <qa-sha> origin/main`; if that check fails, stop with `blocked:`.
+- Also require CI and Security green on that exact QA'd commit, no existing tag of that name on origin, and the product version at that commit equal to the release.
+- Tag the QA'd commit `<qa-sha>` only, with an annotated tag. Never tag `main` HEAD or `origin/main` HEAD; if `main` has moved past `<qa-sha>`, the tag still goes on `<qa-sha>`.
+- Push only `refs/tags/<version>` to origin; push no branch and open no PR.
+- Post-QA docs fixes go to `main` only: land them as separate post-tag commits or PRs on `main`, never on the tag and never rewritten into the QA'd commit.
+- Do not create a GitHub release, not even a draft; write the would-be release body to the report artifacts instead.
+- Deliverable: write the report to `data/{{task_id}}/report.md`, first line `TAG <version>: DONE <qa-sha>` or `TAG <version>: BLOCKED <reason>`, with the tag object SHA and peeled target, push and `ls-remote` proof, notes coverage, corrected operator block, release-body path, and host bundle path, size, and SHA-256.

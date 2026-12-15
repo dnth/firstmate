@@ -1,0 +1,6 @@
+# Size and step-time profile
+Read at scaffold time from `qa/dev-size-profile.json` (measured {{profile.measured_at}}; {{profile.release}}).
+- Manifests: {{profile.manifests}}
+- Qdrant points per lane: content {{profile.points_content}}, fuzzy {{profile.points_fuzzy}}, metadata {{profile.points_metadata}}, manifest {{profile.points_manifest}} (total {{profile.points_total}})
+- Last measured step times (seconds): cutover_drain {{profile.measured_cutover_drain}}, backup {{profile.measured_backup}}, outage {{profile.measured_outage}}
+- Last measured support step times (seconds): build {{profile.measured_build}}, payload_indexes {{profile.measured_payload_indexes}}, cutover {{profile.measured_cutover}}

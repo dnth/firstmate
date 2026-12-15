@@ -1,0 +1,5 @@
+# Console three-scope smoke
+Drive all three search scopes through the Console UI with headless `chrome-devtools-axi`, not only through the API: **Content**, **Metadata**, and **Both**.
+- **Fresh page load per scope:** open or navigate a fresh page for each scope before typing its query. Never reuse a loaded page across scopes, because `chrome-devtools-axi fill` appends text into the already filled search box on a reused page (QA finding F9).
+- Capture before/after screenshots for each scope under `data/{{task_id}}/artifacts/`, with a distinct filename per scope and state: a before screenshot of the fresh page, then an after screenshot once the results render.
+- **Rollback trigger:** if any scope returns wrong, missing, or errored results, or its after state regresses against the recorded before state, stop the release and execute the step's documented rollback; do not continue.
