@@ -57,9 +57,18 @@
 # requests do not reach that hook.
 #
 # Before recording or merging, pre-merge guards refuse a merge that standing
-# authority does not cover: a ship task with any accepted-blocked acceptance
-# criterion, a PR whose head is not the reviewed head, a PR whose reported
-# checks are not all green, and a PR missing a check its base branch requires.
+# authority does not cover: a task whose metadata does not record yolo=on
+# (missing or any other value counts as off) unless a recorded captain decision
+# on that same task explicitly approves the merge or --captain-instruction
+# names this PR (#N, PR N, pull/N, merge N, or its URL; a bare number does
+# not count) or task id; a ship task with any accepted-blocked
+# acceptance criterion; a PR whose head is not the reviewed head; a PR whose
+# reported checks are not all green; and a PR missing a check its base branch
+# requires. A decision recorded on another task never qualifies, and neither
+# does an instruction naming neither this PR nor the task. Every approval used
+# for a yolo-off merge is appended to the task's durable merge record
+# (data/<id>/captain-merge-instructions.jsonl) as an fm-merge-approval.v1 line
+# before the merge runs; a record that cannot be written refuses the merge.
 #
 # The reviewed head is the pr_head= that bin/fm-pr-check.sh recorded for this
 # exact pr= when it registered the pull request ready; it is read from the task
@@ -243,6 +252,7 @@ if [ ! -f "$META" ] || [ -L "$META" ]; then
 fi
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 [ -n "$MODE" ] || MODE=$(grep '^custody_mode=' "$META" | tail -1 | cut -d= -f2- || true)
+YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)
 WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
 # The reviewed head counts only for the PR it was recorded with, and is read
 # here, before record_pr_metadata re-registers the PR and refreshes it.
@@ -765,13 +775,37 @@ REVIEW
 }
 
 FM_MERGE_GUARD_DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+FM_MERGE_APPROVAL_INSTRUCTION=false
+FM_MERGE_APPROVAL_DECISION=false
 fm_merge_guard_check_accepted_blocked "$ID" "$META"
 github_read_head_and_base || true
 github_check_reviewed_head
 github_check_checks_green
 github_check_required_checks
 github_check_review_manifest
+if ! fm_merge_guard_yolo_is_on "${YOLO:-}"; then
+  if [ -n "$CAPTAIN_INSTRUCTION" ] \
+    && fm_merge_guard_names_pr_or_task "$CAPTAIN_INSTRUCTION" "$ID" "$PR_NUMBER"; then
+    FM_MERGE_APPROVAL_INSTRUCTION=true
+  elif fm_merge_guard_check_pr_decision "$ID" "$PR_NUMBER"; then
+    FM_MERGE_APPROVAL_DECISION=true
+  fi
+  if [ "$FM_MERGE_APPROVAL_INSTRUCTION" != true ] && [ "$FM_MERGE_APPROVAL_DECISION" != true ]; then
+    fm_merge_guard_add_reason "standing merge authority is off (yolo=${YOLO:-missing}), and no approval names this PR or task $ID: a recorded captain decision on $ID whose answer explicitly approves the merge, or --captain-instruction naming PR $PR_NUMBER or task $ID, is required"
+    fm_merge_guard_resolve "$ID" fm-pr-merge "$URL" "" || exit 1
+  fi
+fi
 fm_merge_guard_resolve "$ID" fm-pr-merge "$URL" "$CAPTAIN_INSTRUCTION" || exit 1
+if ! fm_merge_guard_yolo_is_on "${YOLO:-}"; then
+  if [ "$FM_MERGE_APPROVAL_DECISION" = true ]; then
+    fm_merge_guard_record_approval "$ID" fm-pr-merge "$URL" "$PR_NUMBER" \
+      captain-decision "$FM_MERGE_GUARD_DECISION_ANSWER" "$FM_MERGE_GUARD_DECISION_MODE" || exit 1
+  fi
+  if [ "$FM_MERGE_APPROVAL_INSTRUCTION" = true ]; then
+    fm_merge_guard_record_approval "$ID" fm-pr-merge "$URL" "$PR_NUMBER" \
+      captain-instruction "$CAPTAIN_INSTRUCTION" || exit 1
+  fi
+fi
 
 # The guard above owns the review-manifest decision for this merge, including a
 # recorded captain override, so the re-registration it triggers must not repeat

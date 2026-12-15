@@ -63,7 +63,8 @@ make_case() {
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
     "kind=ship" \
-    "mode=direct-PR"
+    "mode=direct-PR" \
+    "yolo=on"
   write_evidence_contract "$case_dir"
   printf '%s\n' "$case_dir"
 }

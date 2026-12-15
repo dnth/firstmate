@@ -25,6 +25,7 @@ When the task's brief carries `Screen change before:` and `Screen change after:`
 When a review wake reports uncovered items, invalid dispositions, or an unreadable review check, steer the worker to resolve the named problem and re-run `bin/fm-pr-check.sh`, never answer the review yourself.
 `bin/fm-pr-merge.sh` re-runs the same verification immediately before merging and refuses an unanswered review or a body whose sections went missing; its `--captain-instruction` override is the only way past it, and only with the captain's exact words.
 A captain instruction to merge is explicit authority; `yolo` is the only standing routine merge authority.
+With `yolo` off (or missing from task metadata), `bin/fm-pr-merge.sh` requires either a recorded captain decision on that same task whose answer explicitly approves the merge or an instruction naming the PR number or task id, and logs the approval used in the task's durable merge record.
 For any custom `state/<id>.check.sh` you write yourself, keep it an ordinary single-link mode-`0700` file, print one line only when firstmate should wake, print nothing otherwise, finish before `FM_CHECK_TIMEOUT`, then bind its current bytes with `bin/fm-check-register.sh <id>` before the watcher may execute it.
 Retire a custom check only through `bin/fm-check-unregister.sh <id>` (or `bin/fm-teardown.sh` for a spawned task); never hand-compose an `rm` with `$STATE`/`$ID`.
 

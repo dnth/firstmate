@@ -197,7 +197,8 @@ write_task_meta() {
     "worktree=$dir/wt" \
     "project=$dir/project" \
     "kind=ship" \
-    "mode=$mode"
+    "mode=$mode" \
+    "yolo=on"
 }
 
 write_poll_meta() {
