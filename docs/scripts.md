@@ -31,7 +31,8 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-decision-hold.sh`    | Transitional compatibility shim mapping the retired decision verbs onto fm-captain-hold.sh |
 | `fm-bearings-board.sh`   | Build and arm the interactive Lavish fleet board; writes the durable state/decision-cards store |
 | `fm-tasks-axi.sh`        | Run tasks-axi against this home's backlog from any working directory                 |
-| `fm-brief.sh`            | Scaffold ship (explicit `--mode`), scout, secondmate-charter, and Herdr-lab briefs, and mark screen-change tasks |
+| `fm-brief.sh`            | Scaffold ship (explicit `--mode`), scout, template-driven release (`--template`), secondmate-charter, and Herdr-lab briefs, and mark screen-change tasks |
+| `fm-brief-template-lib.sh` | Resolve a `templates/briefs/` family manifest, fill size-profile placeholders from the project clone, and enforce required headings and `--budget` |
 | `fm-brief-heading-lib.sh` | Extract the dispatch router's task sections with scaffold heading tolerance; `fm-receipt-check.sh` keeps its own acceptance-criteria parser |
 | `fm-herdr-lab.sh`        | Provision and guardedly operate an isolated, never-default Herdr lab session         |
 | `fm-install-herdr.sh`    | Install CI's exact-version Herdr pin with official asset URL, SHA-256, and protocol checks |
