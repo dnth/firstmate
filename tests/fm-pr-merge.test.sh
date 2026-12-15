@@ -54,6 +54,11 @@
 #   (y) the merge is bound to the reviewed head with --match-head-commit; a head
 #       that moved after PR-ready refuses naming both heads, and a caller's own
 #       --match-head-commit refuses before anything is recorded
+#   (z) with yolo off or missing, a merge refuses before the forge call unless
+#       a recorded captain decision on the same task explicitly approves it or
+#       --captain-instruction names this PR number or task id; a decision on
+#       another task never qualifies, and every approval used is logged in the
+#       task's durable merge record
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -93,7 +98,8 @@ make_case() {
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
     "kind=ship" \
-    "mode=direct-PR"
+    "mode=direct-PR" \
+    "yolo=on"
   write_evidence_contract "$case_dir"
   # The worktree is a git copy whose HEAD is on a remote-tracking ref, as a
   # pushed direct-PR task's is, so fm-pr-check.sh's named-head gate accepts it.
@@ -2420,6 +2426,234 @@ test_caller_head_match_refuses_before_recording() {
   pass "fm-pr-merge refuses a caller's own --match-head-commit in either spelling"
 }
 
+# --- merge guards: yolo-off merge approval --------------------------------
+
+# Rewrite the fixture's yolo= line to on, off, or absent.
+write_yolo_meta() {  # <case_dir> <on|off|missing>
+  local case_dir=$1 state=$2 meta
+  meta="$case_dir/state/task-x1.meta"
+  grep -v '^yolo=' "$meta" > "$meta.tmp" || true
+  [ "$state" = missing ] || printf 'yolo=%s\n' "$state" >> "$meta.tmp"
+  "$REAL_MV" "$meta.tmp" "$meta"
+}
+
+# Record a captain decision on <task-id> through the real captain-hold answer
+# path, so fm-pr-merge reads the same resolution record production writes.
+record_task_decision() {  # <case_dir> <task-id> <answer> [release]
+  local case_dir=$1 id=$2 answer=$3 mode=${4:-release}
+  mkdir -p "$case_dir/config"
+  [ -f "$case_dir/data/backlog.md" ] \
+    || printf '## In flight\n\n## Queued\n\n## Done\n' > "$case_dir/data/backlog.md"
+  (cd "$case_dir" && tasks-axi add "$id" "Fixture task $id" --kind ship --repo example >/dev/null) \
+    || fail "decision fixture: could not add task $id"
+  printf '%s\n' "$answer" > "$case_dir/decision-$id.txt"
+  FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+  FM_DATA_OVERRIDE="$case_dir/data" FM_CONFIG_OVERRIDE="$case_dir/config" \
+    "$ROOT/bin/fm-captain-hold.sh" hold "$id" --reason "merge approval fixture" >/dev/null \
+    || fail "decision fixture: could not hold $id"
+  if [ "$mode" = release ]; then
+    FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+    FM_DATA_OVERRIDE="$case_dir/data" FM_CONFIG_OVERRIDE="$case_dir/config" \
+      "$ROOT/bin/fm-captain-hold.sh" answer "$id" --decision-file "$case_dir/decision-$id.txt" --release >/dev/null \
+      || fail "decision fixture: could not answer $id"
+  else
+    FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+    FM_DATA_OVERRIDE="$case_dir/data" FM_CONFIG_OVERRIDE="$case_dir/config" \
+      "$ROOT/bin/fm-captain-hold.sh" answer "$id" --decision-file "$case_dir/decision-$id.txt" >/dev/null \
+      || fail "decision fixture: could not answer $id"
+  fi
+}
+
+test_yolo_off_refuses_without_named_approval() {
+  local case_dir rc mode head pr url words
+  for mode in off missing; do
+    case "$mode" in
+      off) pr=70; head=7070707070707070707070707070707070707070 ;;
+      missing) pr=71; head=7171717171717171717171717171717171717171 ;;
+    esac
+    url="https://github.com/example/repo/pull/$pr"
+    case_dir=$(make_case "yolo-off-refused-$mode")
+    write_yolo_meta "$case_dir" "$mode"
+    mkdir -p "$case_dir/wt"
+    add_gh_mocks "$case_dir" "$head"
+    record_reviewed_head "$case_dir" "$url" "$head"
+    : > "$case_dir/gh-axi.log"
+
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 1 "$rc" "yolo-off-refused-$mode: a merge without approval was accepted"
+    assert_grep 'standing merge authority is off' "$case_dir/stderr" \
+      "yolo-off-refused-$mode: the refusal did not name the yolo posture"
+    assert_grep '--captain-instruction' "$case_dir/stderr" \
+      "yolo-off-refused-$mode: the refusal did not name the approval route"
+    assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+      "yolo-off-refused-$mode: the forge merge ran without approval"
+    assert_absent "$case_dir/$OVERRIDE_LOG" \
+      "yolo-off-refused-$mode: a refused merge wrote an approval record"
+  done
+
+  # The exact PR 1554 shape: yolo off, an instruction naming neither the PR
+  # nor the task, and no approval on the task itself.
+  case_dir=$(make_case pr1554-instruction-refused)
+  write_yolo_meta "$case_dir" off
+  mkdir -p "$case_dir/wt"
+  head=1554155415541554155415541554155415541554
+  url=https://github.com/example/repo/pull/1554
+  add_gh_mocks "$case_dir" "$head"
+  record_reviewed_head "$case_dir" "$url" "$head"
+  : > "$case_dir/gh-axi.log"
+  words='Discord button 2026-12-15: Fix notes, tag, deploy dev ~40 min (fix notes = land the operator-notes PR)'
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --captain-instruction "$words" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "pr1554-instruction-refused: a non-naming instruction merged the PR"
+  assert_grep 'standing merge authority is off' "$case_dir/stderr" \
+    "pr1554-instruction-refused: the refusal did not name the yolo posture"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "pr1554-instruction-refused: the forge merge ran under a non-naming instruction"
+  assert_absent "$case_dir/$OVERRIDE_LOG" \
+    "pr1554-instruction-refused: a refusal wrote an approval record"
+  pass "with yolo off or missing, fm-pr-merge refuses before the forge call unless approval names this PR or task"
+}
+
+test_yolo_off_ignores_decision_on_another_task_at_pr1554() {
+  local case_dir rc label answer head url words
+  head=1554155415541554155415541554155415541554
+  url=https://github.com/example/repo/pull/1554
+  words='Discord button 2026-12-15: Fix notes, tag, deploy dev ~40 min (fix notes = land the operator-notes PR)'
+  while IFS='|' read -r label answer; do
+    [ -n "$label" ] || continue
+    case_dir=$(make_case "pr1554-cross-task-$label")
+    write_yolo_meta "$case_dir" off
+    record_task_decision "$case_dir" ic-0132-deploy-window "$answer" release
+    mkdir -p "$case_dir/wt"
+    add_gh_mocks "$case_dir" "$head"
+    record_reviewed_head "$case_dir" "$url" "$head"
+    : > "$case_dir/gh-axi.log"
+
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" --captain-instruction "$words" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 1 "$rc" "pr1554-cross-task-$label: a decision on another task authorized the merge"
+    assert_grep 'standing merge authority is off' "$case_dir/stderr" \
+      "pr1554-cross-task-$label: the refusal did not name the yolo posture"
+    assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+      "pr1554-cross-task-$label: the forge merge ran under another task's decision"
+    assert_absent "$case_dir/$OVERRIDE_LOG" \
+      "pr1554-cross-task-$label: a refusal wrote an approval record"
+  done <<'CASES'
+multi-step|Fix notes, tag, deploy dev ~40 min
+explicit-merge|Merge 1554
+CASES
+  pass "with yolo off, a captain decision recorded on another task never authorizes the PR 1554 merge"
+}
+
+test_yolo_off_instruction_naming_pr_or_task_merges_and_logs_approval() {
+  local case_dir rc label pr head url words
+  while IFS='|' read -r label pr head words; do
+    [ -n "$label" ] || continue
+    url="https://github.com/example/repo/pull/$pr"
+    case_dir=$(make_case "yolo-off-instruction-$label")
+    write_yolo_meta "$case_dir" off
+    mkdir -p "$case_dir/wt"
+    add_gh_mocks "$case_dir" "$head"
+    record_reviewed_head "$case_dir" "$url" "$head"
+    : > "$case_dir/gh-axi.log"
+
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" --captain-instruction "$words" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 0 "$rc" "yolo-off-instruction-$label: a naming instruction was refused: $(cat "$case_dir/stderr")"
+    grep -qF "pr merge $pr --repo example/repo" "$case_dir/gh-axi.log" \
+      || fail "yolo-off-instruction-$label: the approved merge did not reach the forge"
+    jq -e --arg words "$words" --argjson pr "$pr" --arg target "$url" \
+      'select(.schema == "fm-merge-approval.v1" and .task == "task-x1"
+        and .script == "fm-pr-merge" and .target == $target and .pr == $pr
+        and .approval == "captain-instruction" and .captain_instruction == $words)' \
+      "$case_dir/$OVERRIDE_LOG" >/dev/null \
+      || fail "yolo-off-instruction-$label: the approval used was not logged in the merge record"
+  done <<'CASES'
+pr|91|9191919191919191919191919191919191919191|Captain 2026-12-15: merge PR 91 now
+task|92|9292929292929292929292929292929292929292|Captain 2026-12-15: merge task-x1 now
+CASES
+  pass "with yolo off, an instruction naming the PR number or task id allows the merge and logs the approval"
+}
+
+test_yolo_off_same_task_recorded_decision_merges_and_logs_approval() {
+  local case_dir rc head url
+  case_dir=$(make_case yolo-off-decision)
+  write_yolo_meta "$case_dir" off
+  record_task_decision "$case_dir" task-x1 "Merge 93" release
+  mkdir -p "$case_dir/wt"
+  head=9393939393939393939393939393939393939393
+  url=https://github.com/example/repo/pull/93
+  add_gh_mocks "$case_dir" "$head"
+  record_reviewed_head "$case_dir" "$url" "$head"
+  : > "$case_dir/gh-axi.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "yolo-off-decision: a recorded merge decision did not authorize the merge: $(cat "$case_dir/stderr")"
+  grep -qF 'pr merge 93 --repo example/repo' "$case_dir/gh-axi.log" \
+    || fail "yolo-off-decision: the approved merge did not reach the forge"
+  jq -e --arg target "$url" \
+    'select(.schema == "fm-merge-approval.v1" and .task == "task-x1"
+      and .script == "fm-pr-merge" and .target == $target and .pr == 93
+      and .approval == "captain-decision" and .decision_mode == "released"
+      and .captain_decision == "Merge 93")' \
+    "$case_dir/$OVERRIDE_LOG" >/dev/null \
+    || fail "yolo-off-decision: the recorded decision approval was not logged in the merge record"
+  pass "with yolo off, a recorded merge decision on the same task allows the merge and logs the approval"
+}
+
+test_yolo_off_unrelated_or_wrong_pr_same_task_decision_refuses() {
+  local case_dir rc label answer pr head url
+  while IFS='|' read -r label answer pr head; do
+    [ -n "$label" ] || continue
+    url="https://github.com/example/repo/pull/$pr"
+    case_dir=$(make_case "yolo-off-decision-$label")
+    write_yolo_meta "$case_dir" off
+    record_task_decision "$case_dir" task-x1 "$answer" release
+    mkdir -p "$case_dir/wt"
+    add_gh_mocks "$case_dir" "$head"
+    record_reviewed_head "$case_dir" "$url" "$head"
+    : > "$case_dir/gh-axi.log"
+
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 1 "$rc" "yolo-off-decision-$label: a decision that did not approve this merge authorized it"
+    assert_grep 'standing merge authority is off' "$case_dir/stderr" \
+      "yolo-off-decision-$label: the refusal did not name the yolo posture"
+    assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+      "yolo-off-decision-$label: the forge merge ran under an unrelated decision"
+    assert_absent "$case_dir/$OVERRIDE_LOG" \
+      "yolo-off-decision-$label: a refusal wrote an approval record"
+  done <<'CASES'
+not-merge|Fix notes, tag, deploy dev ~40 min|94|9494949494949494949494949494949494949494
+wrong-pr|Merge PR 999|95|9595959595959595959595959595959595959595
+CASES
+  pass "with yolo off, a same-task decision that neither approves the merge nor names this PR refuses"
+}
+
 test_unregistered_pr_refuses_then_records_pr_and_head_under_instruction
 test_unreported_required_checks_refuse_then_merge_under_instruction
 test_required_checks_reported_or_absent_merge_without_override
@@ -2428,6 +2662,11 @@ test_moved_head_refuses_then_binds_the_accepted_head
 test_caller_head_match_refuses_before_recording
 test_accepted_blocked_task_is_refused_without_captain_instruction
 test_accepted_blocked_task_merges_under_recorded_captain_instruction
+test_yolo_off_refuses_without_named_approval
+test_yolo_off_ignores_decision_on_another_task_at_pr1554
+test_yolo_off_instruction_naming_pr_or_task_merges_and_logs_approval
+test_yolo_off_same_task_recorded_decision_merges_and_logs_approval
+test_yolo_off_unrelated_or_wrong_pr_same_task_decision_refuses
 test_blank_captain_instruction_is_rejected
 test_failing_checks_refuse_and_name_the_checks
 test_pending_checks_refuse_and_name_the_checks

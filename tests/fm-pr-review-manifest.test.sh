@@ -151,7 +151,8 @@ SH
     "worktree=$dir/wt" \
     "project=$dir/wt" \
     "kind=ship" \
-    "mode=${FM_TEST_MODE:-direct-PR}"
+    "mode=${FM_TEST_MODE:-direct-PR}" \
+    "yolo=on"
   seed_pipeline_run "$dir" "$(git -C "$dir/wt" rev-parse HEAD)"
   printf '%s\n' "$dir"
 }
@@ -1061,7 +1062,7 @@ test_remote_custody_mode() {
   dir=$(make_case remote-custody)
   head=$(head_of "$dir")
   FM_TEST_GH_HEAD=$head
-  printf 'kind=landing\ncustody_mode=no-mistakes\ncustody_evidence=complete\ncustody_blocked=none\npr=%s\npr_head=%s\n' "$URL" "$head" > "$dir/home/state/$ID.meta"
+  printf 'kind=landing\nyolo=on\ncustody_mode=no-mistakes\ncustody_evidence=complete\ncustody_blocked=none\npr=%s\npr_head=%s\n' "$URL" "$head" > "$dir/home/state/$ID.meta"
   body_state "$dir" "$head" "$(sections)"
   run_pr_merge "$dir"
   [ "$MERGE_RC" -ne 0 ] || fail "custody bypassed Pipeline"

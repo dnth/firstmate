@@ -257,7 +257,7 @@ test_main_merges_through_the_landing_record_and_settles_it() {
   id=$(assert_one_landing "$home" "$URL7")
   # The mate's worker is gone, so only main's record can carry the merge.
   out=$(home_env "$home" "$ROOT/bin/fm-pr-merge.sh" "$id" "$URL7" \
-    --captain-instruction "captain: merge this remote PR despite unavailable local Pipeline evidence" -- --squash 2>&1) \
+    --captain-instruction "captain: merge PR 7 despite unavailable local Pipeline evidence" -- --squash 2>&1) \
     || fail "fm-pr-merge refused the explicitly authorized landing: $out"
   grep -qxF 'pr merge 7 --repo acme/alpha --match-head-commit 0123456789abcdef0123456789abcdef01234567 --squash' "$home/forge/gh-axi.log" \
     || fail "the merge did not go through the guarded gh-axi call"
@@ -425,7 +425,7 @@ test_custody_survives_the_workers_release_and_the_guards_hold_at_merge() {
   fi
   assert_contains "$out" 'Pipeline digest is missing' 'remote custody did not require the ready digest'
   [ ! -s "$home/forge/gh-axi.log" ] || fail "missing Pipeline digest reached the forge"
-  out=$(merge_through_the_guards "$home" "$id" --captain-instruction "captain: merge despite unavailable local Pipeline record" -- --squash) \
+  out=$(merge_through_the_guards "$home" "$id" --captain-instruction "captain: merge PR 7 despite unavailable local Pipeline record" -- --squash) \
     || fail "explicit override could not merge after release: $out"
   grep -qxF 'pr merge 7 --repo acme/alpha --match-head-commit 0123456789abcdef0123456789abcdef01234567 --squash' "$home/forge/gh-axi.log" || fail "the guarded merge never reached the forge"
   # The report is idempotent, and a report that repeats changes nothing.
@@ -446,10 +446,10 @@ test_custody_survives_the_workers_release_and_the_guards_hold_at_merge() {
   case "$out" in *"accepted as blocked: AC2"*"--captain-instruction"*) ;; *) fail "the refusal did not name the criterion and the override: $out" ;; esac
   [ ! -s "$home/forge/gh-axi.log" ] || fail "a refused merge reached the forge"
   # Only the captain's explicit word merges it, and the override is recorded.
-  out=$(merge_through_the_guards "$home" "$id" --captain-instruction "captain 2026-10-07: merge it despite AC2" -- --squash) \
+  out=$(merge_through_the_guards "$home" "$id" --captain-instruction "captain 2026-10-07: merge PR 7 despite AC2" -- --squash) \
     || fail "the captain's instruction did not merge the accepted-blocked landing: $out"
   grep -qxF 'pr merge 7 --repo acme/alpha --match-head-commit 0123456789abcdef0123456789abcdef01234567 --squash' "$home/forge/gh-axi.log" || fail "the overridden merge never reached the forge"
-  grep -q 'captain 2026-10-07: merge it despite AC2' "$home/data/$id/captain-merge-instructions.jsonl" \
+  grep -q 'captain 2026-10-07: merge PR 7 despite AC2' "$home/data/$id/captain-merge-instructions.jsonl" \
     || fail "the captain's override left no durable record"
 
   # No custody at all (a bare PR-ready report) cannot rule an exception out.

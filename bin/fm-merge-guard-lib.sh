@@ -14,6 +14,14 @@
 #     Tasks whose metadata kind is neither ship nor landing are not checked.
 #   - red checks, unreported required checks, and the reviewed-head pin: owned
 #     by bin/fm-pr-merge.sh, which adds its own reasons.
+#   - yolo-off merge approval (bin/fm-pr-merge.sh): when the task metadata does
+#     not record yolo=on (missing or any other value counts as off), a merge
+#     requires a recorded captain decision on that same task whose answer
+#     explicitly approves the merge, or --captain-instruction naming this PR
+#     number or task id. A decision recorded on another task never qualifies.
+#     Every approval used is appended to the same durable log as one
+#     fm-merge-approval.v1 JSON line before the merge runs; a record that
+#     cannot be written refuses the merge.
 #
 # Override: --captain-instruction "<words>" carries the captain's concrete
 # merge instruction verbatim; it must be one non-blank line. Standing yolo
@@ -23,13 +31,15 @@
 # overridden reasons, verbatim instruction, UTC time) is appended to
 # data/<id>/captain-merge-instructions.jsonl before the merge runs; a record
 # that cannot be written refuses the merge. A flag passed while no guard fires
-# records nothing.
+# records nothing beyond any yolo-off approval record.
 #
 # Caller contract: set SCRIPT_DIR, FM_HOME, and FM_MERGE_GUARD_DATA (the data
 # directory) before calling; callers validate ids with fm_pr_task_id_valid
 # from bin/fm-pr-lib.sh.
 
 FM_MERGE_GUARD_REASONS=
+FM_MERGE_GUARD_DECISION_MODE=
+FM_MERGE_GUARD_DECISION_ANSWER=
 
 # A usable instruction is one line with at least one non-blank character.
 fm_merge_guard_instruction_valid() {
@@ -38,6 +48,104 @@ fm_merge_guard_instruction_valid() {
     *$'\n'*|*$'\r'*) return 1 ;;
   esac
   [ -n "${words//[[:space:]]/}" ]
+}
+
+# Whether task metadata records standing merge authority. Only exactly "on" is
+# standing authority; a missing or any other value is off (fail closed).
+fm_merge_guard_yolo_is_on() {  # <yolo-value>
+  [ "${1:-}" = on ]
+}
+
+# Whether <text> names <task-id> or <pr-number> as a standalone token.
+fm_merge_guard_names_pr_or_task() {  # <text> <task-id> <pr-number>
+  local text=${1:-} id=${2:-} number=${3:-} escaped_id
+  [ -n "$text" ] && [ -n "$id" ] && [ -n "$number" ] || return 1
+  if printf '%s\n' "$text" | LC_ALL=C grep -Eq -- "(^|[^0-9])${number}([^0-9]|$)"; then
+    return 0
+  fi
+  escaped_id=$(printf '%s' "$id" | sed 's/[][\\.^$*+?(){}|/]/\\&/g')
+  printf '%s\n' "$text" | LC_ALL=C grep -Eq -- \
+    "(^|[^A-Za-z0-9._-])${escaped_id}([^A-Za-z0-9._-]|$)"
+}
+
+# Whether a recorded decision answer explicitly approves merging this task/PR.
+# A bare merge word, or a merge verb carrying this PR number or task id,
+# qualifies; a negative or unrelated multi-step instruction does not.
+fm_merge_guard_decision_approves_merge() {  # <answer> <task-id> <pr-number>
+  local answer=${1:-} id=${2:-} number=${3:-} trimmed lower core
+  trimmed=$(printf '%s' "$answer" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [ -n "$trimmed" ] || return 1
+  lower=$(printf '%s' "$trimmed" | tr '[:upper:]' '[:lower:]')
+  if printf '%s\n' "$lower" | LC_ALL=C grep -Eq \
+    "(^|[^a-z])(not|never|no|dont|don't|defer|hold|wait|skip|cancel|abort|stop|block)([^a-z]|$)"; then
+    return 1
+  fi
+  core=$(printf '%s' "$trimmed" | LC_ALL=C sed 's/^[^A-Za-z0-9]*//; s/[^A-Za-z0-9]*$//' \
+    | tr '[:upper:]' '[:lower:]')
+  case "$core" in
+    merge|merge\ it|merge\ now|merge\ this|merge\ this\ pr|merge\ the\ pr|merge\ pr|\
+      approve\ merge|approve\ the\ merge|approved\ to\ merge)
+      return 0
+      ;;
+  esac
+  if printf '%s\n' "$core" | LC_ALL=C grep -Eq \
+    "(^|[^a-z])merge (it|now|this|this pr|the pr|pr)[[:space:].!]*$"; then
+    return 0
+  fi
+  if printf '%s\n' "$core" | LC_ALL=C grep -Eq \
+    "(^|[^a-z])(merge|merges|merged|merging)([^a-z]|$)"; then
+    fm_merge_guard_names_pr_or_task "$trimmed" "$id" "$number"
+    return $?
+  fi
+  return 1
+}
+
+# Read the newest recorded captain decision on <task-id> and set the mode and
+# answer globals when that answer explicitly approves merging <pr-number>.
+# Only this task's record is consulted; another task's decision never reaches
+# this read. Returns 0 only on a qualifying approval.
+fm_merge_guard_check_pr_decision() {  # <task-id> <pr-number>
+  local id=$1 number=$2 output rc=0 mode answer
+  FM_MERGE_GUARD_DECISION_MODE=
+  FM_MERGE_GUARD_DECISION_ANSWER=
+  output=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$FM_MERGE_GUARD_DATA" \
+    "$SCRIPT_DIR/fm-captain-hold.sh" answered "$id" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  mode=$(printf '%s\n' "$output" | sed -n '1p')
+  answer=$(printf '%s\n' "$output" | sed -n '2p')
+  [ -n "$mode" ] && [ "$mode" != reconciled ] || return 1
+  fm_merge_guard_decision_approves_merge "$answer" "$id" "$number" || return 1
+  # shellcheck disable=SC2034 # Public result read by bin/fm-pr-merge.sh.
+  FM_MERGE_GUARD_DECISION_MODE=$mode
+  # shellcheck disable=SC2034 # Public result read by bin/fm-pr-merge.sh.
+  FM_MERGE_GUARD_DECISION_ANSWER=$answer
+}
+
+# Append one durable approval record used to authorize a yolo-off merge. A
+# record that cannot be written refuses the merge before the forge call.
+fm_merge_guard_record_approval() {  # <task-id> <script-name> <target> <pr-number> <kind> <detail> [mode]
+  local id=$1 script=$2 target=$3 number=$4 kind=$5 detail=$6 mode=${7:-}
+  local dir log now line
+  dir="$FM_MERGE_GUARD_DATA/$id"
+  log="$dir/captain-merge-instructions.jsonl"
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if [ "$kind" = captain-decision ]; then
+    line=$(jq -cn --arg task "$id" --arg script "$script" --arg target "$target" \
+      --argjson pr "$number" --arg detail "$detail" --arg mode "$mode" --arg at "$now" \
+      '{schema:"fm-merge-approval.v1",task:$task,script:$script,target:$target,pr:$pr,approval:"captain-decision",decision_mode:$mode,captain_decision:$detail,at:$at}') \
+      || line=
+  else
+    line=$(jq -cn --arg task "$id" --arg script "$script" --arg target "$target" \
+      --argjson pr "$number" --arg detail "$detail" --arg at "$now" \
+      '{schema:"fm-merge-approval.v1",task:$task,script:$script,target:$target,pr:$pr,approval:"captain-instruction",captain_instruction:$detail,at:$at}') \
+      || line=
+  fi
+  if [ -z "$line" ] || [ -L "$dir" ] || [ -L "$log" ] || ! mkdir -p "$dir" \
+    || ! printf '%s\n' "$line" >> "$log"; then
+    printf 'error: refusing to merge %s for task %s: the %s approval could not be recorded at %s\n' \
+      "$target" "$id" "$kind" "$log" >&2
+    return 1
+  fi
 }
 
 fm_merge_guard_add_reason() {
