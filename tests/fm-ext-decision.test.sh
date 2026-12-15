@@ -1069,17 +1069,19 @@ PY
   assert_contains "$out" "ready-before=False" "buttons must not be offered before the click route exists"
   assert_contains "$out" "routed=True" "the click route did not attach to the Hermes Discord adapter's client"
   assert_contains "$out" "ready-after=True" "buttons were not offered once the click route existed"
-  [ "$(grep -c '"path": "/interactions/{webhook_id}/{webhook_token}/callback", "body": {"type": 5, "data": {"flags": 64}}' <<<"$out")" = 2 ] \
-    || fail "each click must be deferred ephemerally at once: $out"
+  [ "$(grep -c '"path": "/interactions/{webhook_id}/{webhook_token}/callback", "body": {"type": 5, "data": {"flags": 64}}' <<<"$out")" = 1 ] \
+    || fail "the post click must be deferred ephemerally at once: $out"
   assert_contains "$out" "\"content\": \"Confirm: Delete the branch?\", \"components\": [{\"type\": 1, \"components\": [{\"type\": 2, \"style\": 4, \"disabled\": false, \"label\": \"Confirm\", \"custom_id\": \"fmc:$POST:2\"}]}], \"tts\": false, \"flags\": 64}" \
     "a deletion click must answer with an ephemeral confirmation button"
-  assert_contains "$out" '"content": "Sent: Delete the branch. Firstmate will record it, and the post updates when it does.", "tts": false, "flags": 64' \
-    "the confirmation click must be sent and answered ephemerally"
+  [ "$(grep -c '"path": "/interactions/{webhook_id}/{webhook_token}/callback", "body": {"type": 6}' <<<"$out")" = 1 ] \
+    || fail "the confirmation click must be deferred as an update of its ephemeral message: $out"
+  assert_contains "$out" "\"method\": \"PATCH\", \"path\": \"/webhooks/{webhook_id}/{webhook_token}/messages/@original\", \"body\": {\"content\": \"Sent: Delete the branch. Firstmate will record it, and the post updates when it does.\", \"components\": [{\"type\": 1, \"components\": [{\"type\": 2, \"style\": 2, \"disabled\": true, \"label\": \"Confirm\", \"custom_id\": \"fmc:$POST:2\"}]}]" \
+    "the confirmation click must be sent and answered in place with Confirm disabled"
   [ "$(resolved_lines "$home" pick)" = 0 ] || fail "the routed click recorded the answer itself"
   [ "$(button_requests "$home")" = 1 ] || fail "the routed click did not file exactly one request"
   button_request "$home" option | jq -e '.decision.confirmed == true and .decision.by == "Dana"' >/dev/null \
     || fail "the routed request lost its confirmation or the clicker's name"
-  pass "10 the real discord.py client routes decision clicks to the handler with ephemeral notices and a confirmation step"
+  pass "10 the real discord.py client routes decision clicks to the handler with ephemeral notices and a confirmation step that disables once sent"
 }
 
 # --- 11. a click that cannot be sent leaves nothing behind -------------------
