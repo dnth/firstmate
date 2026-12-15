@@ -19,7 +19,6 @@
   },
   "templates": {
     "ic-dev-deploy": {
-      "title": "InfoConnect dev deploy",
       "body": "dev-deploy.tmpl",
       "requires_budget": true,
       "required_headings": [
@@ -28,7 +27,6 @@
       ]
     },
     "ic-prod-deploy": {
-      "title": "InfoConnect prod deploy",
       "body": "prod-deploy.tmpl",
       "requires_budget": true,
       "required_headings": [
@@ -37,7 +35,6 @@
       ]
     },
     "ic-boat-qa": {
-      "title": "InfoConnect Boat QA",
       "body": "boat-qa.tmpl",
       "requires_budget": false,
       "required_headings": [
@@ -46,7 +43,6 @@
       ]
     },
     "ic-tag": {
-      "title": "InfoConnect tag",
       "body": "tag.tmpl",
       "requires_budget": false,
       "required_headings": [

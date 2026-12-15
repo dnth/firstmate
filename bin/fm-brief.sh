@@ -442,6 +442,9 @@ fi
 REPO=
 if [ "${#POS[@]}" -ge 2 ]; then
   REPO=${POS[1]}
+elif [ "$TEMPLATE_SET" -eq 0 ] && [ "$KIND" != secondmate ]; then
+  echo "error: $KIND briefs require <repo-name> after <task-id>" >&2
+  exit 1
 fi
 TEMPLATE_BODY=
 if [ "$TEMPLATE_SET" -eq 1 ]; then
@@ -747,8 +750,12 @@ fi
 # two-line block below is byte-identical to the pre-template output otherwise.
 TASK_SECTION='# Task
 {TASK}'
+SCOUT_RULE1='1. Never push to any remote and never open a PR.'
+SCOUT_RULE2='2. Stay inside this worktree; the only files you may write outside it are the report and the status file below.'
 if [ "$TEMPLATE_SET" -eq 1 ]; then
   TASK_SECTION=$TEMPLATE_BODY
+  SCOUT_RULE1='1. Push, or change a remote system, only where the release step above directs it; push no branch and never open a PR.'
+  SCOUT_RULE2="2. Stay inside this worktree; outside it, write only the report, the status file below, files under \`$DATA/$ID/artifacts/\`, and the remote targets the release step above names."
 fi
 
 if [ "$KIND" = scout ]; then
@@ -766,8 +773,8 @@ The worktree is your laboratory - install, run, edit, and make scratch commits f
 The report is the only thing that survives, so anything worth keeping must be in it.
 
 # Rules
-1. Never push to any remote and never open a PR.
-2. Stay inside this worktree; the only files you may write outside it are the report and the status file below.
+$SCOUT_RULE1
+$SCOUT_RULE2
 3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations.
 4. Report status by appending one line:
    \`echo "{state}: {one short line}" >> $STATUS_FILE\`

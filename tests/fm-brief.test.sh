@@ -1454,6 +1454,48 @@ EOF
   pass "fm-brief.sh: templates refuse without a complete size profile"
 }
 
+# A release template authorizes the side effects its step exists for: the tag
+# push and the deploy and Boat QA remote changes, plus screenshots under the
+# task's artifacts directory. The emitted brief must not also carry the plain
+# scout rules that forbid them, while a plain scout keeps those rules.
+test_release_template_rules_allow_release_side_effects() {
+  local home brief out status
+  home="$TMP_ROOT/release-templates-rules"
+  make_release_template_home "$home"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-rules-tag infoconnect-search-engine \
+    --template ic-tag 2>&1); status=$?
+  expect_code 0 "$status" "the tag template should scaffold: $out"
+  brief="$home/data/brief-rules-tag/brief.md"
+  assert_no_grep 'Never push to any remote' "$brief" \
+    "a release template brief must not forbid the push its step requires"
+  assert_grep 'only where the release step above directs it' "$brief" \
+    "a release template brief must scope pushes to the release step"
+  assert_grep "files under \`$home/data/brief-rules-tag/artifacts/\`" "$brief" \
+    "a release template brief must allow writes to the task's artifacts directory"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-rules-scout some-proj --scout >/dev/null 2>&1 \
+    || fail "a plain scout should scaffold"
+  assert_grep '1. Never push to any remote and never open a PR.' "$home/data/brief-rules-scout/brief.md" \
+    "a plain scout brief must keep the no-push rule"
+  pass "fm-brief.sh: release template briefs authorize their step's side effects; plain scouts do not"
+}
+
+# Without --template, ship and scout briefs still require a repo argument; a
+# typo that drops it refuses instead of writing a brief for an empty repo.
+test_ship_and_scout_refuse_missing_repo() {
+  local home out status
+  home="$TMP_ROOT/missing-repo-home"
+  mkdir -p "$home/data" "$home/state"
+  for args in "--scout" "--mode local-only"; do
+    status=0
+    # shellcheck disable=SC2086 # Word-split the flag pair on purpose.
+    out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-norepo $args 2>&1) || status=$?
+    [ "$status" -ne 0 ] || fail "fm-brief.sh brief-norepo $args scaffolded without a repo"
+    assert_contains "$out" "require <repo-name>" "the refusal must name the missing repo"
+    assert_absent "$home/data/brief-norepo/brief.md" "a refused scaffold must leave no brief behind"
+  done
+  pass "fm-brief.sh: ship and scout briefs refuse a missing repo"
+}
+
 # The captain's worker-relevant standing preferences live in the active home's
 # private, gitignored config/brief-preamble.md. Every ship and scout scaffold
 # carries them verbatim, once, under one labeled section appended after the task
@@ -1714,3 +1756,5 @@ test_release_deploy_and_qa_templates_require_console_three_scope_smoke
 test_release_deploy_templates_refuse_missing_budget
 test_release_tag_template_pins_qa_commit
 test_release_templates_refuse_without_size_profile
+test_release_template_rules_allow_release_side_effects
+test_ship_and_scout_refuse_missing_repo

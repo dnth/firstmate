@@ -11,13 +11,12 @@
 #   profile_fields   object mapping placeholder key -> dot path in the profile
 #                    JSON; every mapped scalar is required at scaffold time and
 #                    becomes {{profile.<key>}}
-#   templates        object mapping template name -> {title, body,
+#   templates        object mapping template name -> {body,
 #                    requires_budget, required_headings}; body names a file in
 #                    the same family directory.
 # Template files expand these placeholders:
 #   {{profile.<key>}}   required scalar from the project clone's size profile
 #   {{task_id}}         the scaffolded task id
-#   {{repo}}            the resolved project name or checkout path
 #   {{include:<file>}}  a whole line naming a file in the same family directory;
 #                       includes nest up to 8 levels.
 # A template with requires_budget true refuses to scaffold without at least one
@@ -168,11 +167,6 @@ fm_brief_template_prepare() {  # <name> <task-id> <repo> <fm-home> <code-root> <
       fm_brief_template_fail "cannot resolve project checkout: $home/projects/$repo_name"
       return 1
     }
-  elif [ -d "$home/$repo_name" ]; then
-    clone=$(CDPATH='' cd -- "$home/$repo_name" && pwd -P) || {
-      fm_brief_template_fail "cannot resolve project checkout: $home/$repo_name"
-      return 1
-    }
   else
     fm_brief_template_fail "cannot find project clone for template '$name': pass '$project' or its checkout path (looked for '$repo_name' and '$home/projects/$repo_name')"
     return 1
@@ -192,8 +186,6 @@ fm_brief_template_prepare() {  # <name> <task-id> <repo> <fm-home> <code-root> <
   FM_BRIEF_TEMPLATE_REPLACEMENTS=()
   FM_BRIEF_TEMPLATE_NEEDLES+=("{{task_id}}")
   FM_BRIEF_TEMPLATE_REPLACEMENTS+=("$task_id")
-  FM_BRIEF_TEMPLATE_NEEDLES+=("{{repo}}")
-  FM_BRIEF_TEMPLATE_REPLACEMENTS+=("$repo_name")
 
   while IFS=$'\t' read -r key path; do
     [ -n "$key$path" ] || continue
