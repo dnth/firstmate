@@ -1460,6 +1460,8 @@ A Discuss click on an open decision decides nothing and leaves the buttons on: i
 
 An option that deletes, moves money, touches credentials, or is otherwise irreversible destruction needs a second click.
 The first click answers with an ephemeral `Confirm: <label>?` and a Confirm button, and nothing is sent until that button is clicked; the request then carries the prompt, and Firstmate's record quotes it.
+A Confirm click edits that confirmation message in place, and once the post is sent or settled its Confirm button goes off with the post's own button treatment: green with a `✓` for the option the post shows as chosen, otherwise grey.
+A Confirm the gateway cannot edit in time, for example after a restart or a failed Discord edit, stays clickable until clicked; that click files nothing, shows the already-decided notice, and redraws it disabled.
 The [emit header](../bin/fm-ext-emit.sh) owns the explicit and label-based rules that require confirmation.
 One click on any other option - a merge, a production deploy, a restart, or another reversible production change - is that author's word for that one decision, exactly as the same author's typed reply naming the option is, so it is sent and recorded with no confirmation step.
 An optional recommended choice renders green with a star-prefixed label; the [emit header](../bin/fm-ext-emit.sh) owns the recommendation field, limit, and stored label format so the recorded answer quotes what the button showed.

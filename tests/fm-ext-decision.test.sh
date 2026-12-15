@@ -1069,17 +1069,19 @@ PY
   assert_contains "$out" "ready-before=False" "buttons must not be offered before the click route exists"
   assert_contains "$out" "routed=True" "the click route did not attach to the Hermes Discord adapter's client"
   assert_contains "$out" "ready-after=True" "buttons were not offered once the click route existed"
-  [ "$(grep -c '"path": "/interactions/{webhook_id}/{webhook_token}/callback", "body": {"type": 5, "data": {"flags": 64}}' <<<"$out")" = 2 ] \
-    || fail "each click must be deferred ephemerally at once: $out"
+  [ "$(grep -c '"path": "/interactions/{webhook_id}/{webhook_token}/callback", "body": {"type": 5, "data": {"flags": 64}}' <<<"$out")" = 1 ] \
+    || fail "the post click must be deferred ephemerally at once: $out"
   assert_contains "$out" "\"content\": \"Confirm: Delete the branch?\", \"components\": [{\"type\": 1, \"components\": [{\"type\": 2, \"style\": 4, \"disabled\": false, \"label\": \"Confirm\", \"custom_id\": \"fmc:$POST:2\"}]}], \"tts\": false, \"flags\": 64}" \
     "a deletion click must answer with an ephemeral confirmation button"
-  assert_contains "$out" '"content": "Sent: Delete the branch. Firstmate will record it, and the post updates when it does.", "tts": false, "flags": 64' \
-    "the confirmation click must be sent and answered ephemerally"
+  [ "$(grep -c '"path": "/interactions/{webhook_id}/{webhook_token}/callback", "body": {"type": 6}' <<<"$out")" = 1 ] \
+    || fail "the confirmation click must be deferred as an update of its ephemeral message: $out"
+  assert_contains "$out" "\"method\": \"PATCH\", \"path\": \"/webhooks/{webhook_id}/{webhook_token}/messages/@original\", \"body\": {\"content\": \"Sent: Delete the branch. Firstmate will record it, and the post updates when it does.\", \"components\": [{\"type\": 1, \"components\": [{\"type\": 2, \"style\": 2, \"disabled\": true, \"label\": \"Confirm\", \"custom_id\": \"fmc:$POST:2\"}]}]" \
+    "the confirmation click must be sent and answered in place with Confirm disabled"
   [ "$(resolved_lines "$home" pick)" = 0 ] || fail "the routed click recorded the answer itself"
   [ "$(button_requests "$home")" = 1 ] || fail "the routed click did not file exactly one request"
   button_request "$home" option | jq -e '.decision.confirmed == true and .decision.by == "Dana"' >/dev/null \
     || fail "the routed request lost its confirmation or the clicker's name"
-  pass "10 the real discord.py client routes decision clicks to the handler with ephemeral notices and a confirmation step"
+  pass "10 the real discord.py client routes decision clicks to the handler with ephemeral notices and a confirmation step that disables once sent"
 }
 
 # --- 11. a click that cannot be sent leaves nothing behind -------------------
@@ -2139,6 +2141,237 @@ test_24_deferred_captain_call_settles_its_post() {
 }
 
 
+# --- 25. a confirmation button disables once its decision is settled --------
+
+test_25_confirm_button_disables_after_confirm_and_stale_clicks() {
+  local home out
+  home="$TMP_ROOT/c25"
+  setup_home "$home"
+  open_request "$home"
+  open_key "$home" pick
+  emit_decision "$home" 1 '{"key":"'"$KEY"'","options":[{"label":"North"},{"label":"Delete the branch","confirm":true}]}' >/dev/null
+  deliver "$home" "$POST"
+  open_key "$home" other
+  emit_decision "$home" 2 '{"key":"key:'"$TASK"':other","options":[{"label":"North"},{"label":"Delete the branch","confirm":true}]}' >/dev/null
+  deliver "$home" 700000000000000002
+  out=$(home_env "$home" env PYTHONPATH="$PLUGIN:$FIXTURES" GUILD="$GUILD" CHANNEL="$CHANNEL" \
+    KEY="$KEY" POST="$POST" KEY2="key:$TASK:other" POST2=700000000000000002 "$PYTHON_BIN" - "$home" "$ROOT" <<'PY'
+import asyncio
+import enum
+import json
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+G, C = os.environ["GUILD"], os.environ["CHANNEL"]
+KEY, POST = os.environ["KEY"], os.environ["POST"]
+KEY2, POST2 = os.environ["KEY2"], os.environ["POST2"]
+HOME, ROOT = Path(sys.argv[1]), Path(sys.argv[2])
+CAPTAIN = "555555555555555555"
+CONFIRM_MESSAGE = "990000000000000777"
+CONFIRM_MESSAGE2 = "990000000000000778"
+
+discord = types.ModuleType("discord")
+ui = types.ModuleType("discord.ui")
+
+
+class ButtonStyle(enum.IntEnum):
+    primary = 1
+    secondary = 2
+    success = 3
+    danger = 4
+
+
+class Button:
+    def __init__(self, *, label=None, style=ButtonStyle.secondary, custom_id=None,
+                 disabled=False, **_kwargs):
+        self.label = label
+        self.style = int(style)
+        self.custom_id = custom_id
+        self.disabled = disabled
+
+    def is_dispatchable(self):
+        return self.custom_id is not None
+
+    def to_component_dict(self):
+        return {"type": 2, "style": self.style, "disabled": self.disabled,
+                "label": self.label, "custom_id": self.custom_id}
+
+
+class DynamicItem:
+    @classmethod
+    def __class_getitem__(cls, item):
+        return cls
+
+    def __init_subclass__(cls, *, template=None, **kwargs):
+        super().__init_subclass__(**kwargs)
+
+    def __init__(self, item, *, row=None):
+        self.item = item
+
+    @property
+    def custom_id(self):
+        return self.item.custom_id
+
+    def to_component_dict(self):
+        return self.item.to_component_dict()
+
+
+class View:
+    def __init__(self, timeout=None):
+        self.items = []
+
+    def add_item(self, item):
+        self.items.append(item)
+
+
+ui.Button = Button
+ui.DynamicItem = DynamicItem
+ui.View = View
+discord.ui = ui
+discord.ButtonStyle = ButtonStyle
+sys.modules["discord"] = discord
+sys.modules["discord.ui"] = ui
+
+import decisions
+
+
+def view_components(view):
+    if view is None:
+        return None
+    return [{"type": 1, "components": [item.to_component_dict() for item in view.items]}]
+
+
+class Response:
+    def __init__(self):
+        self.defer_kwargs = None
+
+    async def defer(self, **kwargs):
+        self.defer_kwargs = kwargs
+
+
+class Followup:
+    def __init__(self, message_id):
+        self.message_id = message_id
+        self.sent = []
+        self.edits = []
+
+    async def send(self, content, **kwargs):
+        self.sent.append({
+            "content": content,
+            "components": view_components(kwargs.get("view")),
+        })
+        return SimpleNamespace(id=self.message_id)
+
+    async def edit_message(self, message_id, **kwargs):
+        self.edits.append({
+            "message_id": str(message_id),
+            "components": view_components(kwargs.get("view")),
+        })
+        return SimpleNamespace(id=message_id)
+
+
+class Interaction:
+    def __init__(self, iid, message_id, *, confirm_message=CONFIRM_MESSAGE):
+        self.guild_id = G
+        self.channel_id = C
+        self.id = str(iid)
+        self.user = SimpleNamespace(id=CAPTAIN, display_name="Dana", name="dana")
+        self.message = SimpleNamespace(id=str(message_id))
+        self.response = Response()
+        self.followup = Followup(confirm_message)
+        self.edits = []
+
+    async def edit_original_response(self, **kwargs):
+        self.edits.append({
+            "content": kwargs.get("content"),
+            "components": view_components(kwargs.get("view")),
+        })
+
+
+def inbox_count():
+    files = list((HOME / "state" / "ext-inbox").glob("*.json"))
+    return sum(1 for path in files if json.loads(path.read_text()).get("origin") == "button")
+
+
+async def settle():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def main():
+    first = Interaction(880000000000000201, POST)
+    await decisions.respond_to_click(first, "fmd:%s:2" % KEY)
+    confirm_id = first.followup.sent[0]["components"][0]["components"][0]["custom_id"]
+    decisions._pending_confirms.clear()
+    confirm_click = Interaction(880000000000000202, CONFIRM_MESSAGE)
+    await decisions.respond_to_click(confirm_click, confirm_id)
+    await settle()
+    after_confirm = inbox_count()
+    subprocess.run(
+        [str(ROOT / "bin" / "fm-send.sh"), "route-fix", "--resolve-key", "pick",
+         "Decision answer: Delete the branch"],
+        env=os.environ, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        [str(ROOT / "bin" / "fm-ext-decision.sh"), "posts"],
+        env=os.environ, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    before_stale = inbox_count()
+    stale = Interaction(880000000000000203, CONFIRM_MESSAGE)
+    await decisions.respond_to_click(stale, confirm_id)
+    after_stale = inbox_count()
+    other_prompt = Interaction(880000000000000204, POST2, confirm_message=CONFIRM_MESSAGE2)
+    await decisions.respond_to_click(other_prompt, "fmd:%s:2" % KEY2)
+    other_choice = Interaction(880000000000000205, POST2)
+    await decisions.respond_to_click(other_choice, "fmd:%s:1" % KEY2)
+    await settle()
+    print(json.dumps({
+        "first_defer": first.response.defer_kwargs,
+        "confirm_id": confirm_id,
+        "confirm_defer": confirm_click.response.defer_kwargs,
+        "confirm_edit": confirm_click.edits,
+        "after_confirm_requests": after_confirm,
+        "stale_defer": stale.response.defer_kwargs,
+        "stale_edit": stale.edits,
+        "before_stale_requests": before_stale,
+        "after_stale_requests": after_stale,
+        "other_prompt_edit": other_prompt.followup.edits,
+    }))
+
+
+asyncio.run(main())
+PY
+  ) || fail "the fake-interaction confirmation run failed"
+  printf '%s' "$out" | jq -e --arg confirm "fmc:$POST:2" '
+    .first_defer == {"ephemeral": true, "thinking": true}
+    and .confirm_id == $confirm
+    and .confirm_defer == {}
+    and .after_confirm_requests == 1
+    and (.confirm_edit[0].content | startswith("Sent: Delete the branch."))
+    and .confirm_edit[0].components[0].components[0].disabled == true
+    and .confirm_edit[-1].components[0].components[0].disabled == true
+    and .confirm_edit[-1].components[0].components[0].style == 3
+    and .confirm_edit[-1].components[0].components[0].label == "Confirm ✓"
+    and .stale_defer == {}
+    and .before_stale_requests == .after_stale_requests
+    and (.stale_edit | length == 1)
+    and (.stale_edit[0].content | startswith("Already decided:"))
+    and .stale_edit[0].components[0].components[0].disabled == true
+    and .stale_edit[0].components[0].components[0].style == 3
+    and (.other_prompt_edit | length == 1)
+    and .other_prompt_edit[0].message_id == "990000000000000778"
+    and .other_prompt_edit[0].components[0].components[0].disabled == true
+    and .other_prompt_edit[0].components[0].components[0].style == 2
+    and .other_prompt_edit[0].components[0].components[0].label == "Confirm"
+  ' >/dev/null || fail "the confirm button did not disable after its confirm click, stale click, or another click: $out"
+  pass "25 the ephemeral Confirm button disables after a confirmed click, a stale click, or another click settling the post"
+}
+
+
 test_1_buttons_carry_key_and_option_ids_in_the_thread
 test_2_standing_click_files_one_request_for_a_worker_key
 test_3_captain_call_click_is_a_request_the_board_records
@@ -2166,3 +2399,4 @@ test_21_legacy_settled_choices_survive_reopened_keys
 test_22_replaced_posts_need_a_newer_button_post
 test_23_clicks_find_firstmate_tools_off_the_hosting_path
 test_24_deferred_captain_call_settles_its_post
+test_25_confirm_button_disables_after_confirm_and_stale_clicks

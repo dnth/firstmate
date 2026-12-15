@@ -28,6 +28,7 @@ import logging
 import re
 import subprocess
 import threading
+import time
 import weakref
 
 try:
@@ -77,11 +78,20 @@ REPLY_PENDING = (
 CLICK_WAIT_SECS = 600
 # The notice that starts a sent click, after which the post's buttons go off.
 SENT_PREFIX = "Sent: "
+# How long Discord keeps an interaction token, and with it the confirmation
+# message that token can still edit.
+CONFIRM_WINDOW_SECS = 15 * 60
 
 _attached: weakref.ReferenceType | None = None
 _attach_lock = threading.Lock()
 _item_class = None
 _warned = False
+# Ephemeral confirmation messages this process can still edit, keyed by message
+# id: {confirm_id, post_id, option, edit, disabled, selected, expires}. edit
+# redraws the message's view through the newest interaction token that can
+# reach it, so a post's settlement can disable every Confirm still on screen.
+_pending_confirms: dict[str, dict] = {}
+_confirm_loop: asyncio.AbstractEventLoop | None = None
 
 
 def custom_id(key: str, option) -> str:
@@ -90,6 +100,18 @@ def custom_id(key: str, option) -> str:
 
 def confirm_id(post_id: str, option: int) -> str:
     return f"fmc:{post_id}:{option}"
+
+
+def _disabled_style(selected: bool) -> int:
+    return _STYLE_SUCCESS if selected else _STYLE_SECONDARY
+
+
+def _selected_label(label: str) -> str:
+    return label[:78].rstrip() + " ✓"
+
+
+def _confirm_style(disabled: bool, selected: bool) -> int:
+    return _disabled_style(selected) if disabled else _STYLE_DANGER
 
 
 def components_for(
@@ -103,7 +125,7 @@ def components_for(
     for option in decision["options"]:
         selected = disabled and str(option["id"]) == str(selected_option_id)
         if disabled:
-            style = _STYLE_SUCCESS if selected else _STYLE_SECONDARY
+            style = _disabled_style(selected)
         elif option.get("recommended"):
             style = _STYLE_SUCCESS
         elif option.get("confirm"):
@@ -112,7 +134,7 @@ def components_for(
             style = _STYLE_SECONDARY
         label = option["label"]
         if selected:
-            label = label[:78].rstrip() + " ✓"
+            label = _selected_label(label)
         options.append(
             {
                 "type": _BUTTON,
@@ -154,15 +176,12 @@ def click_destination(interaction: object) -> dict[str, str]:
     }
 
 
-def handle_click(dest: dict[str, str], click_id: str) -> dict:
-    """Run bin/fm-ext-decision.sh click for one click and map its verdict.
-    Returns {"text": <ephemeral notice>, "confirm": <custom_id of the
-    confirmation button to offer, or None>}. Never raises.
-    """
+def _click_verdict(dest: dict[str, str], click_id: str) -> dict:
+    """Run bin/fm-ext-decision.sh click and keep its exit code with the notice."""
     match = _CLICK.fullmatch(str(click_id or ""))
     needed = ("guild_id", "chat_id", "interaction_id", "author", "message_id")
     if match is None or not all(dest.get(name) for name in needed):
-        return {"text": REPLY_FAILED, "confirm": None}
+        return {"text": REPLY_FAILED, "confirm": None, "code": 1}
     if match["post"]:
         post, option, extra = match["post"], match["confirm"], ["--confirmed"]
     else:
@@ -195,15 +214,15 @@ def handle_click(dest: dict[str, str], click_id: str) -> dict:
             args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
     except Exception:
-        return {"text": REPLY_FAILED, "confirm": None}
+        return {"text": REPLY_FAILED, "confirm": None, "code": 1}
     try:
         out, err = proc.communicate(timeout=CLICK_WAIT_SECS)
     except subprocess.TimeoutExpired:
         # Never kill a click mid-record: let it finish in the background.
         threading.Thread(target=proc.communicate, name="fm-ext-click", daemon=True).start()
-        return {"text": REPLY_PENDING, "confirm": None}
+        return {"text": REPLY_PENDING, "confirm": None, "code": None}
     except Exception:
-        return {"text": REPLY_PENDING, "confirm": None}
+        return {"text": REPLY_PENDING, "confirm": None, "code": None}
     out = (out or "").strip()
     if proc.returncode not in _NOTICE_CODES or not out:
         logger.warning(
@@ -212,10 +231,19 @@ def handle_click(dest: dict[str, str], click_id: str) -> dict:
             (err or "").strip()[-500:],
         )
         cause = _failure_cause(err)
-        return {"text": REPLY_CAUSE % cause if cause else REPLY_FAILED, "confirm": None}
+        return {"text": REPLY_CAUSE % cause if cause else REPLY_FAILED, "confirm": None, "code": 1}
     if proc.returncode == CLICK_CONFIRM:
-        return {"text": out, "confirm": confirm_id(post, int(option))}
-    return {"text": out, "confirm": None}
+        return {"text": out, "confirm": confirm_id(post, int(option)), "code": proc.returncode}
+    return {"text": out, "confirm": None, "code": proc.returncode}
+
+
+def handle_click(dest: dict[str, str], click_id: str) -> dict:
+    """Run bin/fm-ext-decision.sh click for one click and map its verdict.
+    Returns {"text": <ephemeral notice>, "confirm": <custom_id of the
+    confirmation button to offer, or None>}. Never raises.
+    """
+    verdict = _click_verdict(dest, click_id)
+    return {"text": verdict["text"], "confirm": verdict["confirm"]}
 
 
 def _failure_cause(stderr: str) -> str:
@@ -244,12 +272,23 @@ def click_item_class():
     import discord
 
     class FirstmateDecisionButton(discord.ui.DynamicItem[discord.ui.Button], template=CLICK_TEMPLATE):
-        def __init__(self, click_id: str, label: str | None = None) -> None:
+        def __init__(
+            self,
+            click_id: str,
+            label: str | None = None,
+            *,
+            disabled: bool = False,
+            selected: bool = False,
+        ) -> None:
+            text = label or "Confirm"
+            if selected:
+                text = _selected_label(text)
             super().__init__(
                 discord.ui.Button(
-                    label=label or "Confirm",
-                    style=discord.ButtonStyle.danger,
+                    label=text,
+                    style=discord.ButtonStyle(_confirm_style(disabled, selected)),
                     custom_id=click_id,
+                    disabled=disabled,
                 )
             )
             self.click_id = click_id
@@ -263,6 +302,77 @@ def click_item_class():
 
     _item_class = FirstmateDecisionButton
     return _item_class
+
+
+def _confirmation_view(click_id: str, *, disabled: bool = False, selected: bool = False):
+    """Build the view for an ephemeral confirmation message's Confirm button."""
+    import discord
+
+    view = discord.ui.View(timeout=None)
+    view.add_item(click_item_class()(click_id, "Confirm", disabled=disabled, selected=selected))
+    return view
+
+
+def _prune_confirms() -> None:
+    now = time.monotonic()
+    for message_id, entry in list(_pending_confirms.items()):
+        if entry["expires"] <= now:
+            _pending_confirms.pop(message_id, None)
+
+
+def _remember_confirm(message_id: str, confirm: str, post_id: str, option: str, edit) -> dict:
+    global _confirm_loop
+    _prune_confirms()
+    entry = _pending_confirms.get(message_id)
+    if entry is None or entry["confirm_id"] != confirm:
+        entry = {
+            "confirm_id": confirm,
+            "post_id": post_id,
+            "option": option,
+            "disabled": False,
+            "selected": False,
+        }
+        if message_id:
+            _pending_confirms[message_id] = entry
+    entry["edit"] = edit
+    entry["expires"] = time.monotonic() + CONFIRM_WINDOW_SECS
+    _confirm_loop = asyncio.get_running_loop()
+    return entry
+
+
+async def _disable_pending_confirms(post_id: str, selected_option_id) -> None:
+    """Disable the confirmation views still on screen for a post whose buttons
+    went off, marking the one for the option the post shows as selected."""
+    _prune_confirms()
+    for entry in list(_pending_confirms.values()):
+        if entry["post_id"] != post_id:
+            continue
+        selected = selected_option_id is not None and str(entry["option"]) == str(selected_option_id)
+        if entry["disabled"] and entry["selected"] == selected:
+            continue
+        try:
+            await entry["edit"](_confirmation_view(entry["confirm_id"], disabled=True, selected=selected))
+        except Exception:
+            logger.debug("firstmate-comms: could not disable a pending confirmation message")
+            continue
+        entry["disabled"] = True
+        entry["selected"] = selected
+
+
+def disable_confirms(post_id, selected_option_id) -> None:
+    """Disable a post's pending confirmation buttons along with the post's own
+    buttons. Best effort, with no retry: a Confirm whose edit fails stays
+    clickable until clicked, and that click files nothing and redraws it
+    disabled. Safe to call from any thread; never raises."""
+    loop = _confirm_loop
+    if loop is None or loop.is_closed() or not post_id:
+        return
+    try:
+        asyncio.run_coroutine_threadsafe(
+            _disable_pending_confirms(str(post_id), selected_option_id), loop
+        )
+    except Exception:
+        logger.debug("firstmate-comms: could not schedule disabling pending confirmations")
 
 
 def _show_sent_posts() -> None:
@@ -279,23 +389,51 @@ def _show_sent_posts() -> None:
 
 
 async def respond_to_click(interaction: object, click_id: str) -> None:
-    """Answer one click ephemerally: defer at once, because the checks run a
-    local script, then follow up with the notice and, for an option that
-    needs it, the confirmation button. A sent click also turns the post's
-    buttons off.
+    """Answer one click: defer at once, because the checks run a local script,
+    then show the notice. A confirmation click edits its ephemeral message in
+    place and disables Confirm once decided; a first click on a high-risk
+    option offers the confirmation button. A sent click turns the post's
+    buttons, and every pending Confirm for the post, off.
     """
-    import discord
-
     dest = click_destination(interaction)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    verdict = await asyncio.to_thread(handle_click, dest, click_id)
-    kwargs = {"ephemeral": True}
-    if verdict.get("confirm"):
-        view = discord.ui.View(timeout=None)
-        view.add_item(click_item_class()(verdict["confirm"], "Confirm"))
-        kwargs["view"] = view
-    await interaction.followup.send(verdict["text"], **kwargs)
-    if str(verdict.get("text") or "").startswith(SENT_PREFIX):
+    match = _CLICK.fullmatch(str(click_id or ""))
+    if match and match["confirm"]:
+        await interaction.response.defer()
+        entry = _remember_confirm(
+            dest.get("message_id") or "",
+            click_id,
+            match["post"],
+            match["confirm"],
+            lambda view: interaction.edit_original_response(view=view),
+        )
+        verdict = await asyncio.to_thread(_click_verdict, dest, click_id)
+        sent = verdict.get("code") == 0 and str(verdict["text"] or "").startswith(SENT_PREFIX)
+        disabled = entry["disabled"] or sent or verdict.get("code") == 4
+        selected = disabled and entry["selected"]
+        view = _confirmation_view(click_id, disabled=disabled, selected=selected)
+        await interaction.edit_original_response(content=verdict["text"], view=view)
+        entry["disabled"] = disabled
+        entry["selected"] = selected
+    else:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        verdict = await asyncio.to_thread(_click_verdict, dest, click_id)
+        sent = verdict.get("code") == 0 and str(verdict["text"] or "").startswith(SENT_PREFIX)
+        if verdict.get("confirm"):
+            view = _confirmation_view(verdict["confirm"])
+            message = await interaction.followup.send(verdict["text"], ephemeral=True, view=view)
+            message_id = str(getattr(message, "id", "") or "")
+            confirmed = _CLICK.fullmatch(verdict["confirm"])
+            followup = interaction.followup
+            _remember_confirm(
+                message_id,
+                verdict["confirm"],
+                confirmed["post"],
+                confirmed["confirm"],
+                lambda view: followup.edit_message(int(message_id), view=view),
+            )
+        else:
+            await interaction.followup.send(verdict["text"], ephemeral=True)
+    if sent:
         await asyncio.to_thread(_show_sent_posts)
 
 
