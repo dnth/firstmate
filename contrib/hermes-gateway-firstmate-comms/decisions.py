@@ -361,7 +361,9 @@ async def _disable_pending_confirms(post_id: str, selected_option_id) -> None:
 
 def disable_confirms(post_id, selected_option_id) -> None:
     """Disable a post's pending confirmation buttons along with the post's own
-    buttons. Safe to call from any thread; never raises."""
+    buttons. Best effort, with no retry: a Confirm whose edit fails stays
+    clickable until clicked, and that click files nothing and redraws it
+    disabled. Safe to call from any thread; never raises."""
     loop = _confirm_loop
     if loop is None or loop.is_closed() or not post_id:
         return
