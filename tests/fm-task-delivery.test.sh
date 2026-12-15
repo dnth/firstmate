@@ -1191,6 +1191,14 @@ EOF
   assert_not_contains "$out" "Eval contract" "ordinary brief was refused by the eval contract gate"
   assert_not_contains "$out" "re-scaffold" "ordinary brief was told to re-scaffold"
 
+  for code_bench in 'Add a Go benchmark for the tokenizer hot path.' 'Fix the flaky benchmarks CI job.'; do
+    write_eval_brief eval-code-bench "$code_bench" 0
+    out=$(run_spawn "$home" "$fakebin" eval-code-bench "$proj" claude --mode no-mistakes --yolo off)
+    assert_not_contains "$out" "Eval contract" "code benchmark brief '$code_bench' was refused by the eval contract gate"
+    assert_not_contains "$out" "re-scaffold" "code benchmark brief '$code_bench' was told to re-scaffold"
+    rm -rf "$home/data/eval-code-bench" "$home/state/eval-code-bench".*
+  done
+
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" eval-scaffold-scout some-proj --scout --eval >/dev/null 2>&1 \
     || fail "fm-brief --scout --eval did not scaffold"
   sed -i.bak 's/{TASK}/Inspect the production fixture./' "$home/data/eval-scaffold-scout/brief.md"

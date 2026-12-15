@@ -4745,7 +4745,9 @@ SH
   assert_present "$session" "post-terminal refusal removed the session file"
   assert_present "$case_dir/state/task-x1.inbox/001.msg" "post-terminal refusal removed the inbox"
   assert_absent "$case_dir/data/task-x1/sessions" "post-terminal refusal archived sessions instead of leaving everything intact"
-  [ ! -s "$case_dir/tmux.log" ] || fail "post-terminal refusal touched the pane: $(cat "$case_dir/tmux.log")"
+  if grep -v '^display-message ' "$case_dir/tmux.log" | grep -q .; then
+    fail "post-terminal refusal touched the pane: $(cat "$case_dir/tmux.log")"
+  fi
 
   set +e
   run_teardown "$case_dir" --force > "$case_dir/force.out" 2> "$case_dir/force.err"
@@ -4784,6 +4786,39 @@ SH
   assert_present "$case_dir/state/task-x1.meta" "busy refusal dropped the task record"
   assert_present "$case_dir/tasktmp/omp-sessions/s.jsonl" "busy refusal removed the session file"
   assert_present "$case_dir/state/task-x1.inbox/001.msg" "busy refusal removed the inbox"
+
+  # A gone pane is dead, never busy: a stale busy record left by a crash does
+  # not block plain teardown.
+  case_dir=$(make_case teardown-dead-busy)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  printf 'harness=claude\n' >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  printf 'gen-busy-2\n' > "$case_dir/state/task-x1.busy-gen"
+  printf 'v1 gen=gen-busy-2 seq=1 state=busy source=claude-hook event=agent_start ts=1\n' \
+    > "$case_dir/state/task-x1.busy-state"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  printf 'session\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf 'msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = display-message ] && exit 1
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/tmux"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  if grep -q 'still busy' "$case_dir/stderr"; then
+    fail "teardown-dead-busy: a gone pane with a stale busy record was refused as busy: $(cat "$case_dir/stderr")"
+  fi
+  expect_code 0 "$rc" "teardown-dead-busy: plain teardown of a gone pane should proceed: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/data/task-x1/sessions/s.jsonl" "teardown-dead-busy: session file was not archived"
+  assert_present "$case_dir/data/task-x1/inbox/001.msg" "teardown-dead-busy: inbox was not archived"
   pass "teardown refuses post-terminal session or pane activity, and --force archives first then proceeds"
 }
 

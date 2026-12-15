@@ -1545,6 +1545,12 @@ test_eval_scaffold_contract_and_evidence_preservation() {
   assert_grep 'judge_effort=' "$brief" "eval ship brief is missing judge_effort="
   assert_grep 'per-run judge verdicts' "$brief" \
     "eval ship definition of done omitted the evidence-preservation requirement"
+  eval_line=$(grep -n '^Before reporting done, copy the grader script' "$brief" | head -n 1 | cut -d: -f1)
+  [ -n "$eval_line" ] || fail "eval ship evidence requirement does not start its own line"
+  stop_line=$(grep -n 'Then append `done: PR {url}` to the status file and stop' "$brief" | head -n 1 | cut -d: -f1)
+  [ -n "$stop_line" ] || fail "eval ship brief is missing the done-and-stop instruction"
+  [ "$eval_line" -lt "$stop_line" ] \
+    || fail "eval ship evidence requirement comes after the done-and-stop instruction (line $eval_line vs $stop_line)"
 
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" plain-scout-x2 some-proj --scout >/dev/null 2>&1 \
     || fail "plain scout should scaffold"

@@ -61,9 +61,10 @@
 #   every required field prod_model=, prod_effort=, prod_source=,
 #   judge_model=, and judge_effort=; the refusal names the first missing or
 #   placeholder field. An unflagged brief without that block whose Task section
-#   names a benchmark, eval sweep, or golden-set run is refused and told to
-#   re-scaffold with bin/fm-brief.sh --eval. The keyword match is limited to
-#   the brief's Task section so ordinary tasks pass.
+#   names a model benchmark, benchmark or eval sweep, golden-set run, or judge
+#   model is refused and told to re-scaffold with bin/fm-brief.sh --eval. The
+#   keyword match is limited to those eval-specific phrases in the brief's Task
+#   section, so ordinary tasks, including code performance benchmarks, pass.
 #   --harness <name> is the explicit per-spawn harness/profile adapter. The old
 #   positional harness arg still works for back-compat.
 #   --model <name> and --effort <low|medium|high|xhigh|max> are concrete profile
@@ -3796,7 +3797,7 @@ eval_contract_value_is_placeholder() {  # <value>
   esac
   return 1
 }
-if [ "$KIND" != secondmate ]; then
+if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ]; then
   if grep -Eq '^# Eval contract[[:space:]]*$' "$BRIEF"; then
     for eval_field in prod_model prod_effort prod_source judge_model judge_effort; do
       if ! eval_value=$(brief_eval_contract_value "$BRIEF" "$eval_field"); then
@@ -3810,7 +3811,7 @@ if [ "$KIND" != secondmate ]; then
     done
   else
     eval_task_text=$(brief_task_section "$BRIEF")
-    if printf '%s\n' "$eval_task_text" | grep -Eiq '(^|[^[:alnum:]_])(benchmark(s|ing)?|golden[ -]sets?|eval[ -](sweep|run)s?|evaluation[ -]sweeps?|model[ -]evals?)([^[:alnum:]_]|$)'; then
+    if printf '%s\n' "$eval_task_text" | grep -Eiq '(^|[^[:alnum:]_])(golden[ -]sets?|eval[ -](sweep|run)s?|evaluation[ -](sweep|run)s?|model[ -](evals?|evaluations?|benchmarks?)|benchmark[ -]sweeps?|(llm|model)[ -]judges?|judge[ -]models?)([^[:alnum:]_]|$)'; then
       echo "error: $KIND brief $ID's Task section describes a benchmark, eval sweep, or golden-set run but the brief has no Eval contract block; re-scaffold it with bin/fm-brief.sh --eval and fill prod_model=, prod_effort=, prod_source=, judge_model=, and judge_effort= before spawn" >&2
       exit 1
     fi

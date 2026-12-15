@@ -696,14 +696,16 @@ teardown_session_files() {  # <task-tmp>
 # reported a terminal status. The semantic busy verdict is authoritative for a
 # live pane; separately, a harness session file whose mtime is newer than the
 # newest turn-ended marker or terminal status line proves the worker touched
-# its session after that boundary. Refuse naming the activity before any
+# its session after that boundary. A gone endpoint is dead, never busy, so a
+# stale busy record left by a crashed pane does not block teardown. Refuse
+# naming the activity before any
 # mutation; --force archives first and proceeds (caller gates this call).
 teardown_refuse_post_terminal_activity() {
   local busy_verdict marker m ref_mtime='' f fm
   [ "$KIND" != secondmate ] || return 0
-  busy_verdict=$(fm_busy_classify "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" 2>/dev/null || true)
+  busy_verdict=$(fm_busy_classify_live "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" 2>/dev/null || true)
   if [ "${busy_verdict%% *}" = busy ]; then
-    echo "REFUSED: task $ID's pane is still busy after its terminal status ($busy_verdict); leave it running or pass --force after explicit approval to archive and tear down" >&2
+    echo "REFUSED: task $ID's pane is still busy ($busy_verdict); leave it running or pass --force after explicit approval to archive and tear down" >&2
     return 1
   fi
   for marker in "$STATE/$ID.turn-ended" "$STATE/$ID".turn-ended.*; do

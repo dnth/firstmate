@@ -742,7 +742,9 @@ Before reporting done, copy the grader script, the per-run results, and the per-
 The report may cite only surviving paths under \`data/$ID/\`, never worktree-only paths.
 EOF
   IFS= read -r -d '' EVAL_SHIP_DOD <<EOF || true
+# Eval evidence
 Before reporting done, copy the grader script, the per-run results, and the per-run judge verdicts for every run under \`data/$ID/\`; any report or PR evidence may cite only surviving paths under \`data/$ID/\`, never worktree-only paths.
+
 EOF
 fi
 
@@ -922,7 +924,7 @@ Keep it proportionate: skip \`AGENTS.md\` edits for trivial tasks that produced 
 
 ${PREAMBLE_SECTION:+$PREAMBLE_SECTION
 
-}$DOD$EVAL_SHIP_DOD
+}$EVAL_SHIP_DOD$DOD
 EOF
 if ! FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" FM_STATE_OVERRIDE="$STATE" \
   FM_RECEIPT_SCAFFOLD_BRIEF="$SHIP_BRIEF" "$FM_ROOT/bin/fm-receipt-store.sh" "$ID" scaffold; then
