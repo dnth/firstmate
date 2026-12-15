@@ -45,6 +45,17 @@
 # for the common case where there is no remote at all.
 # Safety is proved again after task writers stop, before publishing a replayable
 # backlog close, deleting the task branch, or returning the worktree.
+# Evidence preservation: before removing $TASK_TMP and $STATE/$ID.inbox, teardown
+# copies worker harness session directories (any sessions/sessions-* directory
+# under $TASK_TMP, e.g. omp-sessions) to data/<id>/sessions/ and the inbox
+# messages to data/<id>/inbox/, mode 0700, verifies every copied file byte for
+# byte, and only then deletes the originals. This applies to every task kind,
+# scouts included. A destination that already exists is never overwritten: the
+# archive lands under a timestamped sibling instead.
+# Plain (non---force) teardown additionally refuses before touching anything
+# when the pane is busy or a worker session file was modified after the newest
+# turn-ended marker or terminal status line, naming the activity and leaving the
+# pane, tasktmp, and records intact. --force still archives first and proceeds.
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared
@@ -660,6 +671,136 @@ elif [ "$TREEHOUSE_SLOT_LOCK_REQUIRED" = 1 ]; then
 fi
 MODE=$(grep '^mode=' "$META" | cut -d= -f2- || true)
 [ -n "$MODE" ] || MODE=no-mistakes
+
+teardown_path_mtime() {  # <path>
+  if stat -c %Y "$1" >/dev/null 2>&1; then
+    stat -c %Y "$1" 2>/dev/null
+  else
+    stat -f %Y "$1" 2>/dev/null
+  fi
+}
+
+teardown_session_files() {  # <task-tmp>
+  local root=$1 dir f
+  [ -n "$root" ] && [ -d "$root" ] || return 0
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      printf '%s\n' "$f"
+    done < <(find "$dir" -type f 2>/dev/null)
+  done < <(find "$root" -mindepth 1 -maxdepth 1 -type d \( -name 'sessions' -o -name 'sessions-*' -o -name '*sessions' -o -name '*session' \) 2>/dev/null)
+}
+
+# Plain teardown must not erase a pane's activity that arrived after the worker
+# reported a terminal status. The semantic busy verdict is authoritative for a
+# live pane; separately, a harness session file whose mtime is newer than the
+# newest turn-ended marker or terminal status line proves the worker touched
+# its session after that boundary. Refuse naming the activity before any
+# mutation; --force archives first and proceeds (caller gates this call).
+teardown_refuse_post_terminal_activity() {
+  local busy_verdict marker m ref_mtime='' f fm
+  [ "$KIND" != secondmate ] || return 0
+  busy_verdict=$(fm_busy_classify "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" 2>/dev/null || true)
+  if [ "${busy_verdict%% *}" = busy ]; then
+    echo "REFUSED: task $ID's pane is still busy after its terminal status ($busy_verdict); leave it running or pass --force after explicit approval to archive and tear down" >&2
+    return 1
+  fi
+  for marker in "$STATE/$ID.turn-ended" "$STATE/$ID".turn-ended.*; do
+    [ -e "$marker" ] || continue
+    m=$(teardown_path_mtime "$marker" || true)
+    [ -n "$m" ] || continue
+    if [ -z "$ref_mtime" ] || [ "$m" -gt "$ref_mtime" ]; then
+      ref_mtime=$m
+    fi
+  done
+  if status_is_terminal_verb "$(last_status_line "$STATE/$ID.status")"; then
+    m=$(teardown_path_mtime "$STATE/$ID.status" || true)
+    if [ -n "$m" ] && { [ -z "$ref_mtime" ] || [ "$m" -gt "$ref_mtime" ]; }; then
+      ref_mtime=$m
+    fi
+  fi
+  [ -n "$ref_mtime" ] || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    fm=$(teardown_path_mtime "$f" || true)
+    [ -n "$fm" ] || continue
+    if [ "$fm" -gt "$ref_mtime" ]; then
+      echo "REFUSED: task $ID's session file $f was modified at $fm, after its terminal status boundary at $ref_mtime; leave it intact or pass --force after explicit approval to archive and tear down" >&2
+      return 1
+    fi
+  done < <(teardown_session_files "$TASK_TMP")
+  return 0
+}
+
+teardown_archive_destination() {  # <base-path> -> never-existing destination path
+  local base=$1 candidate suffix n=1
+  if [ ! -e "$base" ] && [ ! -L "$base" ]; then
+    printf '%s\n' "$base"
+    return 0
+  fi
+  suffix=$(date -u +%Y%m%dT%H%M%SZ)
+  candidate="$base.$suffix"
+  while [ -e "$candidate" ] || [ -L "$candidate" ]; do
+    candidate="$base.$suffix.$n"
+    n=$((n + 1))
+  done
+  printf '%s\n' "$candidate"
+}
+
+teardown_archive_evidence() {  # archive sessions/ and inbox/; fail before any delete
+  local id_data="$DATA/$ID"
+  local session_dirs=() dir dest rel src count=0
+  if [ -n "$TASK_TMP" ] && [ -d "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
+    while IFS= read -r dir; do
+      [ -n "$dir" ] || continue
+      session_dirs+=("$dir")
+    done < <(find "$TASK_TMP" -mindepth 1 -maxdepth 1 -type d \( -name 'sessions' -o -name 'sessions-*' -o -name '*sessions' -o -name '*session' \) 2>/dev/null)
+  fi
+  if [ "${#session_dirs[@]}" -gt 0 ]; then
+    mkdir -p -- "$id_data" || return 1
+    dest=$(teardown_archive_destination "$id_data/sessions") || return 1
+    (umask 077 && mkdir -m 700 -- "$dest") || { echo "error: could not create session archive $dest" >&2; return 1; }
+    chmod 700 "$dest" || return 1
+    for dir in "${session_dirs[@]}"; do
+      cp -Rp -- "$dir/." "$dest/" || { echo "error: could not archive session directory $dir to $dest" >&2; return 1; }
+    done
+    find "$dest" -type d -exec chmod 700 {} + || return 1
+    for dir in "${session_dirs[@]}"; do
+      while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        src="$dir/$rel"
+        [ -f "$src" ] || continue
+        [ -f "$dest/$rel" ] || { echo "error: session archive verification failed: missing $dest/$rel" >&2; return 1; }
+        cmp -s -- "$src" "$dest/$rel" || { echo "error: session archive verification failed: content mismatch for $rel" >&2; return 1; }
+        count=$((count + 1))
+      done < <(cd "$dir" && find . -type f -print | sed 's|^\./||')
+    done
+    echo "archived $count session file(s) to $dest"
+  fi
+  if [ -d "$STATE/$ID.inbox" ] && [ ! -L "$STATE/$ID.inbox" ]; then
+    mkdir -p -- "$id_data" || return 1
+    dest=$(teardown_archive_destination "$id_data/inbox") || return 1
+    (umask 077 && mkdir -m 700 -- "$dest") || { echo "error: could not create inbox archive $dest" >&2; return 1; }
+    chmod 700 "$dest" || return 1
+    cp -Rp -- "$STATE/$ID.inbox/." "$dest/" || { echo "error: could not archive inbox $STATE/$ID.inbox to $dest" >&2; return 1; }
+    find "$dest" -type d -exec chmod 700 {} + || return 1
+    count=0
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      [ -f "$STATE/$ID.inbox/$rel" ] || continue
+      [ -f "$dest/$rel" ] || { echo "error: inbox archive verification failed: missing $dest/$rel" >&2; return 1; }
+      cmp -s -- "$STATE/$ID.inbox/$rel" "$dest/$rel" || { echo "error: inbox archive verification failed: content mismatch for $rel" >&2; return 1; }
+      count=$((count + 1))
+    done < <(cd "$STATE/$ID.inbox" && find . -type f -print | sed 's|^\./||')
+    echo "archived $count inbox message file(s) to $dest"
+  fi
+  return 0
+}
+
+if [ "$FORCE" != "--force" ] && [ "$CLOSE_WINDOW_ONLY" = 0 ]; then
+  teardown_refuse_post_terminal_activity || exit 1
+fi
 
 # The backlog gate (bin/fm-backlog-transition-lib.sh): when it applies, this
 # teardown owns the paired close and records it after stopping task writers and
@@ -3420,6 +3561,10 @@ remove_kimi_turnend_auth "$STATE" "$ID" "$META"
 remove_devin_turnend_auth "$STATE" "$ID" "$META"
 remove_hermes_turnend_auth "$STATE" "$ID" "$META"
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
+# Preserve worker session files and inbox messages under data/<id>/ before the
+# volatile tasktmp and inbox are removed below. Failure to copy and verify
+# aborts teardown before either deletion, leaving the originals intact.
+teardown_archive_evidence || exit 1
 # Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/ and the
 # prepush-guard hooks dir bin/fm-spawn.sh installed for this task) recorded by
 # spawn. The guard's only other presence was the dead endpoint's launch
