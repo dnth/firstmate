@@ -676,20 +676,22 @@ teardown_path_mtime() {  # <path>
   if stat -c %Y "$1" >/dev/null 2>&1; then
     stat -c %Y "$1" 2>/dev/null
   else
-    stat -f %Y "$1" 2>/dev/null
+    stat -f %m "$1" 2>/dev/null
   fi
 }
 
+teardown_session_dirs() {  # <task-tmp>
+  local root=$1
+  [ -n "$root" ] && [ -d "$root" ] && [ ! -L "$root" ] || return 0
+  find "$root" -mindepth 1 -maxdepth 1 -type d \( -name '*sessions' -o -name '*session' \) 2>/dev/null
+}
+
 teardown_session_files() {  # <task-tmp>
-  local root=$1 dir f
-  [ -n "$root" ] && [ -d "$root" ] || return 0
+  local dir
   while IFS= read -r dir; do
     [ -n "$dir" ] || continue
-    while IFS= read -r f; do
-      [ -n "$f" ] || continue
-      printf '%s\n' "$f"
-    done < <(find "$dir" -type f 2>/dev/null)
-  done < <(find "$root" -mindepth 1 -maxdepth 1 -type d \( -name 'sessions' -o -name '*sessions' -o -name '*session' \) 2>/dev/null)
+    find "$dir" -type f 2>/dev/null
+  done < <(teardown_session_dirs "$1")
 }
 
 # Plain teardown must not erase a pane's activity that arrived after the worker
@@ -750,52 +752,40 @@ teardown_archive_destination() {  # <base-path> -> never-existing destination pa
   printf '%s\n' "$candidate"
 }
 
-teardown_archive_evidence() {  # archive sessions/ and inbox/; fail before any delete
-  local id_data="$DATA/$ID"
-  local session_dirs=() dir dest rel src count=0
-  if [ -n "$TASK_TMP" ] && [ -d "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
-    while IFS= read -r dir; do
-      [ -n "$dir" ] || continue
-      session_dirs+=("$dir")
-    done < <(find "$TASK_TMP" -mindepth 1 -maxdepth 1 -type d \( -name 'sessions' -o -name '*sessions' -o -name '*session' \) 2>/dev/null)
-  fi
-  if [ "${#session_dirs[@]}" -gt 0 ]; then
-    mkdir -p -- "$id_data" || return 1
-    dest=$(teardown_archive_destination "$id_data/sessions") || return 1
-    (umask 077 && mkdir -m 700 -- "$dest") || { echo "error: could not create session archive $dest" >&2; return 1; }
-    chmod 700 "$dest" || return 1
-    for dir in "${session_dirs[@]}"; do
-      cp -Rp -- "$dir/." "$dest/" || { echo "error: could not archive session directory $dir to $dest" >&2; return 1; }
-    done
-    find "$dest" -type d -exec chmod 700 {} + || return 1
-    for dir in "${session_dirs[@]}"; do
-      while IFS= read -r rel; do
-        [ -n "$rel" ] || continue
-        src="$dir/$rel"
-        [ -f "$src" ] || continue
-        [ -f "$dest/$rel" ] || { echo "error: session archive verification failed: missing $dest/$rel" >&2; return 1; }
-        cmp -s -- "$src" "$dest/$rel" || { echo "error: session archive verification failed: content mismatch for $rel" >&2; return 1; }
-        count=$((count + 1))
-      done < <(cd "$dir" && find . -type f -print | sed 's|^\./||')
-    done
-    echo "archived $count session file(s) to $dest"
-  fi
-  if [ -d "$STATE/$ID.inbox" ] && [ ! -L "$STATE/$ID.inbox" ]; then
-    mkdir -p -- "$id_data" || return 1
-    dest=$(teardown_archive_destination "$id_data/inbox") || return 1
-    (umask 077 && mkdir -m 700 -- "$dest") || { echo "error: could not create inbox archive $dest" >&2; return 1; }
-    chmod 700 "$dest" || return 1
-    cp -Rp -- "$STATE/$ID.inbox/." "$dest/" || { echo "error: could not archive inbox $STATE/$ID.inbox to $dest" >&2; return 1; }
-    find "$dest" -type d -exec chmod 700 {} + || return 1
-    count=0
+teardown_archive_copy() {  # <label> <dest-base> <src-dir>... ; copy into a fresh 0700 dir, verify
+  local label=$1 base=$2 dest dir rel count=0
+  shift 2
+  mkdir -p -- "$DATA/$ID" || return 1
+  dest=$(teardown_archive_destination "$base") || return 1
+  (umask 077 && mkdir -m 700 -- "$dest") || { echo "error: could not create $label archive $dest" >&2; return 1; }
+  chmod 700 "$dest" || return 1
+  for dir in "$@"; do
+    cp -Rp -- "$dir/." "$dest/" || { echo "error: could not archive $label $dir to $dest" >&2; return 1; }
+  done
+  find "$dest" -type d -exec chmod 700 {} + || return 1
+  for dir in "$@"; do
     while IFS= read -r rel; do
       [ -n "$rel" ] || continue
-      [ -f "$STATE/$ID.inbox/$rel" ] || continue
-      [ -f "$dest/$rel" ] || { echo "error: inbox archive verification failed: missing $dest/$rel" >&2; return 1; }
-      cmp -s -- "$STATE/$ID.inbox/$rel" "$dest/$rel" || { echo "error: inbox archive verification failed: content mismatch for $rel" >&2; return 1; }
+      [ -f "$dir/$rel" ] || continue
+      [ -f "$dest/$rel" ] || { echo "error: $label archive verification failed: missing $dest/$rel" >&2; return 1; }
+      cmp -s -- "$dir/$rel" "$dest/$rel" || { echo "error: $label archive verification failed: content mismatch for $rel" >&2; return 1; }
       count=$((count + 1))
-    done < <(cd "$STATE/$ID.inbox" && find . -type f -print | sed 's|^\./||')
-    echo "archived $count inbox message file(s) to $dest"
+    done < <(cd "$dir" && find . -type f -print | sed 's|^\./||')
+  done
+  echo "archived $count $label file(s) to $dest"
+}
+
+teardown_archive_evidence() {  # archive sessions/ and inbox/; fail before any delete
+  local session_dirs=() dir
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    session_dirs+=("$dir")
+  done < <(teardown_session_dirs "$TASK_TMP")
+  if [ "${#session_dirs[@]}" -gt 0 ]; then
+    teardown_archive_copy session "$DATA/$ID/sessions" "${session_dirs[@]}" || return 1
+  fi
+  if [ -d "$STATE/$ID.inbox" ] && [ ! -L "$STATE/$ID.inbox" ]; then
+    teardown_archive_copy inbox "$DATA/$ID/inbox" "$STATE/$ID.inbox" || return 1
   fi
   return 0
 }

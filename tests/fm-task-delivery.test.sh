@@ -1110,6 +1110,13 @@ test_spawn_enforces_eval_brief_contract() {
   IFS='|' read -r home proj fakebin <<EOF
 $rec
 EOF
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/tmux.calls"\nexit 1\n' "$fakebin" > "$fakebin/tmux"
+  chmod +x "$fakebin/tmux"
+  spawn_eval() {  # <spawn-args...>; clears and then records whether spawn reached the backend
+    rm -f "$fakebin/tmux.calls"
+    run_spawn "$home" "$fakebin" "$@"
+  }
+  reached_backend() { [ -s "$fakebin/tmux.calls" ]; }
   write_eval_brief() {  # <id> <task> <with-contract> [field lines...]
     local id=$1 task=$2 with_contract=$3
     shift 3
@@ -1133,69 +1140,77 @@ EOF
   write_eval_brief eval-missing prod-model-missing 1 \
     'prod_effort=medium' 'prod_source=production env' \
     'judge_model=typesafe/jev-1.13.0' 'judge_effort=high'
-  out=$(run_spawn "$home" "$fakebin" eval-missing "$proj" claude --mode no-mistakes --yolo off)
+  out=$(spawn_eval eval-missing "$proj" claude --mode no-mistakes --yolo off)
   status=$?
   [ "$status" -ne 0 ] || fail "spawn accepted an eval brief missing prod_model"
   assert_contains "$out" "prod_model=" "missing eval field refusal did not name prod_model="
   assert_contains "$out" "missing" "missing eval field refusal did not say the field is missing"
   assert_absent "$home/state/eval-missing.meta" "refused eval brief wrote task metadata"
+  ! reached_backend || fail "a refused eval brief still reached the backend"
 
   write_eval_brief eval-placeholder placeholder-model 1 \
     'prod_model={PROD_MODEL}' 'prod_effort=medium' 'prod_source=production env' \
     'judge_model=typesafe/jev-1.13.0' 'judge_effort=high'
-  out=$(run_spawn "$home" "$fakebin" eval-placeholder "$proj" claude --mode no-mistakes --yolo off)
+  out=$(spawn_eval eval-placeholder "$proj" claude --mode no-mistakes --yolo off)
   status=$?
   [ "$status" -ne 0 ] || fail "spawn accepted an eval brief with a placeholder prod_model"
   assert_contains "$out" "prod_model=" "placeholder eval field refusal did not name prod_model="
   assert_contains "$out" "placeholder" "placeholder eval field refusal did not name the placeholder"
   assert_absent "$home/state/eval-placeholder.meta" "refused placeholder eval brief wrote task metadata"
+  ! reached_backend || fail "a refused eval brief still reached the backend"
 
   write_eval_brief eval-empty empty-judge-effort 1 \
     'prod_model=openai-codex:gpt-6.1-sol' 'prod_effort=medium' 'prod_source=production env' \
     'judge_model=typesafe/jev-1.13.0' 'judge_effort='
-  out=$(run_spawn "$home" "$fakebin" eval-empty "$proj" claude --mode no-mistakes --yolo off)
+  out=$(spawn_eval eval-empty "$proj" claude --mode no-mistakes --yolo off)
   status=$?
   [ "$status" -ne 0 ] || fail "spawn accepted an eval brief with an empty judge_effort"
   assert_contains "$out" "judge_effort=" "empty eval field refusal did not name judge_effort="
   assert_absent "$home/state/eval-empty.meta" "refused empty eval brief wrote task metadata"
+  ! reached_backend || fail "a refused eval brief still reached the backend"
 
   write_eval_brief eval-filled 'Run a benchmark sweep of three models at the production effort.' 1 \
     'prod_model=openai-codex:gpt-6.1-sol' 'prod_effort=medium' 'prod_source=production env' \
     'judge_model=typesafe/jev-1.13.0' 'judge_effort=high'
-  out=$(run_spawn "$home" "$fakebin" eval-filled "$proj" claude --mode no-mistakes --yolo off)
+  out=$(spawn_eval eval-filled "$proj" claude --mode no-mistakes --yolo off)
   status=$?
   [ "$status" -ne 0 ] || fail "filled eval brief unexpectedly launched through the fake tmux stub"
   assert_not_contains "$out" "Eval contract" "filled eval brief was refused by the eval contract gate"
   assert_not_contains "$out" "re-scaffold" "filled eval brief was told to re-scaffold"
+  reached_backend || fail "filled eval brief did not get past the eval gate to the backend"
 
   write_eval_brief eval-unflagged-sweep 'Run an eval sweep across the three checkpoints.' 0
-  out=$(run_spawn "$home" "$fakebin" eval-unflagged-sweep "$proj" claude --mode no-mistakes --yolo off)
+  out=$(spawn_eval eval-unflagged-sweep "$proj" claude --mode no-mistakes --yolo off)
   status=$?
   [ "$status" -ne 0 ] || fail "spawn accepted an unflagged benchmark sweep without an Eval contract"
   assert_contains "$out" "re-scaffold" "unflagged benchmark refusal did not tell the user to re-scaffold"
   assert_contains "$out" "--eval" "unflagged benchmark refusal did not name the --eval scaffold flag"
   assert_absent "$home/state/eval-unflagged-sweep.meta" "refused unflagged eval brief wrote task metadata"
+  ! reached_backend || fail "a refused eval brief still reached the backend"
 
   write_eval_brief eval-unflagged-golden 'Run the golden-set evaluation against the new snapshot.' 0
-  out=$(run_spawn "$home" "$fakebin" eval-unflagged-golden "$proj" claude --scout)
+  out=$(spawn_eval eval-unflagged-golden "$proj" claude --scout)
   status=$?
   [ "$status" -ne 0 ] || fail "scout spawn accepted a golden-set run without an Eval contract"
   assert_contains "$out" "re-scaffold" "unflagged golden-set refusal did not tell the user to re-scaffold"
   assert_contains "$out" "bin/fm-brief.sh --eval" "unflagged golden-set refusal did not name the re-scaffold command"
   assert_absent "$home/state/eval-unflagged-golden.meta" "refused golden-set scout wrote task metadata"
+  ! reached_backend || fail "a refused eval brief still reached the backend"
 
   write_eval_brief eval-ordinary 'Fix the parser crash on empty input.' 0
-  out=$(run_spawn "$home" "$fakebin" eval-ordinary "$proj" claude --mode no-mistakes --yolo off)
+  out=$(spawn_eval eval-ordinary "$proj" claude --mode no-mistakes --yolo off)
   status=$?
   [ "$status" -ne 0 ] || fail "ordinary brief unexpectedly launched through the fake tmux stub"
   assert_not_contains "$out" "Eval contract" "ordinary brief was refused by the eval contract gate"
   assert_not_contains "$out" "re-scaffold" "ordinary brief was told to re-scaffold"
+  reached_backend || fail "ordinary brief did not get past the eval gate to the backend"
 
   for code_bench in 'Add a Go benchmark for the tokenizer hot path.' 'Fix the flaky benchmarks CI job.'; do
     write_eval_brief eval-code-bench "$code_bench" 0
-    out=$(run_spawn "$home" "$fakebin" eval-code-bench "$proj" claude --mode no-mistakes --yolo off)
+    out=$(spawn_eval eval-code-bench "$proj" claude --mode no-mistakes --yolo off)
     assert_not_contains "$out" "Eval contract" "code benchmark brief '$code_bench' was refused by the eval contract gate"
     assert_not_contains "$out" "re-scaffold" "code benchmark brief '$code_bench' was told to re-scaffold"
+    reached_backend || fail "code benchmark brief '$code_bench' did not get past the eval gate to the backend"
     rm -rf "$home/data/eval-code-bench" "$home/state/eval-code-bench".*
   done
 
@@ -1203,11 +1218,12 @@ EOF
     || fail "fm-brief --scout --eval did not scaffold"
   sed -i.bak 's/{TASK}/Inspect the production fixture./' "$home/data/eval-scaffold-scout/brief.md"
   rm -f "$home/data/eval-scaffold-scout/brief.md.bak"
-  out=$(run_spawn "$home" "$fakebin" eval-scaffold-scout "$proj" claude --scout)
+  out=$(spawn_eval eval-scaffold-scout "$proj" claude --scout)
   status=$?
   [ "$status" -ne 0 ] || fail "eval scaffold with placeholder fields was accepted"
   assert_contains "$out" "prod_model=" "eval scaffold placeholder refusal did not name prod_model="
   assert_contains "$out" "placeholder" "eval scaffold placeholder refusal did not name the placeholder"
+  ! reached_backend || fail "a refused eval scaffold scout still reached the backend"
   sed -i.bak \
     -e 's/^prod_model=.*/prod_model=openai-codex:gpt-6.1-sol/' \
     -e 's/^prod_effort=.*/prod_effort=medium/' \
@@ -1216,11 +1232,12 @@ EOF
     -e 's/^judge_effort=.*/judge_effort=high/' \
     "$home/data/eval-scaffold-scout/brief.md"
   rm -f "$home/data/eval-scaffold-scout/brief.md.bak"
-  out=$(run_spawn "$home" "$fakebin" eval-scaffold-scout "$proj" claude --scout)
+  out=$(spawn_eval eval-scaffold-scout "$proj" claude --scout)
   status=$?
   [ "$status" -ne 0 ] || fail "filled eval scaffold scout unexpectedly launched through the fake tmux stub"
   assert_not_contains "$out" "Eval contract" "filled eval scaffold scout was refused by the eval contract gate"
   assert_not_contains "$out" "re-scaffold" "filled eval scaffold scout was told to re-scaffold"
+  reached_backend || fail "filled eval scaffold scout did not get past the eval gate to the backend"
   pass "fm-spawn: eval briefs require filled production/judge fields, and unflagged benchmark briefs refuse"
 }
 
