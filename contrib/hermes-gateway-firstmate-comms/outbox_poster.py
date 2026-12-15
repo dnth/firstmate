@@ -1594,6 +1594,7 @@ def reconcile_decision_posts(
                 disabled=True,
                 selected_option_id=item.get("selected_option_id"),
             )
+            decisions.disable_confirms(item["message_id"], item.get("selected_option_id"))
             (edit or discord_edit)(item["channel_id"], item["message_id"], item["content"], components)
         except DiscordSendError as err:
             if err.outcome != "permanent":

@@ -86,11 +86,12 @@ _attached: weakref.ReferenceType | None = None
 _attach_lock = threading.Lock()
 _item_class = None
 _warned = False
-# Ephemeral confirmation messages created by this process, keyed by message id:
-# {confirm_id, post_id, option, webhook, disabled, selected, expires}. The
-# stored followup webhook can disable another clicker's confirmation message
-# when the post settles, and lets a later Confirm click edit it in place.
+# Ephemeral confirmation messages this process can still edit, keyed by message
+# id: {confirm_id, post_id, option, edit, disabled, selected, expires}. edit
+# redraws the message's view through the newest interaction token that can
+# reach it, so a post's settlement can disable every Confirm still on screen.
 _pending_confirms: dict[str, dict] = {}
+_confirm_loop: asyncio.AbstractEventLoop | None = None
 
 
 def custom_id(key: str, option) -> str:
@@ -319,60 +320,56 @@ def _prune_confirms() -> None:
             _pending_confirms.pop(message_id, None)
 
 
-def _pending_confirm(dest: dict[str, str], click_id: str) -> dict | None:
+def _remember_confirm(message_id: str, confirm: str, post_id: str, option: str, edit) -> dict:
+    global _confirm_loop
     _prune_confirms()
-    entry = _pending_confirms.get(dest.get("message_id") or "")
-    if entry is not None and entry["confirm_id"] == click_id:
-        return entry
-    return None
+    entry = _pending_confirms.get(message_id)
+    if entry is None or entry["confirm_id"] != confirm:
+        entry = {
+            "confirm_id": confirm,
+            "post_id": post_id,
+            "option": option,
+            "disabled": False,
+            "selected": False,
+        }
+        if message_id:
+            _pending_confirms[message_id] = entry
+    entry["edit"] = edit
+    entry["expires"] = time.monotonic() + CONFIRM_WINDOW_SECS
+    _confirm_loop = asyncio.get_running_loop()
+    return entry
 
 
-def _remember_confirm(
-    interaction: object, message: object, confirm: str, post_id: str, option: str
-) -> None:
-    message_id = str(getattr(message, "id", "") or "")
-    if not message_id:
-        return
+async def _disable_pending_confirms(post_id: str, selected_option_id) -> None:
+    """Disable the confirmation views still on screen for a post whose buttons
+    went off, marking the one for the option the post shows as selected."""
     _prune_confirms()
-    _pending_confirms[message_id] = {
-        "confirm_id": confirm,
-        "post_id": post_id,
-        "option": option,
-        "webhook": interaction.followup,
-        "disabled": False,
-        "selected": False,
-        "expires": time.monotonic() + CONFIRM_WINDOW_SECS,
-    }
-
-
-def _sent_target(match, dest: dict[str, str]) -> tuple[str, str | None]:
-    if match is None:
-        return "", None
-    if match["post"]:
-        return match["post"], match["confirm"]
-    if match["option"] == "d":
-        return dest.get("message_id") or "", None
-    return dest.get("message_id") or "", match["option"]
-
-
-async def _disable_pending_confirms(
-    post_id: str, option: str | None, *, exclude: str = ""
-) -> None:
-    """Disable other ephemeral confirmation views for a post that was sent."""
-    _prune_confirms()
-    for message_id, entry in list(_pending_confirms.items()):
-        if message_id == exclude or entry["post_id"] != post_id:
+    for entry in list(_pending_confirms.values()):
+        if entry["post_id"] != post_id:
             continue
-        selected = option is not None and str(entry["option"]) == str(option)
+        selected = selected_option_id is not None and str(entry["option"]) == str(selected_option_id)
         if entry["disabled"] and entry["selected"] == selected:
             continue
         entry["disabled"] = True
         entry["selected"] = selected
         try:
-            view = _confirmation_view(entry["confirm_id"], disabled=True, selected=selected)
-            await entry["webhook"].edit_message(int(message_id), view=view)
+            await entry["edit"](_confirmation_view(entry["confirm_id"], disabled=True, selected=selected))
         except Exception:
             logger.debug("firstmate-comms: could not disable a pending confirmation message")
+
+
+def disable_confirms(post_id, selected_option_id) -> None:
+    """Disable a post's pending confirmation buttons along with the post's own
+    buttons. Safe to call from any thread; never raises."""
+    loop = _confirm_loop
+    if loop is None or loop.is_closed() or not post_id:
+        return
+    try:
+        asyncio.run_coroutine_threadsafe(
+            _disable_pending_confirms(str(post_id), selected_option_id), loop
+        )
+    except Exception:
+        logger.debug("firstmate-comms: could not schedule disabling pending confirmations")
 
 
 def _show_sent_posts() -> None:
@@ -393,41 +390,45 @@ async def respond_to_click(interaction: object, click_id: str) -> None:
     then show the notice. A confirmation click edits its ephemeral message in
     place and disables Confirm once decided; a first click on a high-risk
     option offers the confirmation button. A sent click turns the post's
-    buttons off.
+    buttons, and every pending Confirm for the post, off.
     """
     dest = click_destination(interaction)
     match = _CLICK.fullmatch(str(click_id or ""))
-    pending = _pending_confirm(dest, str(click_id or "")) if match and match["confirm"] else None
-    if pending is not None:
+    if match and match["confirm"]:
         await interaction.response.defer()
+        entry = _remember_confirm(
+            dest.get("message_id") or "",
+            click_id,
+            match["post"],
+            match["confirm"],
+            lambda view: interaction.edit_original_response(view=view),
+        )
+        verdict = await asyncio.to_thread(_click_verdict, dest, click_id)
+        sent = verdict.get("code") == 0 and str(verdict["text"] or "").startswith(SENT_PREFIX)
+        if sent or verdict.get("code") == 4:
+            entry["disabled"] = True
+        view = _confirmation_view(click_id, disabled=entry["disabled"], selected=entry["selected"])
+        await interaction.edit_original_response(content=verdict["text"], view=view)
     else:
         await interaction.response.defer(ephemeral=True, thinking=True)
-    verdict = await asyncio.to_thread(_click_verdict, dest, click_id)
-    text = verdict["text"]
-    code = verdict.get("code")
-    sent = code == 0 and str(text or "").startswith(SENT_PREFIX)
-    if verdict.get("confirm"):
-        view = _confirmation_view(verdict["confirm"])
-        message = await interaction.followup.send(text, ephemeral=True, view=view)
-        confirmed = _CLICK.fullmatch(verdict["confirm"])
-        post_id = confirmed["post"] if confirmed and confirmed["post"] else dest.get("message_id") or ""
-        option = confirmed["confirm"] if confirmed and confirmed["confirm"] else ""
-        _remember_confirm(interaction, message, verdict["confirm"], post_id, option)
-    elif pending is not None:
-        disabled = sent or code == 4
-        selected = sent or (disabled and bool(pending.get("selected")))
-        if disabled:
-            pending["disabled"] = True
-            pending["selected"] = selected
-        view = _confirmation_view(click_id, disabled=disabled, selected=selected)
-        await interaction.edit_original_response(content=text, view=view)
-    else:
-        await interaction.followup.send(text, ephemeral=True)
+        verdict = await asyncio.to_thread(_click_verdict, dest, click_id)
+        sent = verdict.get("code") == 0 and str(verdict["text"] or "").startswith(SENT_PREFIX)
+        if verdict.get("confirm"):
+            view = _confirmation_view(verdict["confirm"])
+            message = await interaction.followup.send(verdict["text"], ephemeral=True, view=view)
+            message_id = str(getattr(message, "id", "") or "")
+            confirmed = _CLICK.fullmatch(verdict["confirm"])
+            followup = interaction.followup
+            _remember_confirm(
+                message_id,
+                verdict["confirm"],
+                confirmed["post"],
+                confirmed["confirm"],
+                lambda view: followup.edit_message(int(message_id), view=view),
+            )
+        else:
+            await interaction.followup.send(verdict["text"], ephemeral=True)
     if sent:
-        post_id, option = _sent_target(match, dest)
-        await _disable_pending_confirms(
-            post_id, option, exclude=dest.get("message_id") if pending is not None else ""
-        )
         await asyncio.to_thread(_show_sent_posts)
 
 

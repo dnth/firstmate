@@ -2295,12 +2295,19 @@ def inbox_count():
     return sum(1 for path in files if json.loads(path.read_text()).get("origin") == "button")
 
 
+async def settle():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
 async def main():
     first = Interaction(880000000000000201, POST)
     await decisions.respond_to_click(first, "fmd:%s:2" % KEY)
     confirm_id = first.followup.sent[0]["components"][0]["components"][0]["custom_id"]
+    decisions._pending_confirms.clear()
     confirm_click = Interaction(880000000000000202, CONFIRM_MESSAGE)
     await decisions.respond_to_click(confirm_click, confirm_id)
+    await settle()
     after_confirm = inbox_count()
     subprocess.run(
         [str(ROOT / "bin" / "fm-send.sh"), "route-fix", "--resolve-key", "pick",
@@ -2319,6 +2326,7 @@ async def main():
     await decisions.respond_to_click(other_prompt, "fmd:%s:2" % KEY2)
     other_choice = Interaction(880000000000000205, POST2)
     await decisions.respond_to_click(other_choice, "fmd:%s:1" % KEY2)
+    await settle()
     print(json.dumps({
         "first_defer": first.response.defer_kwargs,
         "confirm_id": confirm_id,
@@ -2341,11 +2349,11 @@ PY
     and .confirm_id == $confirm
     and .confirm_defer == {}
     and .after_confirm_requests == 1
-    and (.confirm_edit | length == 1)
     and (.confirm_edit[0].content | startswith("Sent: Delete the branch."))
     and .confirm_edit[0].components[0].components[0].disabled == true
-    and .confirm_edit[0].components[0].components[0].style == 3
-    and .confirm_edit[0].components[0].components[0].label == "Confirm ✓"
+    and .confirm_edit[-1].components[0].components[0].disabled == true
+    and .confirm_edit[-1].components[0].components[0].style == 3
+    and .confirm_edit[-1].components[0].components[0].label == "Confirm ✓"
     and .stale_defer == {}
     and .before_stale_requests == .after_stale_requests
     and (.stale_edit | length == 1)
