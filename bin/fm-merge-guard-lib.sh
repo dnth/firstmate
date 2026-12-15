@@ -18,7 +18,8 @@
 #     not record yolo=on (missing or any other value counts as off), a merge
 #     requires a recorded captain decision on that same task whose answer
 #     explicitly approves the merge, or --captain-instruction naming this PR
-#     number or task id. A decision recorded on another task never qualifies.
+#     (#N, PR N, pull/N, merge N, or its URL) or task id; a bare number does
+#     not. A decision recorded on another task never qualifies.
 #     Every approval used is appended to the same durable log as one
 #     fm-merge-approval.v1 JSON line before the merge runs; a record that
 #     cannot be written refuses the merge.
@@ -56,11 +57,14 @@ fm_merge_guard_yolo_is_on() {  # <yolo-value>
   [ "${1:-}" = on ]
 }
 
-# Whether <text> names <task-id> or <pr-number> as a standalone token.
+# Whether <text> names <task-id> as a standalone token or <pr-number> as a PR
+# reference (#N, PR N, PR #N, pull/N as in the PR URL, or merge N). A bare
+# integer such as a date, duration, or version never names the PR.
 fm_merge_guard_names_pr_or_task() {  # <text> <task-id> <pr-number>
   local text=${1:-} id=${2:-} number=${3:-} escaped_id
   [ -n "$text" ] && [ -n "$id" ] && [ -n "$number" ] || return 1
-  if printf '%s\n' "$text" | LC_ALL=C grep -Eq -- "(^|[^0-9])${number}([^0-9]|$)"; then
+  if printf '%s\n' "$text" | LC_ALL=C grep -Eiq -- \
+    "(#|(^|[^a-z0-9])(pr[[:space:]]*|merge[[:space:]]+)#?|pull/)${number}([^0-9]|$)"; then
     return 0
   fi
   escaped_id=$(printf '%s' "$id" | sed 's/[][\\.^$*+?(){}|/]/\\&/g')
@@ -69,7 +73,7 @@ fm_merge_guard_names_pr_or_task() {  # <text> <task-id> <pr-number>
 }
 
 # Whether a recorded decision answer explicitly approves merging this task/PR.
-# A bare merge word, or a merge verb carrying this PR number or task id,
+# A bare merge phrase, or a merge verb with a reference to this PR or task id,
 # qualifies; a negative or unrelated multi-step instruction does not.
 fm_merge_guard_decision_approves_merge() {  # <answer> <task-id> <pr-number>
   local answer=${1:-} id=${2:-} number=${3:-} trimmed lower core
@@ -88,10 +92,6 @@ fm_merge_guard_decision_approves_merge() {  # <answer> <task-id> <pr-number>
       return 0
       ;;
   esac
-  if printf '%s\n' "$core" | LC_ALL=C grep -Eq \
-    "(^|[^a-z])merge (it|now|this|this pr|the pr|pr)[[:space:].!]*$"; then
-    return 0
-  fi
   if printf '%s\n' "$core" | LC_ALL=C grep -Eq \
     "(^|[^a-z])(merge|merges|merged|merging)([^a-z]|$)"; then
     fm_merge_guard_names_pr_or_task "$trimmed" "$id" "$number"

@@ -2592,6 +2592,39 @@ CASES
   pass "with yolo off, an instruction naming the PR number or task id allows the merge and logs the approval"
 }
 
+test_yolo_off_instruction_with_coincidental_number_refuses() {
+  local case_dir rc label pr head url words
+  while IFS='|' read -r label pr head words; do
+    [ -n "$label" ] || continue
+    url="https://github.com/example/repo/pull/$pr"
+    case_dir=$(make_case "yolo-off-coincidental-$label")
+    write_yolo_meta "$case_dir" off
+    mkdir -p "$case_dir/wt"
+    add_gh_mocks "$case_dir" "$head"
+    record_reviewed_head "$case_dir" "$url" "$head"
+    : > "$case_dir/gh-axi.log"
+
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" --captain-instruction "$words" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 1 "$rc" "yolo-off-coincidental-$label: a number that is not a PR reference authorized the merge"
+    assert_grep 'standing merge authority is off' "$case_dir/stderr" \
+      "yolo-off-coincidental-$label: the refusal did not name the yolo posture"
+    assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+      "yolo-off-coincidental-$label: the forge merge ran under a non-naming instruction"
+    assert_absent "$case_dir/$OVERRIDE_LOG" \
+      "yolo-off-coincidental-$label: a refusal wrote an approval record"
+  done <<'CASES'
+year|2026|2026202620262026202620262026202620262026|Captain 2026-12-15: Fix notes, tag, deploy dev
+day|15|1515151515151515151515151515151515151515|Captain 2026-12-15: Fix notes, tag, deploy dev
+duration|40|4040404040404040404040404040404040404040|Captain: Fix notes, tag, deploy dev ~40 min
+CASES
+  pass "with yolo off, a year, day, or duration equal to the PR number does not name the PR"
+}
+
 test_yolo_off_same_task_recorded_decision_merges_and_logs_approval() {
   local case_dir rc head url
   case_dir=$(make_case yolo-off-decision)
@@ -2650,6 +2683,7 @@ test_yolo_off_unrelated_or_wrong_pr_same_task_decision_refuses() {
   done <<'CASES'
 not-merge|Fix notes, tag, deploy dev ~40 min|94|9494949494949494949494949494949494949494
 wrong-pr|Merge PR 999|95|9595959595959595959595959595959595959595
+multi-step-merge-it|Fix notes, tag, deploy dev, merge it|96|9696969696969696969696969696969696969696
 CASES
   pass "with yolo off, a same-task decision that neither approves the merge nor names this PR refuses"
 }
@@ -2665,6 +2699,7 @@ test_accepted_blocked_task_merges_under_recorded_captain_instruction
 test_yolo_off_refuses_without_named_approval
 test_yolo_off_ignores_decision_on_another_task_at_pr1554
 test_yolo_off_instruction_naming_pr_or_task_merges_and_logs_approval
+test_yolo_off_instruction_with_coincidental_number_refuses
 test_yolo_off_same_task_recorded_decision_merges_and_logs_approval
 test_yolo_off_unrelated_or_wrong_pr_same_task_decision_refuses
 test_blank_captain_instruction_is_rejected

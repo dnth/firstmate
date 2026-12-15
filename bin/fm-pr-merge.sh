@@ -60,7 +60,8 @@
 # authority does not cover: a task whose metadata does not record yolo=on
 # (missing or any other value counts as off) unless a recorded captain decision
 # on that same task explicitly approves the merge or --captain-instruction
-# names this PR number or task id; a ship task with any accepted-blocked
+# names this PR (#N, PR N, pull/N, merge N, or its URL; a bare number does
+# not count) or task id; a ship task with any accepted-blocked
 # acceptance criterion; a PR whose head is not the reviewed head; a PR whose
 # reported checks are not all green; and a PR missing a check its base branch
 # requires. A decision recorded on another task never qualifies, and neither
