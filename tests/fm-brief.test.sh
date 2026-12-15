@@ -1547,6 +1547,7 @@ test_eval_scaffold_contract_and_evidence_preservation() {
     "eval ship definition of done omitted the evidence-preservation requirement"
   eval_line=$(grep -n '^Before reporting done, copy the grader script' "$brief" | head -n 1 | cut -d: -f1)
   [ -n "$eval_line" ] || fail "eval ship evidence requirement does not start its own line"
+  # shellcheck disable=SC2016 # Literal backticks must remain unexpanded.
   stop_line=$(grep -n 'Then append `done: PR {url}` to the status file and stop' "$brief" | head -n 1 | cut -d: -f1)
   [ -n "$stop_line" ] || fail "eval ship brief is missing the done-and-stop instruction"
   [ "$eval_line" -lt "$stop_line" ] \
