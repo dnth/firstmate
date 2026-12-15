@@ -142,7 +142,7 @@ Hermes 0.20.x has no plugin hook for Discord component clicks, so the plugin reg
 The plugin finds that adapter through the gateway runner's per-profile adapter registry (`_adapters_for_profile`), the same lookup Hermes uses for multi-profile delivery.
 Decision posts carry buttons only when the current client has the click route registered and its bot user id matches the identity looked up with the posting credential; an unavailable lookup or a credential change that leaves the client on another bot falls back to plain text.
 The outbox watcher re-registers it whenever the gateway reconnects with a new client, and logs one warning naming the Hermes version if a connected gateway cannot take it.
-A click is deferred ephemerally at once, then runs `bin/fm-ext-decision.sh click`, which owns every check and notice and files the request.
+A click is deferred at once, ephemerally or, for a Confirm click, as an in-place edit of its confirmation message, then runs `bin/fm-ext-decision.sh click`, which owns every check and notice and files the request.
 The plugin then edits the post over Discord REST with mentions disabled: right after a sent click, and on a 30-second sweep once Firstmate records the answer.
 The captain can still reply to a plain-text decision.
 [The bot identity regression test](../../tests/fm-ext-bot-identity.test.sh) covers profile isolation, credential replacement and removal, per-profile adapter selection, and the matching-client requirement for buttons.
