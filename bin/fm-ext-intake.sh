@@ -7,7 +7,7 @@
 #     --author <id> --secret-file <path>
 #     (--text-file <path> | --text-file -)
 #     [--platform discord] [--source hermes-gateway] [--no-wake]
-#     [--origin slash|message]
+#     [--origin slash|message] [--invocation-file <path>]
 #     [--reply-to-message-id <id> [--reply-to-request-id <request_id>]
 #      [--reply-to-text-file <path>]]
 #     [--attachment-manifest <path>]
@@ -26,13 +26,17 @@
 # confirmation before any project-changing action.
 #
 # --origin records how the request arrived: "slash" (the default) for a /fm
-# command interaction, "message" for an ordinary Discord message, which is the
-# only kind the gateway can add reactions to. The destination context also
-# carries a topic field with the Discord thread name when bin/fm-ext-topic.sh
-# returns one (the request-text fallback, else the label-plus-time last
-# fallback); otherwise the field is omitted. A topic
+# or skill command interaction, "message" for an ordinary Discord message,
+# which is the only kind the gateway can add reactions to. The destination
+# context also carries a topic field with the Discord thread name when
+# bin/fm-ext-topic.sh returns one (the request-text fallback, else the
+# label-plus-time last fallback); otherwise the field is omitted. A topic
 # context also carries request_text, the request's own text, so the poster can
 # re-derive the name at validate time instead of trusting the stored string.
+# --invocation-file (slash origin only) holds the slash command exactly as the
+# captain invoked it, such as "/retro <text>"; a topic context records it as
+# invocation, which the poster shows as the post its topic thread starts on,
+# because an interaction leaves no message of its own in the channel.
 # --reply-to-message-id marks a request that answers one of Firstmate's own
 # posted Discord messages: the
 # inbox record then carries reply_to {message_id, request_id, text}, with that
@@ -114,7 +118,7 @@ usage: fm-ext-intake.sh --request-id discord:<guild>:<channel>:<thread>:<message
          --author <id> --secret-file <path>
          (--text-file <path> | --text-file -)
          [--platform discord] [--source hermes-gateway] [--no-wake]
-         [--origin slash|message]
+         [--origin slash|message] [--invocation-file <path>]
          [--reply-to-message-id <id> [--reply-to-request-id <request_id>]
           [--reply-to-text-file <path>]]
          [--attachment-manifest <path>]
@@ -150,6 +154,7 @@ DECISION_FILE=
 THREAD_NAME=
 PROJECT=
 HISTORY_FILE=
+INVOCATION_FILE=
 CHECK_ONLY=0
 # Longest replied-to text kept in a request's reply_to context, in characters.
 REPLY_TEXT_MAX=1000
@@ -181,6 +186,7 @@ while [ "$#" -gt 0 ]; do
     --thread-name) shift; THREAD_NAME=${1:-} ;;
     --project) shift; PROJECT=${1:-} ;;
     --history-file) shift; HISTORY_FILE=${1:-} ;;
+    --invocation-file) shift; INVOCATION_FILE=${1:-} ;;
     --check-only) CHECK_ONLY=1 ;;
     --help|-h) help; exit 0 ;;
     *) die "unknown argument '$1'" ;;
@@ -214,6 +220,9 @@ if [ "$ORIGIN" = button ]; then
     || die "a decision-button click cannot carry reply-to context or attachments"
 elif [ -n "$DECISION_FILE" ]; then
   die "--decision-file needs --origin button"
+fi
+if [ -n "$INVOCATION_FILE" ] && [ "$ORIGIN" != slash ]; then
+  die "--invocation-file needs --origin slash"
 fi
 if [ -n "$REPLY_MESSAGE_ID" ]; then
   case "$REPLY_MESSAGE_ID" in
@@ -275,6 +284,13 @@ if [ -n "$REPLY_TEXT_FILE" ]; then
   [ -f "$REPLY_TEXT_FILE" ] && [ ! -L "$REPLY_TEXT_FILE" ] \
     || die "reply-to text file not found: $REPLY_TEXT_FILE"
   REPLY_TEXT=$(cat -- "$REPLY_TEXT_FILE")
+fi
+
+INVOCATION=
+if [ -n "$INVOCATION_FILE" ]; then
+  [ -f "$INVOCATION_FILE" ] && [ ! -L "$INVOCATION_FILE" ] \
+    || die "invocation file not found: $INVOCATION_FILE"
+  INVOCATION=$(cat -- "$INVOCATION_FILE")
 fi
 
 DECISION_JSON=null
@@ -449,6 +465,7 @@ CONTEXT_JSON=$(jq -cn \
   --arg origin "$ORIGIN" \
   --arg topic "$TOPIC" \
   --arg request_text "$TEXT" \
+  --arg invocation "$INVOCATION" \
   --arg thread_name "$THREAD_NAME" \
   --arg project "$PROJECT" \
   --argjson history "$HISTORY_SUMMARY_JSON" \
@@ -458,6 +475,7 @@ CONTEXT_JSON=$(jq -cn \
     message_id:$message_id, author:$author, authority:$authority,
     origin:$origin, recorded_at:$recorded_at}
    + if $topic == "" then {} else {topic:$topic, request_text:$request_text} end
+   + if $topic == "" or $invocation == "" then {} else {invocation:$invocation} end
    + if $thread_name == "" then {} else {thread_name:$thread_name} end
    + if $project == "" then {} else {project:$project} end
    + if $history == null then {} else {history:($history | {status, count})} end') \

@@ -16,11 +16,11 @@
 # Naming, in priority order: Firstmate's title, the request-text fallback, the
 # label-plus-time last fallback. Admission and authority stay owned by
 # bin/fm-ext-intake.sh; docs/configuration.md owns the contract.
-# Only top-level message requests in config/ext-channel receive a name, plus
-# threads bin/fm-ext-open.sh opens there (origin open), whose name is
-# Firstmate's title: an open has no request text, so unusable titles print
-# nothing rather than falling back.
-# Slash requests, existing threads, and other channels print nothing.
+# Only top-level requests in config/ext-channel receive a name - ordinary
+# messages and slash commands alike - plus threads bin/fm-ext-open.sh opens
+# there (origin open), whose name is Firstmate's title: an open has no request
+# text, so unusable titles print nothing rather than falling back.
+# Existing threads and other channels print nothing.
 # --message-id supplies the Discord snowflake containing the message timestamp.
 # --title-file carries Firstmate's "<Project> · <topic>" title: one line, at
 # most 60 characters, screened like reply text. Over-long, multi-line, or
@@ -30,8 +30,9 @@
 # whitespace collapsed, control characters dropped, cut to at most 90
 # characters ending in … when cut, preferring a word boundary but splitting
 # a first token that exceeds the limit. The thread sits on the
-# captain's own message, so the fallback shows nothing its audience cannot
-# already read. An empty-after-cleaning request falls back to the label-plus-
+# captain's own message, or on the post that shows his slash command, so the
+# fallback shows nothing its audience cannot already read. An
+# empty-after-cleaning request falls back to the label-plus-
 # time name: one fixed public label (Aceh, InfoConnect, Firstmate, Question,
 # or Firstmate request) plus the source message's MYT time as HH:MM.
 # --validate-name checks --stored-file's name against the same priority order
@@ -100,7 +101,7 @@ if [ "$CHECK_TITLE" = 0 ]; then
 
   # A request that already arrived inside a thread stays in that thread: there is
   # nothing to name, so print nothing and succeed.
-  if [ "$ORIGIN" = slash ] || [ "$THREAD_ID" != "$CHANNEL_ID" ]; then
+  if [ "$THREAD_ID" != "$CHANNEL_ID" ]; then
     exit 0
   fi
 

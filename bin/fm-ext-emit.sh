@@ -26,10 +26,11 @@
 # REQUIRED THREAD FLAGS. A reply that may create its request's topic thread
 # must pass --thread-title, and every answer or final must pass an explicit
 # --thread-state needs-you|done|none; each is refused otherwise. A reply may
-# create the thread when its context is a top-level message (origin message,
-# thread id equal to channel id) in the dedicated channel and the request has
-# no recorded topic thread yet: the gateway poster's ensure_topic_thread
-# conditions. An ack or followup may omit --thread-state.
+# create the thread when its context is a top-level request (thread id equal
+# to channel id) in the dedicated channel - an ordinary message, or a slash
+# command whose context recorded a topic - and the request has no recorded
+# topic thread yet: the gateway poster's ensure_topic_thread conditions. An
+# ack or followup may omit --thread-state.
 #
 # --thread-title names the request's topic thread ("<Project> · <topic>", one
 # line, at most 60 characters, screened like reply text) on the reply that
@@ -337,7 +338,8 @@ case "$ORIGIN" in
 esac
 [ -n "$GUILD" ] && [ -n "$CHANNEL" ] && [ -n "$THREAD" ] && [ -n "$MESSAGE" ] \
   || die "destination context is incomplete"
-if [ -z "$THREAD_TITLE" ] && [ "$ORIGIN" = message ] && [ "$THREAD" = "$CHANNEL" ] \
+if [ -z "$THREAD_TITLE" ] && [ "$THREAD" = "$CHANNEL" ] \
+  && { [ "$ORIGIN" = message ] || { [ "$ORIGIN" = slash ] && jq -e '.topic | type == "string" and . != ""' "$CTX" >/dev/null 2>&1; }; } \
   && ! jq -e --arg rid "$REQUEST_ID" \
     '.request_id == $rid and (.topic_thread_id | type == "string" and test("^[0-9]+$"))' \
     "$OUTBOX/$SLUG.thread.json" >/dev/null 2>&1 \

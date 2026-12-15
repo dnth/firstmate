@@ -1318,6 +1318,50 @@ PY
   pass "/<skill> text files the same inbox request as /fm /<skill> text, under the same allowlist"
 }
 
+# --- a top-level slash command records the command as invoked -----------------
+#
+# A slash interaction leaves no message in the channel, so the poster shows the
+# command itself; the intake must hand it over exactly as the captain invoked
+# it, for /fm and for a skill command alike.
+
+test_top_level_slash_commands_record_their_invocation() {
+  local home out
+  home="$TMP_ROOT/slash-invocation"
+  setup_home "$home"
+  printf '%s\n' "$CHANNEL" > "$home/config/ext-channel"
+  out=$(plugin_env "$home" <<'PY'
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, os.environ["FM_EVENTS_DIR"])
+from unittest.mock import Mock
+import fmevents, intake, skill_commands
+os.environ["FM_HOME"] = sys.argv[1]
+os.environ["FM_ROOT_OVERRIDE"] = sys.argv[2]
+ctx = Mock()
+skill_commands.register_skill_commands(ctx)
+handler = {c.args[0]: c.kwargs["handler"] for c in ctx.register_command.call_args_list}["bearings"]
+for msgid, text, args, run in [
+        ("741111111111111111", "/bearings lavish please", "lavish please", handler),
+        ("742222222222222222", "/fm ship the login fix", "ship the login fix", intake.handle_fm_command),
+        ("743333333333333333", "/fm /bearings lavish", "/bearings lavish", intake.handle_fm_command)]:
+    intake.pre_gateway_dispatch_hook(fmevents.slash(msgid, text))
+    print(run(args))
+for path in sorted((Path(sys.argv[1]) / "state" / "ext-context").glob("*.json")):
+    record = json.loads(path.read_text())
+    if "message_id" in record:  # skip the one-wake offer markers
+        print("context %s invocation=%r" % (record["message_id"], record.get("invocation")))
+PY
+  ) || fail "slash invocation intake failed: $out"
+  assert_equals "$(grep -c '^Aye, captain - Firstmate has it.$' <<<"$out")" 3 "every top-level command must be admitted"
+  assert_contains "$out" "context 741111111111111111 invocation='/bearings lavish please'" \
+    "a skill command must record itself as invoked"
+  assert_contains "$out" "context 742222222222222222 invocation='/fm ship the login fix'" \
+    "/fm must record itself as invoked, not only its order"
+  assert_contains "$out" "context 743333333333333333 invocation='/fm /bearings lavish'" \
+    "/fm naming a skill must record the whole command as invoked"
+  pass "a top-level slash command records the command exactly as invoked"
+}
+
 test_attachment_injection_never_becomes_trusted_text
 
 
@@ -1325,6 +1369,7 @@ test_attachment_only_empty_raw_stays_empty_end_to_end
 test_profile_cache_home_admits_the_profile_cache
 test_skill_commands_come_from_user_invocable_frontmatter
 test_skill_command_files_the_same_request_as_fm
+test_top_level_slash_commands_record_their_invocation
 test_skill_commands_past_discords_cap_are_logged
 test_hermes_dispatches_a_shared_skill_name_to_firstmate
 test_gateway_records_its_systemd_unit
