@@ -350,12 +350,13 @@ async def _disable_pending_confirms(post_id: str, selected_option_id) -> None:
         selected = selected_option_id is not None and str(entry["option"]) == str(selected_option_id)
         if entry["disabled"] and entry["selected"] == selected:
             continue
-        entry["disabled"] = True
-        entry["selected"] = selected
         try:
             await entry["edit"](_confirmation_view(entry["confirm_id"], disabled=True, selected=selected))
         except Exception:
             logger.debug("firstmate-comms: could not disable a pending confirmation message")
+            continue
+        entry["disabled"] = True
+        entry["selected"] = selected
 
 
 def disable_confirms(post_id, selected_option_id) -> None:
@@ -405,10 +406,12 @@ async def respond_to_click(interaction: object, click_id: str) -> None:
         )
         verdict = await asyncio.to_thread(_click_verdict, dest, click_id)
         sent = verdict.get("code") == 0 and str(verdict["text"] or "").startswith(SENT_PREFIX)
-        if sent or verdict.get("code") == 4:
-            entry["disabled"] = True
-        view = _confirmation_view(click_id, disabled=entry["disabled"], selected=entry["selected"])
+        disabled = entry["disabled"] or sent or verdict.get("code") == 4
+        selected = disabled and entry["selected"]
+        view = _confirmation_view(click_id, disabled=disabled, selected=selected)
         await interaction.edit_original_response(content=verdict["text"], view=view)
+        entry["disabled"] = disabled
+        entry["selected"] = selected
     else:
         await interaction.response.defer(ephemeral=True, thinking=True)
         verdict = await asyncio.to_thread(_click_verdict, dest, click_id)
