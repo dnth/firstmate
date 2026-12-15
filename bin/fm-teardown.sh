@@ -53,9 +53,9 @@
 # scouts included. A destination that already exists is never overwritten: the
 # archive lands under a timestamped sibling instead.
 # Plain (non---force) teardown additionally refuses before touching anything
-# when the pane is busy or a worker session file was modified after the newest
-# turn-ended marker or terminal status line, naming the activity and leaving the
-# pane, tasktmp, and records intact. --force still archives first and proceeds.
+# when a worker session file was modified after the newest turn-ended marker or
+# terminal status line, naming the activity and leaving the pane, tasktmp, and
+# records intact. --force still archives first and proceeds.
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared
@@ -694,22 +694,16 @@ teardown_session_files() {  # <task-tmp>
   done < <(teardown_session_dirs "$1")
 }
 
-# Plain teardown must not erase a pane's activity that arrived after the worker
-# reported a terminal status. The semantic busy verdict is authoritative for a
-# live pane; separately, a harness session file whose mtime is newer than the
-# newest turn-ended marker or terminal status line proves the worker touched
-# its session after that boundary. A gone endpoint is dead, never busy, so a
-# stale busy record left by a crashed pane does not block teardown. Refuse
-# naming the activity before any
-# mutation; --force archives first and proceeds (caller gates this call).
+# Plain teardown must not erase activity that arrived after the worker
+# reported a terminal status: a harness session file whose mtime is newer than
+# the newest turn-ended marker or terminal status line proves the worker
+# touched its session after that boundary. The check reads only local files, so
+# it makes no backend call and never blocks a task without session files.
+# Refuse naming the activity before any mutation; --force archives first and
+# proceeds (caller gates this call).
 teardown_refuse_post_terminal_activity() {
-  local busy_verdict marker m ref_mtime='' f fm
+  local marker m ref_mtime='' f fm
   [ "$KIND" != secondmate ] || return 0
-  busy_verdict=$(fm_busy_classify_live "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" 2>/dev/null || true)
-  if [ "${busy_verdict%% *}" = busy ]; then
-    echo "REFUSED: task $ID's pane is still busy ($busy_verdict); leave it running or pass --force after explicit approval to archive and tear down" >&2
-    return 1
-  fi
   for marker in "$STATE/$ID.turn-ended" "$STATE/$ID".turn-ended.*; do
     [ -e "$marker" ] || continue
     m=$(teardown_path_mtime "$marker" || true)

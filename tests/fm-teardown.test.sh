@@ -4705,8 +4705,8 @@ SH
   pass "teardown archives and verifies session files and inbox before deleting, for ships and scouts"
 }
 
-# Plain teardown refuses when a worker session file or the pane shows activity
-# after the terminal status boundary; --force archives first and then proceeds.
+# Plain teardown refuses when a worker session file shows activity after the
+# terminal status boundary; --force archives first and then proceeds.
 test_teardown_refuses_post_terminal_activity_and_force_archives() {
   local case_dir rc session
   case_dir=$(make_case teardown-activity-refusal)
@@ -4761,34 +4761,8 @@ SH
   assert_absent "$case_dir/tasktmp" "--force left tasktmp behind"
   assert_absent "$case_dir/state/task-x1.inbox" "--force left the inbox behind"
 
-  # A provably busy pane refuses plain teardown the same way.
-  case_dir=$(make_case teardown-busy-refusal)
-  write_meta "$case_dir" local-only ship
-  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
-  printf 'harness=claude\n' >> "$case_dir/state/task-x1.meta"
-  wt_commit "$case_dir" "landed work"
-  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
-  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
-  : > "$case_dir/state/task-x1.turn-ended"
-  printf 'gen-busy-1\n' > "$case_dir/state/task-x1.busy-gen"
-  printf 'v1 gen=gen-busy-1 seq=1 state=busy source=claude-hook event=agent_start ts=1\n' \
-    > "$case_dir/state/task-x1.busy-state"
-  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
-  printf 'session\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
-  printf 'msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
-  set +e
-  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-  expect_code 1 "$rc" "teardown-busy-refusal: a busy pane must refuse plain teardown"
-  assert_grep 'REFUSED' "$case_dir/stderr" "busy refusal did not print REFUSED"
-  assert_grep 'busy' "$case_dir/stderr" "busy refusal did not name the busy pane activity"
-  assert_present "$case_dir/state/task-x1.meta" "busy refusal dropped the task record"
-  assert_present "$case_dir/tasktmp/omp-sessions/s.jsonl" "busy refusal removed the session file"
-  assert_present "$case_dir/state/task-x1.inbox/001.msg" "busy refusal removed the inbox"
-
-  # A gone pane is dead, never busy: a stale busy record left by a crash does
-  # not block plain teardown.
+  # Without a session file newer than the terminal boundary, plain teardown
+  # proceeds: a busy record (e.g. left by a crashed pane) does not block it.
   case_dir=$(make_case teardown-dead-busy)
   write_meta "$case_dir" local-only ship
   printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
@@ -4802,6 +4776,8 @@ SH
     > "$case_dir/state/task-x1.busy-state"
   mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
   printf 'session\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  touch -t 202601010000 "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  touch -t 202601010005 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
   printf 'msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
   cat > "$case_dir/fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
@@ -4813,13 +4789,13 @@ SH
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  if grep -q 'still busy' "$case_dir/stderr"; then
-    fail "teardown-dead-busy: a gone pane with a stale busy record was refused as busy: $(cat "$case_dir/stderr")"
+  if grep -q 'REFUSED' "$case_dir/stderr"; then
+    fail "teardown-dead-busy: a stale busy record was refused as busy: $(cat "$case_dir/stderr")"
   fi
-  expect_code 0 "$rc" "teardown-dead-busy: plain teardown of a gone pane should proceed: $(cat "$case_dir/stderr")"
+  expect_code 0 "$rc" "teardown-dead-busy: plain teardown without post-terminal session activity should proceed: $(cat "$case_dir/stderr")"
   assert_present "$case_dir/data/task-x1/sessions/s.jsonl" "teardown-dead-busy: session file was not archived"
   assert_present "$case_dir/data/task-x1/inbox/001.msg" "teardown-dead-busy: inbox was not archived"
-  pass "teardown refuses post-terminal session or pane activity, and --force archives first then proceeds"
+  pass "teardown refuses post-terminal session activity, and --force archives first then proceeds"
 }
 
 test_ordinary_teardown_still_retires_its_own_poll_and_refuses_an_unsafe_one
