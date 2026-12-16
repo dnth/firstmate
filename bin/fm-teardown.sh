@@ -672,24 +672,24 @@ fi
 MODE=$(grep '^mode=' "$META" | cut -d= -f2- || true)
 [ -n "$MODE" ] || MODE=no-mistakes
 
-teardown_path_mtime() {  # <path>
-  if stat -c %Y "$1" >/dev/null 2>&1; then
-    stat -c %Y "$1" 2>/dev/null
-  else
-    stat -f %Y "$1" 2>/dev/null
-  fi
+if [ "$(uname)" = Darwin ]; then
+  teardown_path_mtime() { stat -f %m "$1" 2>/dev/null; }
+else
+  teardown_path_mtime() { stat -c %Y "$1" 2>/dev/null; }
+fi
+
+teardown_session_dirs() {  # <task-tmp>
+  local root=$1
+  [ -n "$root" ] && [ -d "$root" ] && [ ! -L "$root" ] || return 0
+  find "$root" -mindepth 1 -maxdepth 1 -type d \( -name 'sessions' -o -name 'sessions-*' -o -name '*sessions' \) 2>/dev/null
 }
 
 teardown_session_files() {  # <task-tmp>
-  local root=$1 dir f
-  [ -n "$root" ] && [ -d "$root" ] || return 0
+  local dir
   while IFS= read -r dir; do
     [ -n "$dir" ] || continue
-    while IFS= read -r f; do
-      [ -n "$f" ] || continue
-      printf '%s\n' "$f"
-    done < <(find "$dir" -type f 2>/dev/null)
-  done < <(find "$root" -mindepth 1 -maxdepth 1 -type d \( -name 'sessions' -o -name 'sessions-*' -o -name '*sessions' -o -name '*session' \) 2>/dev/null)
+    find "$dir" -type f 2>/dev/null
+  done < <(teardown_session_dirs "$1")
 }
 
 # Plain teardown must not erase a pane's activity that arrived after the worker
@@ -701,7 +701,7 @@ teardown_session_files() {  # <task-tmp>
 teardown_refuse_post_terminal_activity() {
   local busy_verdict marker m ref_mtime='' f fm
   [ "$KIND" != secondmate ] || return 0
-  busy_verdict=$(fm_busy_classify "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" 2>/dev/null || true)
+  busy_verdict=$(fm_busy_classify_live "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" "fm-$ID" 2>/dev/null || true)
   if [ "${busy_verdict%% *}" = busy ]; then
     echo "REFUSED: task $ID's pane is still busy after its terminal status ($busy_verdict); leave it running or pass --force after explicit approval to archive and tear down" >&2
     return 1
@@ -751,25 +751,24 @@ teardown_archive_destination() {  # <base-path> -> never-existing destination pa
 teardown_archive_evidence() {  # archive sessions/ and inbox/; fail before any delete
   local id_data="$DATA/$ID"
   local session_dirs=() dir dest rel src count=0
-  if [ -n "$TASK_TMP" ] && [ -d "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
-    while IFS= read -r dir; do
-      [ -n "$dir" ] || continue
-      session_dirs+=("$dir")
-    done < <(find "$TASK_TMP" -mindepth 1 -maxdepth 1 -type d \( -name 'sessions' -o -name 'sessions-*' -o -name '*sessions' -o -name '*session' \) 2>/dev/null)
-  fi
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    session_dirs+=("$dir")
+  done < <(teardown_session_dirs "$TASK_TMP")
   if [ "${#session_dirs[@]}" -gt 0 ]; then
     mkdir -p -- "$id_data" || return 1
     dest=$(teardown_archive_destination "$id_data/sessions") || return 1
     (umask 077 && mkdir -m 700 -- "$dest") || { echo "error: could not create session archive $dest" >&2; return 1; }
     chmod 700 "$dest" || return 1
     for dir in "${session_dirs[@]}"; do
-      cp -Rp -- "$dir/." "$dest/" || { echo "error: could not archive session directory $dir to $dest" >&2; return 1; }
+      cp -Rp -- "$dir" "$dest/" || { echo "error: could not archive session directory $dir to $dest" >&2; return 1; }
     done
     find "$dest" -type d -exec chmod 700 {} + || return 1
     for dir in "${session_dirs[@]}"; do
       while IFS= read -r rel; do
         [ -n "$rel" ] || continue
         src="$dir/$rel"
+        rel="${dir##*/}/$rel"
         [ -f "$src" ] || continue
         [ -f "$dest/$rel" ] || { echo "error: session archive verification failed: missing $dest/$rel" >&2; return 1; }
         cmp -s -- "$src" "$dest/$rel" || { echo "error: session archive verification failed: content mismatch for $rel" >&2; return 1; }
@@ -3356,6 +3355,14 @@ else
   esac
 fi
 
+# Preserve worker session files and inbox messages under data/<id>/ before any
+# destructive step: the pane close, worktree return, secondmate removal, and
+# backlog close marker below, and the tasktmp and inbox deletions after them.
+# Failure to copy and verify aborts with the task fully intact.
+if [ "$CLOSE_WINDOW_ONLY" = 0 ]; then
+  teardown_archive_evidence || exit 1
+fi
+
 # A Herdr close may reposition shared workspace order, so the whole
 # destructive sequence below (worktree return, pane close, record removal)
 # runs under the named-session presentation lock, acquired BEFORE anything is
@@ -3561,10 +3568,6 @@ remove_kimi_turnend_auth "$STATE" "$ID" "$META"
 remove_devin_turnend_auth "$STATE" "$ID" "$META"
 remove_hermes_turnend_auth "$STATE" "$ID" "$META"
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
-# Preserve worker session files and inbox messages under data/<id>/ before the
-# volatile tasktmp and inbox are removed below. Failure to copy and verify
-# aborts teardown before either deletion, leaving the originals intact.
-teardown_archive_evidence || exit 1
 # Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/ and the
 # prepush-guard hooks dir bin/fm-spawn.sh installed for this task) recorded by
 # spawn. The guard's only other presence was the dead endpoint's launch
