@@ -711,11 +711,6 @@ teardown_refuse_post_terminal_activity() {
   # supervision pane is routinely busy, so this refusal would block legitimate
   # retirement and push operators to --force.
   [ "$KIND" != secondmate ] || return 0
-  busy_verdict=$(fm_busy_classify_live "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" "fm-$ID" 2>/dev/null || true)
-  if [ "${busy_verdict%% *}" = busy ]; then
-    echo "REFUSED: task $ID's pane is still busy after its terminal status ($busy_verdict); leave it running or pass --force after explicit approval to archive and tear down" >&2
-    return 1
-  fi
   for marker in "$STATE/$ID.turn-ended" "$STATE/$ID".turn-ended.*; do
     [ -e "$marker" ] || continue
     m=$(teardown_path_mtime "$marker" || true)
@@ -730,7 +725,14 @@ teardown_refuse_post_terminal_activity() {
       ref_mtime=$m
     fi
   fi
+  # No terminal boundary means no post-terminal activity to protect; skip the
+  # live probe so a fresh task's launch turn does not block teardown.
   [ -n "$ref_mtime" ] || return 0
+  busy_verdict=$(fm_busy_classify_live "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" "fm-$ID" 2>/dev/null || true)
+  if [ "${busy_verdict%% *}" = busy ]; then
+    echo "REFUSED: task $ID's pane is still busy after its terminal status ($busy_verdict); leave it running or pass --force after explicit approval to archive and tear down" >&2
+    return 1
+  fi
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     fm=$(teardown_path_mtime "$f" || true)
