@@ -764,11 +764,25 @@ teardown_archive_root() {  # <base-path> <kind> -> created never-existing archiv
   printf '%s\n' "$dest"
 }
 
-teardown_archive_tree() {  # <src-dir> <dest-dir> <kind>
-  local src=$1 dest=$2 kind=$3 rel
+# strict: every source file must equal its copy; guards the deletions.
+# snapshot: every copied file must equal the same-length prefix of its source,
+# so a live worker appending or adding files after the copy does not fail it.
+teardown_archive_tree() {  # <src-dir> <dest-dir> <kind> <strict|snapshot>
+  local src=$1 dest=$2 kind=$3 mode=$4 rel size
   mkdir -p -- "$dest" || { echo "error: could not create $kind archive $dest" >&2; return 1; }
   cp -Rpf -- "$src/." "$dest/" || { echo "error: could not archive $kind directory $src to $dest" >&2; return 1; }
   find "$dest" -type d -exec chmod 700 {} + || return 1
+  if [ "$mode" = snapshot ]; then
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      [ -f "$src/$rel" ] || continue
+      size=$(wc -c < "$dest/$rel") || return 1
+      head -c "$size" -- "$src/$rel" | cmp -s - "$dest/$rel" \
+        || { echo "error: $kind archive verification failed: content mismatch for $src/$rel" >&2; return 1; }
+      TEARDOWN_ARCHIVE_COUNT=$((TEARDOWN_ARCHIVE_COUNT + 1))
+    done < <(cd "$dest" && find . -type f -print | sed 's|^\./||')
+    return 0
+  fi
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     [ -f "$src/$rel" ] || continue
@@ -781,8 +795,8 @@ teardown_archive_tree() {  # <src-dir> <dest-dir> <kind>
 # Copy and verify sessions/ and inbox/ into data/<id>/. Re-running syncs into
 # the same archive roots chosen by the first run, so writes made after the
 # first snapshot are captured before the originals are deleted.
-teardown_archive_evidence() {
-  local session_dirs=() dir
+teardown_archive_evidence() {  # <strict|snapshot>
+  local mode=$1 session_dirs=() dir
   while IFS= read -r dir; do
     [ -n "$dir" ] || continue
     session_dirs+=("$dir")
@@ -793,7 +807,7 @@ teardown_archive_evidence() {
     fi
     TEARDOWN_ARCHIVE_COUNT=0
     for dir in "${session_dirs[@]}"; do
-      teardown_archive_tree "$dir" "$TEARDOWN_SESSION_ARCHIVE/${dir##*/}" session || return 1
+      teardown_archive_tree "$dir" "$TEARDOWN_SESSION_ARCHIVE/${dir##*/}" session "$mode" || return 1
     done
     echo "archived $TEARDOWN_ARCHIVE_COUNT session file(s) to $TEARDOWN_SESSION_ARCHIVE"
   fi
@@ -802,7 +816,7 @@ teardown_archive_evidence() {
       TEARDOWN_INBOX_ARCHIVE=$(teardown_archive_root "$DATA/$ID/inbox" inbox) || return 1
     fi
     TEARDOWN_ARCHIVE_COUNT=0
-    teardown_archive_tree "$STATE/$ID.inbox" "$TEARDOWN_INBOX_ARCHIVE" inbox || return 1
+    teardown_archive_tree "$STATE/$ID.inbox" "$TEARDOWN_INBOX_ARCHIVE" inbox "$mode" || return 1
     echo "archived $TEARDOWN_ARCHIVE_COUNT inbox message file(s) to $TEARDOWN_INBOX_ARCHIVE"
   fi
   return 0
@@ -3371,7 +3385,7 @@ fi
 # backlog close marker below, and the tasktmp and inbox deletions after them.
 # Failure to copy and verify aborts with the task fully intact.
 if [ "$CLOSE_WINDOW_ONLY" = 0 ]; then
-  teardown_archive_evidence || exit 1
+  teardown_archive_evidence snapshot || exit 1
 fi
 
 # A Herdr close may reposition shared workspace order, so the whole
@@ -3586,9 +3600,9 @@ fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # lease. Read before the state-file rm below; empty (pre-fix tasks without
 # tasktmp=) is a no-op.
 TEARDOWN_EVIDENCE_RETAINED=0
-if ! teardown_archive_evidence; then
+if ! teardown_archive_evidence strict; then
   TEARDOWN_EVIDENCE_RETAINED=1
-  echo "WARNING: final evidence archive for $ID failed; leaving ${TASK_TMP:-<no tasktmp>} and $STATE/$ID.inbox in place" >&2
+  echo "WARNING: final evidence archive for $ID failed; originals left in place: tasktmp=${TASK_TMP:-<none>} inbox=$STATE/$ID.inbox; archive: sessions=${TEARDOWN_SESSION_ARCHIVE:-<none>} inbox=${TEARDOWN_INBOX_ARCHIVE:-<none>}; finish the copy by hand" >&2
 fi
 if [ "$TEARDOWN_EVIDENCE_RETAINED" = 0 ] && [ -n "$TASK_TMP" ]; then
   rm -rf "$TASK_TMP"

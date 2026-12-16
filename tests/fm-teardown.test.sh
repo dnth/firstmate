@@ -4846,6 +4846,45 @@ SH
   assert_absent "$case_dir/tasktmp" "late-writes teardown left tasktmp behind"
   assert_absent "$case_dir/state/task-x1.inbox" "late-writes teardown left the inbox behind"
 
+  # A --force teardown of a worker still appending to its session file while
+  # the first snapshot is copied neither aborts nor loses the appended bytes.
+  case_dir=$(make_case teardown-archive-live-append)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  printf 'turn one\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf 'first msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf '%q "$@" || exit $?\n' "$(command -v cp)"
+    cat <<'SH'
+case "$*" in
+  *omp-sessions/.*)
+    if [ ! -e "$FM_FAKE_APPEND_ONCE" ]; then
+      : > "$FM_FAKE_APPEND_ONCE"
+      printf 'streamed after copy\n' >> "$FM_FAKE_TASKTMP/omp-sessions/s.jsonl"
+    fi
+    ;;
+esac
+exit 0
+SH
+  } > "$case_dir/fakebin/cp"
+  chmod +x "$case_dir/fakebin/cp"
+  set +e
+  FM_FAKE_TASKTMP="$case_dir/tasktmp" FM_FAKE_APPEND_ONCE="$case_dir/appended" \
+    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "teardown-archive-live-append: a live append during the first snapshot must not abort --force: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/appended" "teardown-archive-live-append: the fake worker append never ran"
+  assert_equals "$(printf 'turn one\nstreamed after copy')" \
+    "$(cat "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl")" \
+    "bytes appended during the first snapshot were not archived"
+  [ -z "$(find "$case_dir/data/task-x1" -mindepth 1 -maxdepth 1 -name 'sessions.*')" ] \
+    || fail "the live-append teardown opened a second session archive"
+  assert_absent "$case_dir/tasktmp" "live-append teardown left tasktmp behind"
+
   [ "$(id -u)" != 0 ] || { pass "teardown archives session and inbox writes made after the first snapshot"; return 0; }
   case_dir=$(make_case teardown-archive-late-sync-fail)
   write_meta "$case_dir" local-only ship
@@ -4870,6 +4909,8 @@ SH
   expect_code 0 "$rc" "teardown-archive-late-sync-fail: teardown should finish despite a failed final sync: $(cat "$case_dir/stderr")"
   assert_grep 'WARNING: final evidence archive' "$case_dir/stderr" \
     "teardown-archive-late-sync-fail: no warning named the failed final sync"
+  assert_grep "tasktmp=$case_dir/tasktmp inbox=$case_dir/state/task-x1.inbox; archive: sessions=$case_dir/data/task-x1/sessions inbox=$case_dir/data/task-x1/inbox" \
+    "$case_dir/stderr" "teardown-archive-late-sync-fail: warning did not name the originals and archive paths"
   assert_present "$case_dir/tasktmp/omp-sessions/late.jsonl" "a failed final sync deleted the unarchived session file"
   assert_present "$case_dir/state/task-x1.inbox/002.msg" "a failed final sync deleted the inbox"
   assert_absent "$case_dir/state/task-x1.meta" "a failed final sync stopped the rest of teardown"
