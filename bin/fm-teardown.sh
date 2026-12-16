@@ -703,6 +703,10 @@ teardown_session_files() {  # <task-tmp>
 # mutation; --force archives first and proceeds (caller gates this call).
 teardown_refuse_post_terminal_activity() {
   local busy_verdict marker m ref_mtime='' f fm
+  # Secondmates are exempt: their retirement is owned by the secondmate
+  # provisioning path with its own idle and handoff checks, and a persistent
+  # supervision pane is routinely busy, so this refusal would block legitimate
+  # retirement and push operators to --force.
   [ "$KIND" != secondmate ] || return 0
   busy_verdict=$(fm_busy_classify_live "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" "fm-$ID" 2>/dev/null || true)
   if [ "${busy_verdict%% *}" = busy ]; then

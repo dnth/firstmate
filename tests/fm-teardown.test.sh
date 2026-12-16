@@ -4917,6 +4917,50 @@ SH
   pass "teardown archives session and inbox writes made after the first snapshot"
 }
 
+# A secondmate's supervision pane is routinely busy and its retirement has its
+# own checks, so plain teardown of a secondmate is not refused by the busy-pane
+# or session-activity check that guards crew tasks.
+test_secondmate_teardown_skips_post_terminal_activity_refusal() {
+  local case_dir home rc
+  case_dir=$(make_case secondmate-activity-exempt)
+  home="$case_dir/secondmate-home"
+  mkdir -p "$home" "$case_dir/data"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=firstmate:fm-task-x1" \
+    "endpoint_task_id=task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=secondmate" \
+    "mode=local-only" \
+    "harness=claude" \
+    "home=$home" \
+    "tasktmp=$case_dir/tasktmp"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+  printf '%s\n' task-x1 > "$home/.fm-secondmate-home"
+  printf '%s\n' \
+    "- task-x1 - Pilot (home: $home; scope: pilot work; projects: none; added 2026-08-01)" \
+    > "$case_dir/data/secondmates.md"
+  printf 'done: retired\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  printf 'gen-busy-1\n' > "$case_dir/state/task-x1.busy-gen"
+  printf 'v1 gen=gen-busy-1 seq=1 state=busy source=claude-hook event=agent_start ts=1\n' \
+    > "$case_dir/state/task-x1.busy-state"
+  mkdir -p "$case_dir/tasktmp/omp-sessions"
+  printf 'supervising\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  touch -t 202601010005 "$case_dir/tasktmp/omp-sessions/s.jsonl"
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "secondmate-activity-exempt: plain secondmate teardown must not be refused by the activity check: $(cat "$case_dir/stderr")"
+  assert_no_grep 'REFUSED' "$case_dir/stderr" "secondmate-activity-exempt: plain secondmate teardown printed a refusal"
+  assert_equals 'supervising' "$(cat "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl")" \
+    "secondmate-activity-exempt: secondmate session file was not archived"
+  assert_absent "$case_dir/state/task-x1.meta" "secondmate-activity-exempt: teardown kept the record"
+  pass "plain secondmate teardown is not refused by the busy or session-activity check"
+}
+
 # Plain teardown refuses when a worker session file or the pane shows activity
 # after the terminal status boundary; --force archives first and then proceeds.
 test_teardown_refuses_post_terminal_activity_and_force_archives() {
@@ -5030,4 +5074,5 @@ test_close_window_refuses_unlanded_work
 test_close_window_idle_allows_unlanded_and_refuses_busy
 test_teardown_archives_sessions_and_inbox
 test_teardown_archives_writes_after_first_snapshot
+test_secondmate_teardown_skips_post_terminal_activity_refusal
 test_teardown_refuses_post_terminal_activity_and_force_archives
