@@ -4590,8 +4590,496 @@ SH
   pass "--close-window refuses and keeps everything when the worktree holds unlanded work"
 }
 
+teardown_test_mode() {  # <path>
+  if [ "$(uname)" = Darwin ]; then
+    stat -f %Lp "$1"
+  else
+    stat -c %a "$1"
+  fi
+}
+
+# Teardown archives worker harness session files and inbox messages under
+# data/<id>/ with mode 0700 and verifies them before deleting the volatile
+# copies, for ships and scouts, and never overwrites an earlier archive.
+test_teardown_archives_sessions_and_inbox() {
+  local case_dir rc found
+  case_dir=$(make_case teardown-archive-ship)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/tasktmp/pi-sessions" \
+    "$case_dir/tasktmp/sessions-20260101" "$case_dir/state/task-x1.inbox/handled"
+  printf '{"session":"omp"}\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf '{"session":"pi"}\n' > "$case_dir/tasktmp/pi-sessions/p.jsonl"
+  printf '{"session":"suffix"}\n' > "$case_dir/tasktmp/sessions-20260101/r.jsonl"
+  printf 'omp same name\n' > "$case_dir/tasktmp/omp-sessions/same.jsonl"
+  printf 'pi same name\n' > "$case_dir/tasktmp/pi-sessions/same.jsonl"
+  touch -t 202512312355 "$case_dir/tasktmp/omp-sessions/s.jsonl" \
+    "$case_dir/tasktmp/pi-sessions/p.jsonl" "$case_dir/tasktmp/sessions-20260101/r.jsonl" \
+    "$case_dir/tasktmp/omp-sessions/same.jsonl" "$case_dir/tasktmp/pi-sessions/same.jsonl"
+  printf 'steer correction\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  printf 'handled note\n' > "$case_dir/state/task-x1.inbox/handled/000.msg"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "teardown-archive-ship: plain teardown should succeed: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl" "ship session archive missing omp session file"
+  assert_present "$case_dir/data/task-x1/sessions/pi-sessions/p.jsonl" "ship session archive missing other harness session file"
+  assert_present "$case_dir/data/task-x1/sessions/sessions-20260101/r.jsonl" "ship session archive missing sessions-* directory file"
+  assert_equals 'omp same name' "$(cat "$case_dir/data/task-x1/sessions/omp-sessions/same.jsonl")" \
+    "same-named session file from one harness directory was overwritten by another"
+  assert_equals 'pi same name' "$(cat "$case_dir/data/task-x1/sessions/pi-sessions/same.jsonl")" \
+    "same-named session file from the second harness directory was not archived"
+  assert_present "$case_dir/data/task-x1/inbox/001.msg" "ship inbox archive missing message"
+  assert_present "$case_dir/data/task-x1/inbox/handled/000.msg" "ship inbox archive missing handled message"
+  assert_equals '{"session":"omp"}' "$(cat "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl")" \
+    "ship session archive content mismatch"
+  assert_equals 'steer correction' "$(cat "$case_dir/data/task-x1/inbox/001.msg")" \
+    "ship inbox archive content mismatch"
+  assert_absent "$case_dir/tasktmp" "ship teardown left tasktmp behind"
+  assert_absent "$case_dir/state/task-x1.inbox" "ship teardown left the inbox behind"
+  [ "$(teardown_test_mode "$case_dir/data/task-x1/sessions")" = 700 ] \
+    || fail "ship session archive mode was not 0700"
+  [ "$(teardown_test_mode "$case_dir/data/task-x1/sessions/omp-sessions")" = 700 ] \
+    || fail "ship session archive subdirectory mode was not 0700"
+  [ "$(teardown_test_mode "$case_dir/data/task-x1/inbox")" = 700 ] \
+    || fail "ship inbox archive mode was not 0700"
+
+  # Existing destination: never overwrite; timestamped suffix instead.
+  case_dir=$(make_case teardown-archive-no-overwrite)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  mkdir -p "$case_dir/data/task-x1/sessions" "$case_dir/data/task-x1/inbox" \
+    "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  printf 'old session\n' > "$case_dir/data/task-x1/sessions/keep.jsonl"
+  printf 'old inbox\n' > "$case_dir/data/task-x1/inbox/keep.msg"
+  printf 'new session\n' > "$case_dir/tasktmp/omp-sessions/new.jsonl"
+  printf 'new inbox\n' > "$case_dir/state/task-x1.inbox/new.msg"
+  touch -t 202512312355 "$case_dir/tasktmp/omp-sessions/new.jsonl"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "teardown-archive-no-overwrite: teardown should succeed: $(cat "$case_dir/stderr")"
+  assert_equals 'old session' "$(cat "$case_dir/data/task-x1/sessions/keep.jsonl")" \
+    "existing session archive was overwritten"
+  assert_equals 'old inbox' "$(cat "$case_dir/data/task-x1/inbox/keep.msg")" \
+    "existing inbox archive was overwritten"
+  found=$(find "$case_dir/data/task-x1" -mindepth 3 -maxdepth 3 -path '*/sessions.*/omp-sessions/new.jsonl' | head -1)
+  assert_present "$found" "new session file did not land in a timestamped sessions sibling"
+  found=$(find "$case_dir/data/task-x1" -mindepth 2 -maxdepth 2 -path '*/inbox.*/new.msg' | head -1)
+  assert_present "$found" "new inbox message did not land in a timestamped inbox sibling"
+
+  # Scouts preserve evidence too.
+  case_dir=$(make_case teardown-archive-scout)
+  write_meta "$case_dir" '' scout
+  printf 'decisions_reviewed=1\n' >> "$case_dir/state/task-x1.meta"
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  mkdir -p "$case_dir/data/task-x1"
+  printf 'findings\n' > "$case_dir/data/task-x1/report.md"
+  printf 'done: report at data/task-x1/report.md\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  printf 'scout session\n' > "$case_dir/tasktmp/omp-sessions/scout.jsonl"
+  printf 'scout msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  touch -t 202512312355 "$case_dir/tasktmp/omp-sessions/scout.jsonl"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "teardown-archive-scout: plain scout teardown should succeed: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/data/task-x1/sessions/omp-sessions/scout.jsonl" "scout session archive missing"
+  assert_present "$case_dir/data/task-x1/inbox/001.msg" "scout inbox archive missing"
+  assert_absent "$case_dir/tasktmp" "scout teardown left tasktmp behind"
+  assert_absent "$case_dir/state/task-x1.inbox" "scout teardown left the inbox behind"
+
+  # A copy failure aborts before deleting either original.
+  case_dir=$(make_case teardown-archive-copy-fail)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  printf 'keep session\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf 'keep msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  touch -t 202512312355 "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  cat > "$case_dir/fakebin/cp" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+  chmod +x "$case_dir/fakebin/cp"
+  cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_FAKE_TMUX_CLOSE_LOG"
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/tmux"
+  : > "$case_dir/tmux.log"
+  set +e
+  FM_FAKE_TMUX_CLOSE_LOG="$case_dir/tmux.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "teardown-archive-copy-fail: teardown succeeded despite a copy failure"
+  assert_grep 'could not archive session directory' "$case_dir/stderr" \
+    "teardown-archive-copy-fail: refusal did not name the copy failure"
+  assert_present "$case_dir/tasktmp/omp-sessions/s.jsonl" "copy failure deleted the session original"
+  assert_present "$case_dir/state/task-x1.inbox/001.msg" "copy failure deleted the inbox original"
+  assert_present "$case_dir/state/task-x1.meta" "copy failure dropped the task record"
+  assert_present "$case_dir/wt/.git" "copy failure returned the worktree"
+  assert_absent "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl" "copy failure left an unverified session archive"
+  if grep -q 'kill' "$case_dir/tmux.log"; then
+    fail "copy failure closed the pane: $(cat "$case_dir/tmux.log")"
+  fi
+
+  # An unwritable archive destination aborts before the pane close, worktree
+  # return, or record removal.
+  if [ "$(id -u)" != 0 ]; then
+    case_dir=$(make_case teardown-archive-unwritable)
+    write_meta "$case_dir" local-only ship
+    printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+    wt_commit "$case_dir" "landed work"
+    git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+    printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+    : > "$case_dir/state/task-x1.turn-ended"
+    touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+    mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox" "$case_dir/data/task-x1"
+    printf 'keep session\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+    printf 'keep msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+    touch -t 202512312355 "$case_dir/tasktmp/omp-sessions/s.jsonl"
+    chmod 555 "$case_dir/data/task-x1"
+    cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_FAKE_TMUX_CLOSE_LOG"
+exit 0
+SH
+    chmod +x "$case_dir/fakebin/tmux"
+    cat > "$case_dir/fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_FAKE_TREEHOUSE_LOG"
+exit 0
+SH
+    chmod +x "$case_dir/fakebin/treehouse"
+    : > "$case_dir/tmux.log"
+    : > "$case_dir/treehouse.log"
+    set +e
+    FM_FAKE_TMUX_CLOSE_LOG="$case_dir/tmux.log" FM_FAKE_TREEHOUSE_LOG="$case_dir/treehouse.log" \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    chmod 755 "$case_dir/data/task-x1"
+    [ "$rc" -ne 0 ] || fail "teardown-archive-unwritable: teardown succeeded despite an unwritable archive"
+    assert_grep 'could not create session archive' "$case_dir/stderr" \
+      "teardown-archive-unwritable: refusal did not name the archive failure"
+    assert_present "$case_dir/tasktmp/omp-sessions/s.jsonl" "unwritable archive deleted the session original"
+    assert_present "$case_dir/state/task-x1.inbox/001.msg" "unwritable archive deleted the inbox original"
+    assert_present "$case_dir/state/task-x1.meta" "unwritable archive dropped the task record"
+    assert_present "$case_dir/wt/.git" "unwritable archive returned the worktree"
+    if grep -q 'kill' "$case_dir/tmux.log"; then
+      fail "unwritable archive closed the pane: $(cat "$case_dir/tmux.log")"
+    fi
+    [ ! -s "$case_dir/treehouse.log" ] || fail "unwritable archive returned the worktree: $(cat "$case_dir/treehouse.log")"
+  fi
+  pass "teardown archives and verifies session files and inbox before deleting, for ships and scouts"
+}
+
+# Writes that land after the first evidence snapshot (here, while the pane is
+# being closed) still reach the archive before the originals are deleted; if
+# that final sync fails, the originals are left in place and teardown completes.
+test_teardown_archives_writes_after_first_snapshot() {
+  local case_dir rc kept_tmp kept_inbox
+  case_dir=$(make_case teardown-archive-late-writes)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  printf 'turn one\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf 'first msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  touch -t 202512312355 "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  kill-*)
+    [ -z "${FM_FAKE_LOCK_ARCHIVE:-}" ] || chmod 500 "$FM_FAKE_LOCK_ARCHIVE"
+    printf 'flushed on close\n' >> "$FM_FAKE_TASKTMP/omp-sessions/s.jsonl"
+    printf 'late turn\n' > "$FM_FAKE_TASKTMP/omp-sessions/late.jsonl"
+    printf 'late msg\n' > "$FM_FAKE_INBOX/002.msg"
+    ;;
+esac
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/tmux"
+  set +e
+  FM_FAKE_TASKTMP="$case_dir/tasktmp" FM_FAKE_INBOX="$case_dir/state/task-x1.inbox" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "teardown-archive-late-writes: teardown should succeed: $(cat "$case_dir/stderr")"
+  assert_equals "$(printf 'turn one\nflushed on close')" \
+    "$(cat "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl")" \
+    "a session write after the first snapshot was not archived"
+  assert_equals 'late turn' "$(cat "$case_dir/data/task-x1/sessions/omp-sessions/late.jsonl")" \
+    "a session file created after the first snapshot was not archived"
+  assert_equals 'late msg' "$(cat "$case_dir/data/task-x1/inbox/002.msg")" \
+    "an inbox message delivered after the first snapshot was not archived"
+  [ -z "$(find "$case_dir/data/task-x1" -mindepth 1 -maxdepth 1 -name 'sessions.*')" ] \
+    || fail "the final sync opened a second session archive"
+  assert_absent "$case_dir/tasktmp" "late-writes teardown left tasktmp behind"
+  assert_absent "$case_dir/state/task-x1.inbox" "late-writes teardown left the inbox behind"
+
+  # A --force teardown of a worker still appending to its session file while
+  # the first snapshot is copied neither aborts nor loses the appended bytes.
+  case_dir=$(make_case teardown-archive-live-append)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  printf 'turn one\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf 'first msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf '%q "$@" || exit $?\n' "$(command -v cp)"
+    cat <<'SH'
+case "$*" in
+  *omp-sessions/.*)
+    if [ ! -e "$FM_FAKE_APPEND_ONCE" ]; then
+      : > "$FM_FAKE_APPEND_ONCE"
+      printf 'streamed after copy\n' >> "$FM_FAKE_TASKTMP/omp-sessions/s.jsonl"
+    fi
+    ;;
+esac
+exit 0
+SH
+  } > "$case_dir/fakebin/cp"
+  chmod +x "$case_dir/fakebin/cp"
+  set +e
+  FM_FAKE_TASKTMP="$case_dir/tasktmp" FM_FAKE_APPEND_ONCE="$case_dir/appended" \
+    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "teardown-archive-live-append: a live append during the first snapshot must not abort --force: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/appended" "teardown-archive-live-append: the fake worker append never ran"
+  assert_equals "$(printf 'turn one\nstreamed after copy')" \
+    "$(cat "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl")" \
+    "bytes appended during the first snapshot were not archived"
+  [ -z "$(find "$case_dir/data/task-x1" -mindepth 1 -maxdepth 1 -name 'sessions.*')" ] \
+    || fail "the live-append teardown opened a second session archive"
+  assert_absent "$case_dir/tasktmp" "live-append teardown left tasktmp behind"
+
+  [ "$(id -u)" != 0 ] || { pass "teardown archives session and inbox writes made after the first snapshot"; return 0; }
+  case_dir=$(make_case teardown-archive-late-sync-fail)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  printf 'turn one\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf 'first msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  touch -t 202512312355 "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  cp "$TMP_ROOT/teardown-archive-late-writes/fakebin/tmux" "$case_dir/fakebin/tmux"
+  set +e
+  FM_FAKE_TASKTMP="$case_dir/tasktmp" FM_FAKE_INBOX="$case_dir/state/task-x1.inbox" \
+    FM_FAKE_LOCK_ARCHIVE="$case_dir/data/task-x1/sessions/omp-sessions" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  chmod 700 "$case_dir/data/task-x1/sessions/omp-sessions"
+  expect_code 0 "$rc" "teardown-archive-late-sync-fail: teardown should finish despite a failed final sync: $(cat "$case_dir/stderr")"
+  assert_grep 'WARNING: final evidence archive' "$case_dir/stderr" \
+    "teardown-archive-late-sync-fail: no warning named the failed final sync"
+  kept_tmp=$(find "$case_dir" -mindepth 1 -maxdepth 1 -name 'tasktmp.unarchived-*' | head -1)
+  kept_inbox=$(find "$case_dir/state" -mindepth 1 -maxdepth 1 -name 'task-x1.inbox.unarchived-*' | head -1)
+  [ -n "$kept_tmp" ] || fail "a failed final sync did not keep tasktmp under an unarchived name"
+  [ -n "$kept_inbox" ] || fail "a failed final sync did not keep the inbox under an unarchived name"
+  assert_grep "tasktmp=$kept_tmp inbox=$kept_inbox; archive: sessions=$case_dir/data/task-x1/sessions inbox=$case_dir/data/task-x1/inbox" \
+    "$case_dir/stderr" "teardown-archive-late-sync-fail: warning did not name the kept originals and archive paths"
+  assert_absent "$case_dir/tasktmp" "a failed final sync left tasktmp where a same-id spawn would reuse it"
+  assert_absent "$case_dir/state/task-x1.inbox" "a failed final sync left the inbox where a same-id spawn would reuse it"
+  assert_equals 'late turn' "$(cat "$kept_tmp/omp-sessions/late.jsonl")" \
+    "a failed final sync lost the unarchived session file"
+  assert_equals 'late msg' "$(cat "$kept_inbox/002.msg")" "a failed final sync lost the unarchived inbox message"
+  assert_absent "$case_dir/state/task-x1.meta" "a failed final sync stopped the rest of teardown"
+  pass "teardown archives session and inbox writes made after the first snapshot"
+}
+
+# A secondmate's supervision pane is routinely busy and its retirement has its
+# own checks, so plain teardown of a secondmate is not refused by the busy-pane
+# or session-activity check that guards crew tasks.
+test_secondmate_teardown_skips_post_terminal_activity_refusal() {
+  local case_dir home rc
+  case_dir=$(make_case secondmate-activity-exempt)
+  home="$case_dir/secondmate-home"
+  mkdir -p "$home" "$case_dir/data"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=firstmate:fm-task-x1" \
+    "endpoint_task_id=task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=secondmate" \
+    "mode=local-only" \
+    "harness=claude" \
+    "home=$home" \
+    "tasktmp=$case_dir/tasktmp"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+  printf '%s\n' task-x1 > "$home/.fm-secondmate-home"
+  printf '%s\n' \
+    "- task-x1 - Pilot (home: $home; scope: pilot work; projects: none; added 2026-08-01)" \
+    > "$case_dir/data/secondmates.md"
+  printf 'done: retired\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  printf 'gen-busy-1\n' > "$case_dir/state/task-x1.busy-gen"
+  printf 'v1 gen=gen-busy-1 seq=1 state=busy source=claude-hook event=agent_start ts=1\n' \
+    > "$case_dir/state/task-x1.busy-state"
+  mkdir -p "$case_dir/tasktmp/omp-sessions"
+  printf 'supervising\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  touch -t 202601010005 "$case_dir/tasktmp/omp-sessions/s.jsonl"
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "secondmate-activity-exempt: plain secondmate teardown must not be refused by the activity check: $(cat "$case_dir/stderr")"
+  assert_no_grep 'REFUSED' "$case_dir/stderr" "secondmate-activity-exempt: plain secondmate teardown printed a refusal"
+  assert_equals 'supervising' "$(cat "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl")" \
+    "secondmate-activity-exempt: secondmate session file was not archived"
+  assert_absent "$case_dir/state/task-x1.meta" "secondmate-activity-exempt: teardown kept the record"
+  pass "plain secondmate teardown is not refused by the busy or session-activity check"
+}
+
+# Plain teardown refuses when a worker session file or the pane shows activity
+# after the terminal status boundary; --force archives first and then proceeds.
+test_teardown_refuses_post_terminal_activity_and_force_archives() {
+  local case_dir rc session
+  case_dir=$(make_case teardown-activity-refusal)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  session="$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf 'late session work\n' > "$session"
+  printf 'late msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  touch -t 202601010005 "$session"
+  cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" != display-message ] || exit 0
+printf '%s\n' "$*" >> "$FM_FAKE_TMUX_CLOSE_LOG"
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/tmux"
+  : > "$case_dir/tmux.log"
+
+  set +e
+  FM_FAKE_TMUX_CLOSE_LOG="$case_dir/tmux.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "teardown-activity-refusal: plain teardown should refuse post-terminal session activity"
+  assert_grep 'REFUSED' "$case_dir/stderr" "post-terminal refusal did not print REFUSED"
+  assert_grep 'session file' "$case_dir/stderr" "post-terminal refusal did not name the session file activity"
+  assert_grep 'after its terminal status' "$case_dir/stderr" \
+    "post-terminal refusal did not say the activity came after the terminal status"
+  assert_present "$case_dir/state/task-x1.meta" "post-terminal refusal dropped the task record"
+  assert_present "$case_dir/wt" "post-terminal refusal removed the worktree"
+  assert_present "$session" "post-terminal refusal removed the session file"
+  assert_present "$case_dir/state/task-x1.inbox/001.msg" "post-terminal refusal removed the inbox"
+  assert_absent "$case_dir/data/task-x1/sessions" "post-terminal refusal archived sessions instead of leaving everything intact"
+  [ ! -s "$case_dir/tmux.log" ] || fail "post-terminal refusal touched the pane: $(cat "$case_dir/tmux.log")"
+
+  set +e
+  run_teardown "$case_dir" --force > "$case_dir/force.out" 2> "$case_dir/force.err"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "--force should archive post-terminal evidence and proceed: $(cat "$case_dir/force.err")"
+  assert_present "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl" "--force did not archive the session file first"
+  assert_present "$case_dir/data/task-x1/inbox/001.msg" "--force did not archive the inbox first"
+  assert_equals 'late session work' "$(cat "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl")" \
+    "--force archived wrong session content"
+  assert_absent "$case_dir/tasktmp" "--force left tasktmp behind"
+  assert_absent "$case_dir/state/task-x1.inbox" "--force left the inbox behind"
+
+  # A provably busy pane refuses plain teardown the same way.
+  case_dir=$(make_case teardown-busy-refusal)
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  printf 'harness=claude\n' >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  printf 'gen-busy-1\n' > "$case_dir/state/task-x1.busy-gen"
+  printf 'v1 gen=gen-busy-1 seq=1 state=busy source=claude-hook event=agent_start ts=1\n' \
+    > "$case_dir/state/task-x1.busy-state"
+  mkdir -p "$case_dir/tasktmp/omp-sessions" "$case_dir/state/task-x1.inbox"
+  printf 'session\n' > "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf 'msg\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  touch -t 202512312355 "$case_dir/tasktmp/omp-sessions/s.jsonl"
+  cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" != display-message ] || exit "${FM_FAKE_TMUX_PANE_RC:-0}"
+printf '%s\n' "$*" >> "$FM_FAKE_TMUX_CLOSE_LOG"
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/tmux"
+  : > "$case_dir/tmux.log"
+  set +e
+  FM_FAKE_TMUX_CLOSE_LOG="$case_dir/tmux.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "teardown-busy-refusal: a busy pane must refuse plain teardown"
+  assert_grep 'REFUSED' "$case_dir/stderr" "busy refusal did not print REFUSED"
+  assert_grep 'busy' "$case_dir/stderr" "busy refusal did not name the busy pane activity"
+  assert_present "$case_dir/state/task-x1.meta" "busy refusal dropped the task record"
+  assert_present "$case_dir/tasktmp/omp-sessions/s.jsonl" "busy refusal removed the session file"
+  assert_present "$case_dir/state/task-x1.inbox/001.msg" "busy refusal removed the inbox"
+  assert_absent "$case_dir/data/task-x1/sessions" "busy refusal archived sessions instead of leaving everything intact"
+  [ ! -s "$case_dir/tmux.log" ] || fail "busy refusal touched the pane: $(cat "$case_dir/tmux.log")"
+
+  # A stale busy record for a pane that no longer exists is not activity.
+  set +e
+  FM_FAKE_TMUX_PANE_RC=1 FM_FAKE_TMUX_CLOSE_LOG="$case_dir/tmux.log" \
+    run_teardown "$case_dir" > "$case_dir/gone.out" 2> "$case_dir/gone.err"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "teardown-busy-refusal: a gone pane's stale busy record must not refuse plain teardown: $(cat "$case_dir/gone.err")"
+  assert_present "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl" "gone-pane teardown did not archive the session file"
+  assert_absent "$case_dir/state/task-x1.meta" "gone-pane teardown kept the task record"
+  pass "teardown refuses post-terminal session or pane activity, and --force archives first then proceeds"
+}
+
 test_ordinary_teardown_still_retires_its_own_poll_and_refuses_an_unsafe_one
 test_second_mate_pr_ready_teardown_leaves_main_tracking_the_pr
 test_close_window_closes_endpoint_and_keeps_records
 test_close_window_refuses_unlanded_work
 test_close_window_idle_allows_unlanded_and_refuses_busy
+test_teardown_archives_sessions_and_inbox
+test_teardown_archives_writes_after_first_snapshot
+test_secondmate_teardown_skips_post_terminal_activity_refusal
+test_teardown_refuses_post_terminal_activity_and_force_archives
