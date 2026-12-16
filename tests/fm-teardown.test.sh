@@ -4802,7 +4802,7 @@ SH
 # being closed) still reach the archive before the originals are deleted; if
 # that final sync fails, the originals are left in place and teardown completes.
 test_teardown_archives_writes_after_first_snapshot() {
-  local case_dir rc
+  local case_dir rc kept_tmp kept_inbox
   case_dir=$(make_case teardown-archive-late-writes)
   write_meta "$case_dir" local-only ship
   printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
@@ -4909,10 +4909,17 @@ SH
   expect_code 0 "$rc" "teardown-archive-late-sync-fail: teardown should finish despite a failed final sync: $(cat "$case_dir/stderr")"
   assert_grep 'WARNING: final evidence archive' "$case_dir/stderr" \
     "teardown-archive-late-sync-fail: no warning named the failed final sync"
-  assert_grep "tasktmp=$case_dir/tasktmp inbox=$case_dir/state/task-x1.inbox; archive: sessions=$case_dir/data/task-x1/sessions inbox=$case_dir/data/task-x1/inbox" \
-    "$case_dir/stderr" "teardown-archive-late-sync-fail: warning did not name the originals and archive paths"
-  assert_present "$case_dir/tasktmp/omp-sessions/late.jsonl" "a failed final sync deleted the unarchived session file"
-  assert_present "$case_dir/state/task-x1.inbox/002.msg" "a failed final sync deleted the inbox"
+  kept_tmp=$(find "$case_dir" -mindepth 1 -maxdepth 1 -name 'tasktmp.unarchived-*' | head -1)
+  kept_inbox=$(find "$case_dir/state" -mindepth 1 -maxdepth 1 -name 'task-x1.inbox.unarchived-*' | head -1)
+  [ -n "$kept_tmp" ] || fail "a failed final sync did not keep tasktmp under an unarchived name"
+  [ -n "$kept_inbox" ] || fail "a failed final sync did not keep the inbox under an unarchived name"
+  assert_grep "tasktmp=$kept_tmp inbox=$kept_inbox; archive: sessions=$case_dir/data/task-x1/sessions inbox=$case_dir/data/task-x1/inbox" \
+    "$case_dir/stderr" "teardown-archive-late-sync-fail: warning did not name the kept originals and archive paths"
+  assert_absent "$case_dir/tasktmp" "a failed final sync left tasktmp where a same-id spawn would reuse it"
+  assert_absent "$case_dir/state/task-x1.inbox" "a failed final sync left the inbox where a same-id spawn would reuse it"
+  assert_equals 'late turn' "$(cat "$kept_tmp/omp-sessions/late.jsonl")" \
+    "a failed final sync lost the unarchived session file"
+  assert_equals 'late msg' "$(cat "$kept_inbox/002.msg")" "a failed final sync lost the unarchived inbox message"
   assert_absent "$case_dir/state/task-x1.meta" "a failed final sync stopped the rest of teardown"
   pass "teardown archives session and inbox writes made after the first snapshot"
 }

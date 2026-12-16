@@ -54,7 +54,8 @@
 # archive lands under a timestamped sibling instead. The copy runs before any
 # destructive step and again just before the deletions, syncing later writes
 # into the same archive; if that final sync fails, $TASK_TMP and the inbox are
-# left in place with a warning and the rest of teardown completes.
+# renamed (never deleted) to .unarchived-<timestamp> siblings, so a later spawn
+# reusing the id starts fresh, and the rest of teardown completes with a warning.
 # Plain (non---force) teardown additionally refuses before touching anything
 # when the pane is busy or a worker session file was modified after the newest
 # turn-ended marker or terminal status line, naming the activity and leaving the
@@ -3606,7 +3607,18 @@ fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 TEARDOWN_EVIDENCE_RETAINED=0
 if ! teardown_archive_evidence strict; then
   TEARDOWN_EVIDENCE_RETAINED=1
-  echo "WARNING: final evidence archive for $ID failed; originals left in place: tasktmp=${TASK_TMP:-<none>} inbox=$STATE/$ID.inbox; archive: sessions=${TEARDOWN_SESSION_ARCHIVE:-<none>} inbox=${TEARDOWN_INBOX_ARCHIVE:-<none>}; finish the copy by hand" >&2
+  teardown_kept_stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  teardown_kept_tmp=${TASK_TMP:-<none>}
+  teardown_kept_inbox=$STATE/$ID.inbox
+  if [ -n "$TASK_TMP" ] && [ -d "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
+    teardown_kept_dest=$(teardown_archive_destination "$TASK_TMP.unarchived-$teardown_kept_stamp") \
+      && mv -- "$TASK_TMP" "$teardown_kept_dest" && teardown_kept_tmp=$teardown_kept_dest
+  fi
+  if [ -d "$STATE/$ID.inbox" ] && [ ! -L "$STATE/$ID.inbox" ]; then
+    teardown_kept_dest=$(teardown_archive_destination "$STATE/$ID.inbox.unarchived-$teardown_kept_stamp") \
+      && mv -- "$STATE/$ID.inbox" "$teardown_kept_dest" && teardown_kept_inbox=$teardown_kept_dest
+  fi
+  echo "WARNING: final evidence archive for $ID failed; originals kept unarchived: tasktmp=$teardown_kept_tmp inbox=$teardown_kept_inbox; archive: sessions=${TEARDOWN_SESSION_ARCHIVE:-<none>} inbox=${TEARDOWN_INBOX_ARCHIVE:-<none>}; finish the copy by hand" >&2
 fi
 if [ "$TEARDOWN_EVIDENCE_RETAINED" = 0 ] && [ -n "$TASK_TMP" ]; then
   rm -rf "$TASK_TMP"
