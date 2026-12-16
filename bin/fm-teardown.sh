@@ -51,7 +51,10 @@
 # messages to data/<id>/inbox/, mode 0700, verifies every copied file byte for
 # byte, and only then deletes the originals. This applies to every task kind,
 # scouts included. A destination that already exists is never overwritten: the
-# archive lands under a timestamped sibling instead.
+# archive lands under a timestamped sibling instead. The copy runs before any
+# destructive step and again just before the deletions, syncing later writes
+# into the same archive; if that final sync fails, $TASK_TMP and the inbox are
+# left in place with a warning and the rest of teardown completes.
 # Plain (non---force) teardown additionally refuses before touching anything
 # when the pane is busy or a worker session file was modified after the newest
 # turn-ended marker or terminal status line, naming the activity and leaving the
@@ -748,51 +751,59 @@ teardown_archive_destination() {  # <base-path> -> never-existing destination pa
   printf '%s\n' "$candidate"
 }
 
-teardown_archive_evidence() {  # archive sessions/ and inbox/; fail before any delete
-  local id_data="$DATA/$ID"
-  local session_dirs=() dir dest rel src count=0
+TEARDOWN_SESSION_ARCHIVE=
+TEARDOWN_INBOX_ARCHIVE=
+TEARDOWN_ARCHIVE_COUNT=0
+
+teardown_archive_root() {  # <base-path> <kind> -> created never-existing archive root
+  local base=$1 kind=$2 dest
+  mkdir -p -- "$DATA/$ID" || return 1
+  dest=$(teardown_archive_destination "$base") || return 1
+  (umask 077 && mkdir -m 700 -- "$dest") || { echo "error: could not create $kind archive $dest" >&2; return 1; }
+  chmod 700 "$dest" || return 1
+  printf '%s\n' "$dest"
+}
+
+teardown_archive_tree() {  # <src-dir> <dest-dir> <kind>
+  local src=$1 dest=$2 kind=$3 rel
+  mkdir -p -- "$dest" || { echo "error: could not create $kind archive $dest" >&2; return 1; }
+  cp -Rpf -- "$src/." "$dest/" || { echo "error: could not archive $kind directory $src to $dest" >&2; return 1; }
+  find "$dest" -type d -exec chmod 700 {} + || return 1
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    [ -f "$src/$rel" ] || continue
+    [ -f "$dest/$rel" ] || { echo "error: $kind archive verification failed: missing $dest/$rel" >&2; return 1; }
+    cmp -s -- "$src/$rel" "$dest/$rel" || { echo "error: $kind archive verification failed: content mismatch for $src/$rel" >&2; return 1; }
+    TEARDOWN_ARCHIVE_COUNT=$((TEARDOWN_ARCHIVE_COUNT + 1))
+  done < <(cd "$src" && find . -type f -print | sed 's|^\./||')
+}
+
+# Copy and verify sessions/ and inbox/ into data/<id>/. Re-running syncs into
+# the same archive roots chosen by the first run, so writes made after the
+# first snapshot are captured before the originals are deleted.
+teardown_archive_evidence() {
+  local session_dirs=() dir
   while IFS= read -r dir; do
     [ -n "$dir" ] || continue
     session_dirs+=("$dir")
   done < <(teardown_session_dirs "$TASK_TMP")
   if [ "${#session_dirs[@]}" -gt 0 ]; then
-    mkdir -p -- "$id_data" || return 1
-    dest=$(teardown_archive_destination "$id_data/sessions") || return 1
-    (umask 077 && mkdir -m 700 -- "$dest") || { echo "error: could not create session archive $dest" >&2; return 1; }
-    chmod 700 "$dest" || return 1
+    if [ -z "$TEARDOWN_SESSION_ARCHIVE" ]; then
+      TEARDOWN_SESSION_ARCHIVE=$(teardown_archive_root "$DATA/$ID/sessions" session) || return 1
+    fi
+    TEARDOWN_ARCHIVE_COUNT=0
     for dir in "${session_dirs[@]}"; do
-      cp -Rp -- "$dir" "$dest/" || { echo "error: could not archive session directory $dir to $dest" >&2; return 1; }
+      teardown_archive_tree "$dir" "$TEARDOWN_SESSION_ARCHIVE/${dir##*/}" session || return 1
     done
-    find "$dest" -type d -exec chmod 700 {} + || return 1
-    for dir in "${session_dirs[@]}"; do
-      while IFS= read -r rel; do
-        [ -n "$rel" ] || continue
-        src="$dir/$rel"
-        rel="${dir##*/}/$rel"
-        [ -f "$src" ] || continue
-        [ -f "$dest/$rel" ] || { echo "error: session archive verification failed: missing $dest/$rel" >&2; return 1; }
-        cmp -s -- "$src" "$dest/$rel" || { echo "error: session archive verification failed: content mismatch for $rel" >&2; return 1; }
-        count=$((count + 1))
-      done < <(cd "$dir" && find . -type f -print | sed 's|^\./||')
-    done
-    echo "archived $count session file(s) to $dest"
+    echo "archived $TEARDOWN_ARCHIVE_COUNT session file(s) to $TEARDOWN_SESSION_ARCHIVE"
   fi
   if [ -d "$STATE/$ID.inbox" ] && [ ! -L "$STATE/$ID.inbox" ]; then
-    mkdir -p -- "$id_data" || return 1
-    dest=$(teardown_archive_destination "$id_data/inbox") || return 1
-    (umask 077 && mkdir -m 700 -- "$dest") || { echo "error: could not create inbox archive $dest" >&2; return 1; }
-    chmod 700 "$dest" || return 1
-    cp -Rp -- "$STATE/$ID.inbox/." "$dest/" || { echo "error: could not archive inbox $STATE/$ID.inbox to $dest" >&2; return 1; }
-    find "$dest" -type d -exec chmod 700 {} + || return 1
-    count=0
-    while IFS= read -r rel; do
-      [ -n "$rel" ] || continue
-      [ -f "$STATE/$ID.inbox/$rel" ] || continue
-      [ -f "$dest/$rel" ] || { echo "error: inbox archive verification failed: missing $dest/$rel" >&2; return 1; }
-      cmp -s -- "$STATE/$ID.inbox/$rel" "$dest/$rel" || { echo "error: inbox archive verification failed: content mismatch for $rel" >&2; return 1; }
-      count=$((count + 1))
-    done < <(cd "$STATE/$ID.inbox" && find . -type f -print | sed 's|^\./||')
-    echo "archived $count inbox message file(s) to $dest"
+    if [ -z "$TEARDOWN_INBOX_ARCHIVE" ]; then
+      TEARDOWN_INBOX_ARCHIVE=$(teardown_archive_root "$DATA/$ID/inbox" inbox) || return 1
+    fi
+    TEARDOWN_ARCHIVE_COUNT=0
+    teardown_archive_tree "$STATE/$ID.inbox" "$TEARDOWN_INBOX_ARCHIVE" inbox || return 1
+    echo "archived $TEARDOWN_ARCHIVE_COUNT inbox message file(s) to $TEARDOWN_INBOX_ARCHIVE"
   fi
   return 0
 }
@@ -3574,12 +3585,20 @@ fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # environment, so removing the dir fully retires it before the slot's next
 # lease. Read before the state-file rm below; empty (pre-fix tasks without
 # tasktmp=) is a no-op.
-[ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
+TEARDOWN_EVIDENCE_RETAINED=0
+if ! teardown_archive_evidence; then
+  TEARDOWN_EVIDENCE_RETAINED=1
+  echo "WARNING: final evidence archive for $ID failed; leaving ${TASK_TMP:-<no tasktmp>} and $STATE/$ID.inbox in place" >&2
+fi
+if [ "$TEARDOWN_EVIDENCE_RETAINED" = 0 ] && [ -n "$TASK_TMP" ]; then
+  rm -rf "$TASK_TMP"
+fi
 fm_pr_poll_cleanup_remove "$STATE" "$ID" "$SCRIPT_DIR/fm-pr-poll.sh" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 # state/<id>.git-hooks is the agent-trailer strip layer fm-spawn installed in
 # front of the guard (bin/fm-git-strip-ai-trailers.sh).
-rm -rf -- "$STATE/$ID.inbox" "$STATE/$ID.omp-doorbell-ready.requests" "$STATE/$ID.git-hooks" "$STATE/$ID.budget"
+[ "$TEARDOWN_EVIDENCE_RETAINED" = 1 ] || rm -rf -- "$STATE/$ID.inbox"
+rm -rf -- "$STATE/$ID.omp-doorbell-ready.requests" "$STATE/$ID.git-hooks" "$STATE/$ID.budget"
 status_retire_presentation_task "$STATE" "$ID" || exit 1
 rm -f "$STATE/$ID.turn-ended" \
   "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.omp-ready" \
