@@ -45,25 +45,27 @@
 # for the common case where there is no remote at all.
 # Safety is proved again after task writers stop, before publishing a replayable
 # backlog close, deleting the task branch, or returning the worktree.
-# Evidence preservation: before removing $TASK_TMP and $STATE/$ID.inbox, teardown
-# copies worker harness session directories (any sessions/sessions-* directory
-# under $TASK_TMP, e.g. omp-sessions) to data/<id>/sessions/ and the inbox
-# messages to data/<id>/inbox/, mode 0700, verifies every copied file byte for
-# byte, and only then deletes the originals. This applies to every task kind,
-# scouts included. A destination that already exists is never overwritten: the
-# archive lands under a timestamped sibling instead. The copy runs before any
-# destructive step and again just before the deletions, syncing later writes
-# into the same archive; if that final sync fails, $TASK_TMP and the inbox are
-# renamed (never deleted) to .unarchived-<timestamp> siblings, so a later spawn
-# reusing the id starts fresh, and the rest of teardown completes with a warning.
-# Plain (non---force) teardown additionally refuses before touching anything
-# when the pane is busy or a worker session file was modified after the newest
-# turn-ended marker or terminal status line, naming the activity and leaving the
-# pane, tasktmp, and records intact. --force still archives first and proceeds.
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared
 # unresolved-decision completion gate verifies its captain-held inventory.
+# Evidence preservation: before removing $TASK_TMP and $STATE/$ID.inbox, teardown
+# copies worker harness session directories (top-level sessions, sessions-*,
+# or *sessions directories under $TASK_TMP, e.g. omp-sessions) to
+# data/<id>/sessions/ and the inbox messages to data/<id>/inbox/, mode 0700,
+# verifies every copied file byte for byte, and only then deletes the
+# originals. This applies to every task kind, scouts included. A destination
+# that already exists is never overwritten: the archive lands under a
+# timestamped sibling instead. The copy runs before any destructive step and
+# again just before the deletions, syncing later writes into the same archive;
+# if that final sync fails, $TASK_TMP and the inbox are renamed (never deleted)
+# to .unarchived-<timestamp> siblings, so a later spawn reusing the id starts
+# fresh, and the rest of teardown completes with a warning.
+# Plain (non---force, non---close-window) teardown of a non-secondmate task
+# additionally refuses before touching anything when the pane is busy or a
+# worker session file was modified after the newest turn-ended marker or
+# terminal status line, naming the activity and leaving the pane, tasktmp, and
+# records intact. --force still archives first and proceeds.
 # Before destructive cleanup, teardown validates task check artifacts as
 # ordinary single-link files on the state device. It refuses and preserves
 # task state when that proof fails; otherwise it removes the task's check,
