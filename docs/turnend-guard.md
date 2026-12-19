@@ -46,7 +46,12 @@ If `jq` is missing or hook stdin is empty, the guard exits 0 because it cannot s
 
 ### Guard grace and the poll cadence
 
-`bin/fm-watch.sh` touches `state/.last-watcher-beat` once per cycle, immediately before its terminal wait (`event_wait_or_sleep`) as well as at the top of the next cycle, so a healthy watcher's beacon can legitimately age up to `FM_POLL` seconds between touches.
+`bin/fm-watch.sh` touches `state/.last-watcher-beat` at the top of every cycle.
+It touches again at step boundaries through `watcher_checkpoint`: between the items of each per-item step, after each cycle tick, and before the terminal wait (`event_wait_or_sleep`).
+The per-item steps are the pane check of each window, each state check script, each pending-reply record, each signal-triage worker, and each secondmate stall observation.
+A checkpoint touches at most once per 30 seconds, so a cycle shorter than that touches the beacon once, at its top.
+The beacon therefore ages with the longest single step the watcher is inside, plus that interval and the poll wait, and not with the whole cycle.
+A watcher stuck inside one step reaches no checkpoint, so its beacon still goes stale, the guard still reports it, and the re-arm still refuses or evicts it.
 A fixed 300-second grace default stops correctly bounding staleness once a home's `FM_POLL` reaches or exceeds it: a perfectly healthy watcher mid-wait would then read stale at the edge of every full poll cycle by definition, which is exactly what a long-poll home (`FM_POLL=300`) hit against the Claude Stop-hook auto-arm (`bin/fm-claude-stop-autoarm.sh`).
 That hook and `bin/fm-watch.sh`'s own pre-acquisition staleness check (the "lock held by live pid but heartbeat is stale" refusal) both derive their default grace from the configured poll instead of a bare constant: `max(300, FM_POLL + 60)`, so the default never drops below the historical 300-second floor for the common short-poll case but grows with the poll cadence once that cadence would otherwise outrun it.
 `fm_poll_derived_grace` in `bin/fm-wake-lib.sh` is the single owner of that formula.

@@ -728,6 +728,8 @@ SH
     *) fail "due-call recovery retained the episode after delivery" ;;
   esac
   printf 'Proceed.\n' > "$dir/answer.txt"
+  # Release is attended-only: the captain returns before releasing the calls.
+  afk_exit "$state"
   "$ROOT/bin/fm-captain-hold.sh" answer due-answer --decision-file "$dir/answer.txt" >/dev/null || fail "answer backlog call"
   "$ROOT/bin/fm-captain-hold.sh" answer due-release --decision-file "$dir/answer.txt" --release >/dev/null || fail "release backlog call"
   "$ROOT/bin/fm-captain-hold.sh" answer due-completed --decision-file "$dir/answer.txt" >/dev/null || fail "answer call with completed status"
@@ -743,6 +745,9 @@ SH
   FM_CAPTAIN_HOLD_NOW=2026-08-02T00:00:00Z "$ROOT/bin/fm-captain-hold.sh" hold due-release --reason second >/dev/null || fail "rehold delivered call"
   export FM_CAPTAIN_HOLD_TODAY=2026-08-17
   fm_advisory_superseded "$state" due-release decision due-release backlog '2026-08-01T00:00:00Z#0' || fail "old lifecycle stayed current after rehold"
+  # The next recovery replay runs in the away-mode daemon, whose injection is
+  # presence-gated on the away record.
+  afk_enter "$state"
   for _ in first same; do
     bash -c '. "$1"; fm_recovery_marker_publish "$2" downtime' _ "$ROOT/bin/fm-wake-lib.sh" "$marker" || fail "publish reheld recovery"
     handle_durable_wakes "check: rearm-resurface" "$state" || fail "deliver reheld recovery"

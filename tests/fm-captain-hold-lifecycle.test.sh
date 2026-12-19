@@ -1343,6 +1343,134 @@ test_answer_refuses_close_while_worker_is_live() {
   pass "a close-mode answer refuses while the worker is live and --release, --close-live, and question closes behave"
 }
 
+# A captain hold is released only in an attended session: the away record
+# refuses --release through `answer` and the keyed-answer intake alike, before
+# anything is written. No away record releases, and a closing answer is not
+# gated by posture.
+test_release_is_attended_only() {
+  local home show out rc
+  home=$(make_home release-attended)
+  tasks_in "$home" add sample-widget "Ship the sample widget" --kind ship --repo sample >/dev/null \
+    || fail "could not create the held work item"
+  run_captain "$home" hold sample-widget --reason "captain go needed before shipping" >/dev/null \
+    || fail "could not hold the work item for the captain"
+  printf 'Not urgent; ship it as planned.\n' > "$home/go.txt"
+  : > "$home/state/.afk"
+
+  rc=0
+  run_captain "$home" answer sample-widget --decision-file "$home/go.txt" --release \
+    >/dev/null 2>"$home/away.err" || rc=$?
+  [ "$rc" -ne 0 ] || fail "answer --release succeeded while the away record exists"
+  assert_grep "attended session" "$home/away.err" \
+    "the away refusal did not name the attended-session requirement"
+  show=$(tasks_in "$home" show sample-widget --full)
+  assert_contains "$show" "held: yes" "the away refusal lifted the hold"
+  assert_not_contains "$show" "Resolution mode" "the away refusal wrote a resolution record"
+
+  out=$(printf 'sample-widget\tgo\t\trelease\n' \
+    | run_captain "$home" answers --source "away release fixture") \
+    && fail "the keyed-answer intake released held work while away"
+  assert_contains "$out" "refused: sample-widget" "the intake did not report the away refusal"
+  show=$(tasks_in "$home" show sample-widget --full)
+  assert_contains "$show" "held: yes" "the intake lifted the hold while away"
+
+  run_captain "$home" hold sample-question --title "Pick the widget colour" \
+    --reason "captain must pick the colour" --repo sample >/dev/null \
+    || fail "could not hold the question for the captain"
+  printf 'Blue.\n' > "$home/blue.txt"
+  run_captain "$home" answer sample-question --decision-file "$home/blue.txt" >/dev/null \
+    || fail "a closing answer was refused while away"
+  show=$(tasks_in "$home" show sample-question --full)
+  assert_contains "$show" "state: done" "a closing answer while away did not close the question"
+
+  rm -f "$home/state/.afk"
+  run_captain "$home" answer sample-widget --decision-file "$home/go.txt" --release >/dev/null \
+    || fail "answer --release failed with no away record"
+  show=$(tasks_in "$home" show sample-widget --full)
+  assert_contains "$show" "held: no" "an attended release kept the hold"
+  assert_contains "$show" "Resolution mode: released" "an attended release recorded no release"
+  pass "a captain hold is released only in an attended session: away refuses and no record releases"
+}
+
+# A release that waits behind another task action must recheck the away record
+# once it holds the task control lock: the captain can enter away mode during
+# the wait, and the release then refuses with the hold still in place.
+test_release_rechecks_away_after_waiting_on_task_lock() {
+  local home show rc holder release_pid
+  home=$(make_home release-race)
+  tasks_in "$home" add sample-widget "Ship the sample widget" --kind ship --repo sample >/dev/null \
+    || fail "could not create the held work item"
+  run_captain "$home" hold sample-widget --reason "captain go needed before shipping" >/dev/null \
+    || fail "could not hold the work item for the captain"
+  printf 'Ship it.\n' > "$home/go-race.txt"
+
+  # The single-quoted snippet is the lock-holder's own shell command.
+  # shellcheck disable=SC2016
+  env -u FM_TASK_ID PATH="$home/fakebin:$PATH" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_acquire_wait "$2" && : > "$3" && sleep 30' _ \
+    "$ROOT" "$home/state/.control-sample-widget.lock" "$home/control-held" &
+  holder=$!
+  for _ in $(seq 1 100); do [ -e "$home/control-held" ] && break; sleep 0.1; done
+  [ -e "$home/control-held" ] || { kill "$holder" 2>/dev/null || true; fail "the task control lock was not taken"; }
+
+  rc=0
+  ( run_captain "$home" answer sample-widget --decision-file "$home/go-race.txt" --release \
+      >/dev/null 2>"$home/race.err" ) &
+  release_pid=$!
+  sleep 1
+  : > "$home/state/.afk"
+  kill "$holder" 2>/dev/null || true
+  pkill -P "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -rf "$home/state/.control-sample-widget.lock"
+  wait "$release_pid" || rc=$?
+  [ "$rc" -ne 0 ] || fail "a release that waited on the task lock lifted the hold after away entry"
+  assert_grep "attended session" "$home/race.err" "the late refusal did not name the attended-session requirement"
+  show=$(tasks_in "$home" show sample-widget --full)
+  assert_contains "$show" "held: yes" "the waiting release lifted the hold while the away record exists"
+  pass "a release waiting on the task lock rechecks the away posture under the lock"
+}
+
+# A release-mode card still offers the standing defer and abandon answers, and
+# neither lifts the hold by release, so the away record must not refuse them.
+test_release_mode_defer_and_abandon_ungated_while_away() {
+  local home defer_id abandon_id out show
+  command -v git >/dev/null 2>&1 || { echo "skip: release-mode standing answers need git"; return 0; }
+  home=$(make_window_home release-away-actions)
+  defer_id=away-defer-card
+  abandon_id=away-abandon-card
+  seed_window_call "$home" "$defer_id"
+  seed_window_call "$home" "$abandon_id"
+  : > "$home/state/.afk"
+
+  out=$(printf '%s\t%s\t%s\t%s\n' "$defer_id" "Save and defer" "Save and defer" "release" \
+    | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "captain's deck" \
+      2> "$home/defer.err") \
+    || fail "a defer on a release-mode card was refused while away: $(cat "$home/defer.err")"
+  assert_contains "$out" "deferred: $defer_id until 2026-12-20" \
+    "a release-mode defer did not re-hold through --until"
+  assert_not_contains "$out" "refused:" "the away record refused a release-mode defer"
+  assert_grep "window-closed: $defer_id" "$home/defer.err" \
+    "a release-mode defer did not clear its idle window"
+  show=$(tasks_in "$home" show "$defer_id" --full)
+  assert_contains "$show" "hold_kind: captain" "a release-mode defer lost its captain hold while away"
+  assert_contains "$show" "hold_until: 2026-12-20" "a release-mode defer lost its revisit date"
+  assert_not_contains "$show" "Resolution mode" "a release-mode defer recorded a release while away"
+
+  out=$(printf '%s\t%s\t%s\t%s\n' "$abandon_id" "Abandon" "Abandon" "release" \
+    | run_captain "$home" answers --source "captain's deck" 2> "$home/abandon.err") \
+    || fail "an abandon on a release-mode card was refused while away: $(cat "$home/abandon.err")"
+  assert_contains "$out" "closed: $abandon_id" "a release-mode abandon did not close the call"
+  assert_not_contains "$out" "refused:" "the away record refused a release-mode abandon"
+  assert_grep "window-closed: $abandon_id" "$home/abandon.err" \
+    "a release-mode abandon did not clear its idle window"
+  show=$(tasks_in "$home" show "$abandon_id" --full)
+  assert_contains "$show" "state: done" "a release-mode abandon left the call open"
+  assert_contains "$show" "Answer: Abandon" "a release-mode abandon lost the captain's words"
+  pass "a release-mode card defers and abandons while away without being refused"
+}
+
 # Out-of-band closes stay recordable: when a held task was closed by hand, the
 # captain's words still land durably instead of being refused as absent.
 test_out_of_band_close_is_recordable() {
@@ -2129,5 +2257,8 @@ test_standing_abandon_closes_with_words_and_guarded_window
 test_board_build_writes_decision_cards
 test_out_of_band_close_is_recordable
 test_answer_refuses_close_while_worker_is_live
+test_release_is_attended_only
+test_release_rechecks_away_after_waiting_on_task_lock
+test_release_mode_defer_and_abandon_ungated_while_away
 test_self_held_call_answered_then_archived_still_verifies
 test_archive_never_settles_an_unanswered_call

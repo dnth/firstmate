@@ -101,9 +101,10 @@ fm_watcher_lock_matches_pid() {
 
 # fm_poll_derived_grace [poll-seconds]
 # The single owner of the max(300, poll + 60) staleness-grace derivation.
-# bin/fm-watch.sh touches the liveness beacon once per cycle, immediately
-# before its terminal wait, so a healthy watcher's beacon can legitimately age
-# up to FM_POLL seconds between touches; a fixed 300s default misreads a
+# bin/fm-watch.sh touches the liveness beacon at least once per poll cycle,
+# with checkpoints at step boundaries within a long cycle, so a healthy
+# watcher's beacon can legitimately age through its longest single step, the
+# checkpoint interval, and the poll wait; a fixed 300s default misreads a
 # long-poll home mid-wait as stale. Poll argument (or $FM_POLL) given, it
 # derives the same default fm-watch.sh itself would use.
 # docs/turnend-guard.md "Guard grace and the poll cadence" owns the rationale;

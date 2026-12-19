@@ -48,6 +48,9 @@ SH
 chmod +x "$SHIM_DIR/tmux"
 PATH="$SHIM_DIR:$PATH"
 export PATH
+# The stale-target cases drive the real bin/fm-send.sh against a temp home;
+# exempt them from the gate refusal like the shared test helpers do.
+export FM_GATE_REFUSE_BYPASS=1
 
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-backend.sh"
@@ -155,6 +158,98 @@ if fm_backend_tmux_resolve_bare_selector "no-such-window-xyz" 2>/dev/null; then
   fail "fm_backend_tmux_resolve_bare_selector should fail for a nonexistent window"
 fi
 pass "real tmux: fm_backend_tmux_resolve_bare_selector fails for a window that does not exist"
+
+# --- typed text refuses stale task names before typing or Enter --------------
+
+# A synthetic line reader records every submission, including empty Enter
+# retries, without starting a model or depending on an interactive shell's init.
+text_receiver() {  # <window> <log>
+  tmux new-window -d -t "$SESSION:" -n "$1" \
+    "bash -c 'printf \"text-receiver-ready\\n\"; while IFS= read -r line; do printf \"%s\\n\" \"\$line\" >> \"\$1\"; done' _ '$2'" \
+    || fail "real tmux: text receiver $1 failed"
+  wait_for_capture_text "$SESSION:$1" text-receiver-ready \
+    || fail "real tmux: text receiver $1 did not become ready"
+}
+
+text_receiver fm-api-v2 "$SHIM_DIR/prefix-text"
+text_receiver fm-release.0 "$SHIM_DIR/dotted-text"
+TEXT_HOME="$SHIM_DIR/text-home"
+mkdir -p "$TEXT_HOME/state" "$TEXT_HOME/config" "$TEXT_HOME/data"
+
+for stale_window in fm-api fm-release; do
+  case "$stale_window" in
+    fm-api) sibling=fm-api-v2; log="$SHIM_DIR/prefix-text" ;;
+    *) sibling=fm-release.0; log="$SHIM_DIR/dotted-text" ;;
+  esac
+  before=$(fm_backend_tmux_capture "$SESSION:$sibling" 200)
+  verdict=$(fm_backend_tmux_send_text_submit "$SESSION:$stale_window" /clear 1 0.1 0)
+  after=$(fm_backend_tmux_capture "$SESSION:$sibling" 200)
+  [ "$before" = "$after" ] && [ ! -e "$log" ] \
+    || fail "direct text submit changed the sibling of $stale_window"
+  [ "$verdict" = send-failed ] \
+    || fail "direct text submit to $stale_window returned '$verdict', expected send-failed"
+
+  # Legacy records have neither an explicit backend nor a bound pane id.
+  printf 'window=%s:%s\nharness=codex\nkind=ship\n' \
+    "$SESSION" "$stale_window" > "$TEXT_HOME/state/${stale_window#fm-}.meta"
+  for selector in "${stale_window#fm-}" "$stale_window"; do
+    send_rc=0
+    env -u FM_TASK_ID -u FM_ROOT_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+      -u FM_DATA_OVERRIDE -u FM_PROJECTS_OVERRIDE \
+      PATH="$SHIM_DIR:$PATH" FM_HOME="$TEXT_HOME" FM_SEND_RETRIES=1 FM_SEND_SLEEP=0.1 FM_SEND_SETTLE=0 \
+      bash "$ROOT/bin/fm-send.sh" "$selector" /clear \
+      > "$SHIM_DIR/send.out" 2> "$SHIM_DIR/send.err" || send_rc=$?
+    [ "$send_rc" -eq 1 ] \
+      || fail "fm-send $selector should refuse a stale task, got exit $send_rc: $(cat "$SHIM_DIR/send.err")"
+    grep -q 'send failed' "$SHIM_DIR/send.err" \
+      || fail "fm-send $selector did not report the text-send failure: $(cat "$SHIM_DIR/send.err")"
+    after=$(fm_backend_tmux_capture "$SESSION:$sibling" 200)
+    [ "$before" = "$after" ] && [ ! -e "$log" ] \
+      || fail "fm-send $selector changed the sibling pane"
+  done
+done
+pass "real tmux: direct and legacy task text sends refuse gone prefix and dotted targets without changing siblings"
+
+# A key sent to a vanished window must not prefix-match the live sibling either,
+# and the cheap target-exists probe the interrupt path consults must agree.
+for stale_window in fm-api fm-release; do
+  case "$stale_window" in
+    fm-api) sibling=fm-api-v2; log="$SHIM_DIR/prefix-text"; sentinel=key-prefix-sentinel ;;
+    *) sibling=fm-release.0; log="$SHIM_DIR/dotted-text"; sentinel=key-dotted-sentinel ;;
+  esac
+  tmux send-keys -t "$SESSION:$sibling" -l "$sentinel"
+  before=$(fm_backend_tmux_capture "$SESSION:$sibling" 200)
+  case "$before" in
+    *"$sentinel"*) : ;;
+    *) fail "real tmux: key-path sentinel did not reach live window $sibling" ;;
+  esac
+  if fm_backend_target_exists tmux "$SESSION:$stale_window"; then
+    fail "real tmux: fm_backend_target_exists accepted vanished prefix target $stale_window"
+  fi
+  if fm_backend_send_key tmux "$SESSION:$stale_window" Enter; then
+    fail "real tmux: fm_backend_send_key sent Enter to vanished prefix target $stale_window"
+  fi
+  after=$(fm_backend_tmux_capture "$SESSION:$sibling" 200)
+  [ "$before" = "$after" ] && [ ! -e "$log" ] \
+    || fail "real tmux: key send to vanished target $stale_window changed sibling $sibling"
+done
+fm_backend_target_exists tmux "$SESSION:fm-api-v2" \
+  || fail "real tmux: fm_backend_target_exists refused live window fm-api-v2"
+fm_backend_send_key tmux "$SESSION:fm-api-v2" Enter \
+  || fail "real tmux: fm_backend_send_key refused live window fm-api-v2"
+for _ in $(seq 1 50); do [ -f "$SHIM_DIR/prefix-text" ] && break; sleep 0.1; done
+[ -f "$SHIM_DIR/prefix-text" ] && [ "$(cat "$SHIM_DIR/prefix-text")" = key-prefix-sentinel ] \
+  || fail "real tmux: exact key send did not submit the typed sentinel to fm-api-v2: $(cat "$SHIM_DIR/prefix-text" 2>/dev/null)"
+pass "real tmux: key sends and target-exists require exact membership and do not prefix-match a live sibling"
+
+log="$SHIM_DIR/live-text"
+text_receiver fm-api "$log"
+verdict=$(fm_backend_tmux_send_text_submit "$SESSION:fm-api" /clear 1 0.1 0)
+[ "$verdict" != send-failed ] || fail "text submit refused live window fm-api"
+[ -f "$log" ] && [ "$(cat "$log")" = /clear ] \
+  && [ "$(wc -l < "$log" | tr -d ' ')" = 1 ] \
+  || fail "text submit did not send /clear exactly once to fm-api: $(cat "$log" 2>/dev/null)"
+pass "real tmux: an exact live window text submit types and submits once"
 
 # --- kill and recovery-grade missing-window classification ------------------
 

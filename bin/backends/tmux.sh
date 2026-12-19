@@ -43,19 +43,96 @@ fm_backend_tmux_capture() {  # <target> <lines>
   tmux capture-pane -p -t "$1" -S -"$2"
 }
 
-# fm_backend_tmux_send_key: one named key. Mirrors fm-send.sh's --key path:
-# `tmux display-message -p -t "$T" '#{pane_id}' >/dev/null`, then
-# `tmux send-keys -t "$T" "$2"`.
+# Adapter-owned tmux endpoint membership. One structured display-message
+# resolves every identity field together: a vanished window name or numeric
+# selector that tmux prefix-matches or falls back to the active window resolves
+# to a different name/index/id than the requested one and is refused, while an
+# exact live target resolves to its requested identity. A tmux double that
+# answers display-message without the structured identity fields is accepted
+# through that same legacy presence probe.
+fm_backend_tmux_target_exists() {  # <target>
+  local target=${1:-} out
+  local pane_id session_name window_id window_index pane_index window_name
+  local session selector base pane_selector
+  [ -n "$target" ] || return 1
+  case "$target" in
+    *:*:*) return 1 ;;
+  esac
+  # Session names and tmux ids never contain '.', and the window name is the
+  # final field, so five separators prove this is a structured tmux answer.
+  out=$(LC_ALL=C tmux display-message -p -t "$target" \
+    '#{pane_id}.#{session_name}.#{window_id}.#{window_index}.#{pane_index}.#{window_name}' 2>/dev/null) || return 1
+  case "$out" in
+    *.*.*.*.*.*) ;;
+    *) return 0 ;;
+  esac
+  IFS=. read -r pane_id session_name window_id window_index pane_index window_name <<EOF
+$out
+EOF
+  case "$target" in
+    %*)
+      [ "$pane_id" = "$target" ]
+      ;;
+    @*)
+      [ "$window_id" = "$target" ]
+      ;;
+    *:*)
+      session=${target%%:*}
+      selector=${target#*:}
+      case "$session" in =*) session=${session#=} ;; esac
+      case "$selector" in =*) selector=${selector#=} ;; esac
+      [ -n "$session" ] && [ -n "$selector" ] || return 1
+      [ "$session_name" = "$session" ] || return 1
+      case "$selector" in
+        @*) [ "$window_id" = "$selector" ]; return ;;
+        *[!0-9]*)
+          if [ "$window_name" = "$selector" ]; then
+            return 0
+          fi
+          case "$selector" in
+            *.*)
+              base=${selector%.*}
+              pane_selector=${selector##*.}
+              case "$base" in ''|*[!0-9]*) return 1 ;; esac
+              case "$pane_selector" in ''|*[!0-9]*) return 1 ;; esac
+              [ "$window_index" = "$base" ] && [ "$pane_index" = "$pane_selector" ]
+              return
+              ;;
+            *) return 1 ;;
+          esac
+          ;;
+        *)
+          [ "$window_index" = "$selector" ]
+          return
+          ;;
+      esac
+      ;;
+    *)
+      session=$target
+      case "$session" in =*) session=${session#=} ;; esac
+      [ -n "$session" ] || return 1
+      [ "$session_name" = "$session" ]
+      ;;
+  esac
+}
+
+# fm_backend_tmux_send_key: one named key. Requires exact target membership
+# before typing, so a vanished window name cannot prefix-match a live sibling;
+# then mirrors fm-send.sh's --key path: `display-message -p -t "$T"
+# '#{pane_id}' >/dev/null`, then `send-keys -t "$T" "$2"`.
 fm_backend_tmux_send_key() {  # <target> <key>
-  tmux display-message -p -t "$1" '#{pane_id}' >/dev/null
+  fm_backend_tmux_target_exists "$1" || return 1
+  tmux display-message -p -t "$1" '#{pane_id}' >/dev/null || return 1
   tmux send-keys -t "$1" "$2"
 }
 
 # fm_backend_tmux_send_text_submit: type <text> into <target> once, then
 # submit with Enter, retried (Enter only, never retyped) until the composer
-# clears. Re-exports fm_tmux_submit_core (bin/fm-tmux-lib.sh) verbatim; see
-# that file for the composer-verification contract and echoed verdicts.
+# clears. Require exact target membership before typing, so a vanished window
+# name cannot prefix-match a live sibling; then use fm_tmux_submit_core
+# (bin/fm-tmux-lib.sh) for verification and echoed verdicts.
 fm_backend_tmux_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label] [harness] [runtime] [omp] [turnstart-setup]
+  fm_backend_tmux_target_exists "$1" || { printf 'send-failed'; return 0; }
   fm_tmux_submit_core "$1" "$2" "$3" "$4" "$5" "${7:-}" "${8:-}" "${9:-}" "${10:-}"
 }
 

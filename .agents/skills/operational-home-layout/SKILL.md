@@ -131,7 +131,7 @@ state/               volatile runtime signals; gitignored
   .echo-batch  persisted deferred echo batch (deferred-epoch<TAB>signal-file per line); flushed by bin/fm-watch.sh after config/wake-echo-batch's window, safe to delete only while no batch should be delivered
   .ext-doorbell-rung local Communication Officer doorbell sequence marker; docs/configuration.md owns its replay contract; never touch
   .watch-triage.log  watcher's absorbed-wake debug log (size-capped); never relied on, safe to delete
-  .last-watcher-beat watcher liveness beacon, touched every poll (including while absorbing benign wakes); guard scripts and parent secondmate supervision read it
+  .last-watcher-beat watcher liveness beacon, touched at cycle start and bounded step boundaries (see docs/turnend-guard.md); guard scripts and parent secondmate supervision read it
   .subsuper-* .supervise-daemon.*   sub-supervisor internals; never touch
 .no-mistakes/        local validation state and evidence; gitignored
 ```

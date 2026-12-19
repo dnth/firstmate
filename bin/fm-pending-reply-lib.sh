@@ -1156,8 +1156,11 @@ fm_pending_reply_tick_one() {  # <state-dir> <corr_id> <busy_state> [secondmate-
 # Scan every pending record for this parent state. Safe to call every poll.
 # Never scrapes secondmate conversation; uses only parent status, backend busy
 # state, and optional secondmate-home wrong-home path checks.
-fm_pending_reply_tick() {  # <state-dir>
-  local state=$1 dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
+# The optional checkpoint command runs once per record the tick works, before
+# that record's observation, so a caller whose liveness signal must keep
+# advancing (the watcher's beacon) is not held for the sum of every record.
+fm_pending_reply_tick() {  # <state-dir> [checkpoint-command]
+  local state=$1 checkpoint=${2:-} dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
   local observation observation_task found i
   local -a observation_tasks=() observation_values=()
   dir=$(fm_pending_reply_dir "$state")
@@ -1216,6 +1219,7 @@ fm_pending_reply_tick() {  # <state-dir>
       awaiting_report|recovery_sent) ;;
       *) continue ;;
     esac
+    [ -z "$checkpoint" ] || "$checkpoint"
     backend=tmux
     target=
     busy=unknown
