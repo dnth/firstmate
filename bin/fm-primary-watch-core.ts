@@ -19,7 +19,8 @@
 // the runtime had not consumed and so a coalescing episode can be retired.
 // Consumption evidence is whichever surface the runtime emits: a streaming
 // main consumes at before_agent_start or the user message_start carrying the
-// exact wake text, while an idle-main injection opens an agent-initiated turn
+// wake text (a merged message consumes every wake it carries; see
+// consumeWake), while an idle-main injection opens an agent-initiated turn
 // that never emits before_agent_start - there the first turn_start after the
 // accepted send, or the wake's own custom-role message_start, is the evidence.
 // Any of these finishes the pending record. An accepted wake whose in-flight
