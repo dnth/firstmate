@@ -72,7 +72,8 @@ The branch drains and acknowledges only the exact row set the extension granted 
 `.omp/extensions/lib/fm-branch-dispatch.ts`'s `scopeForUnreadWake` is the single owner of which rows are branch-eligible; the drain never reclassifies a row itself, it only consumes that already-computed snapshot.
 A row whose sequence number is not in the branch's snapshot is left completely untouched by a branch-actor drain or acknowledgement, no matter its sequence number, so the branch can never swallow a main-owned row still waiting for main.
 A main fall-back follow-up is delivered once OMP accepts it (`sendMessage` resolves); consumption is a separate event that finishes the pending record.
-A streaming main consumes at `before_agent_start` or the user `message_start` carrying the exact wake text.
+A streaming main consumes at `before_agent_start` or the user `message_start` carrying the wake text.
+When OMP merges several queued follow-ups into one message, that message consumes every pending wake whose full text it carries; the `consumeWake` comment in [`bin/fm-primary-watch-core.ts`](../bin/fm-primary-watch-core.ts) owns the matching order.
 An idle-main injection opens an agent-initiated turn through `agent.prompt()` directly, which emits no `before_agent_start`; there the first `turn_start` after the accepted send is the consumption evidence, and the wake's own `message_start` (role `custom`, `customType` `firstmate-watcher-wake`) acknowledges it too.
 Any of these marks the row delivered, and a marker that outlives a full turn boundary without any of them - or whose send-time queue rows were drained - is cleared as consumed at `turn_end`, so a missed consumption signal cannot suppress every later wake.
 See [Main-fallback re-entry coalescing](#main-fallback-re-entry-coalescing) for the wall-clock retry rules.
