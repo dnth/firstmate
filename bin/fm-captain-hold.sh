@@ -88,6 +88,12 @@
 # `--release` to lift the hold so the work resumes, or `--close-live` to close
 # it deliberately, which records the same answered mode as a question close.
 # Question-shaped held items with no worker metadata close exactly as before.
+# `--release` is attended-only: while the away record state/.afk exists it is
+# refused before anything is written, so an away-mode supervisor cannot lift a
+# captain hold with its own words and then steer the held work; the captain
+# releases the hold in an attended session. A closing answer without
+# `--release` is not gated by posture. A keyed `release` line on the `answers`
+# intake is refused the same way and reported as `refused:`.
 # An exact retry also completes unfinished ordering normalization and
 # is idempotent only when its requested close mode
 # matches the newest record; a changed decision or a mode mismatch is rejected.
@@ -1422,6 +1428,15 @@ apply_pending_retained_artifact() {  # <task-id>
   esac
 }
 
+# A captain hold is released only in an attended session. While the away
+# record (state/.afk) exists, --release refuses before any write so an
+# unattended supervisor cannot lift the hold with its own words and then steer
+# the held work; the captain releases it in an attended session.
+RELEASE_AWAY_REASON='the away record exists; a captain hold is released only by the captain in an attended session; retry --release after the return clears the away record'
+release_attended() {
+  [ ! -e "$STATE/.afk" ]
+}
+
 close_answered() {  # <task-id> <release-0-or-1>; --close-live closes like 0
   if [ "$2" = 1 ]; then
     tasks_axi unhold "$1" >/dev/null
@@ -1468,8 +1483,16 @@ command_answer() {
   done
   [ "$release" = 0 ] || [ "$close_live" = 0 ] || { usage >&2; exit 2; }
   validate_slug task-id "$id"
+  if [ "$release" = 1 ] && ! release_attended; then
+    fail "task $id stays held: $RELEASE_AWAY_REASON"
+  fi
   load_decision "$decision_file"
   acquire_task_control_lock "$id"
+  # The captain can enter away mode while this release waits on the task lock,
+  # so recheck the posture under the lock before any write.
+  if [ "$release" = 1 ] && ! release_attended; then
+    fail "task $id stays held: $RELEASE_AWAY_REASON"
+  fi
   require_tasks_axi
   task_show "$id" || fail "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
   show=$TASK_SHOW_OUTPUT
@@ -1910,6 +1933,11 @@ command_answers() {
         continue
         ;;
     esac
+    if [ "$release_flag" = --release ] && ! release_attended; then
+      printf 'refused: %s (%s)\n' "$key" "$RELEASE_AWAY_REASON"
+      skipped=$((skipped + 1))
+      continue
+    fi
     action=$(fm_captain_answer_action "$answer") || fail "could not classify the answer"
     defer_date=''
     case "$action" in

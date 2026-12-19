@@ -2336,6 +2336,9 @@ signal_crew_provably_working() {  # <file> ...
     esac
     [ -n "$task" ] || continue
     case " $seen " in *" $task "*) continue ;; esac
+    if [ -n "$seen" ] && command -v watcher_checkpoint >/dev/null 2>&1; then
+      watcher_checkpoint || return 1
+    fi
     seen="$seen $task"
     crew_is_provably_working "$task" || return 1
   done

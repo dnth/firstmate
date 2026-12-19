@@ -956,13 +956,34 @@ export function createPrimaryWatchCore(options: PrimaryWatchCoreOptions): Primar
   // the marker also releases the successor grant that wake spent: its rows
   // have now reached main, and the baseline check in turnEnd keeps a new grant
   // waiting until the drain that wake asked for has retired them.
+  //
+  // omp can merge several queued follow-ups into one prompt or one text part
+  // joined by a blank line, so every pending wake whose full content the text
+  // carries is consumed, once per carried occurrence. Longest content first
+  // keeps a shorter wake from claiming text that belongs to a longer one, and
+  // each matched occurrence is cut out so identical wakes need as many
+  // occurrences.
   function consumeWake(owner: SessionGeneration, text: string, evidence: string, deliveryId?: string): void {
     const tracked = owner.mainFallbackHandOff;
-    const inFlight = owner.mainFallbackWakeInFlight === text && (!deliveryId || deliveryId === tracked?.wakeId);
-    const id = deliveryId ?? (inFlight ? tracked?.wakeId : undefined);
-    const identified = id ? (tracked?.wakeId === id ? tracked : owner.sentWakes.get(id)) : undefined;
-    for (const [token, wake] of owner.unconsumedWakes) {
-      if (wake.content !== text || (id && identified?.close !== token)) continue;
+    const inFlightContent = owner.mainFallbackWakeInFlight;
+    const inFlight = inFlightContent !== null && text.includes(inFlightContent) &&
+      (!deliveryId || deliveryId === tracked?.wakeId);
+    const identified = deliveryId
+      ? (tracked?.wakeId === deliveryId ? tracked : owner.sentWakes.get(deliveryId))
+      : undefined;
+    if (deliveryId && !identified) return;
+    const ordered = [...owner.unconsumedWakes].sort((a, b) => b[1].content.length - a[1].content.length);
+    if (deliveryId && identified) {
+      const index = ordered.findIndex(([token]) => token === identified.close);
+      if (index > 0) ordered.unshift(...ordered.splice(index, 1));
+    }
+    let remaining = text;
+    const consumedTokens = new Set<string>();
+    for (const [token, wake] of ordered) {
+      const at = remaining.indexOf(wake.content);
+      if (at < 0) continue;
+      remaining = `${remaining.slice(0, at)}\n\n${remaining.slice(at + wake.content.length)}`;
+      consumedTokens.add(token);
       owner.unconsumedWakes.delete(token);
       wake.pending.delivered = true;
       try {
@@ -971,7 +992,6 @@ export function createPrimaryWatchCore(options: PrimaryWatchCoreOptions): Primar
         surfaceCleanupFailure(owner, error);
         schedulePendingCleanup(owner);
       }
-      break;
     }
     if (inFlight) {
       owner.mainFallbackWakeInFlight = null;
@@ -981,13 +1001,35 @@ export function createPrimaryWatchCore(options: PrimaryWatchCoreOptions): Primar
       owner.mainFallbackWakeConsumedAtMs = Date.now();
       persistEpisodeState(owner);
     }
-    const sent = id ? identified : [...owner.sentWakes.values()].find((wake) =>
-      wake.content === text && !wake.consumed);
-    if (!sent || sent.content !== text || sent.consumed) return;
-    sent.consumed = true;
-    recordWakeEvent(owner, "consumed", [
-      ["wake", sent.wakeId], ["close", sent.close], ["by", evidence], ["after_ms", Date.now() - sent.sentAtMs],
-    ]);
+    const sentEntries: SentWake[] = [];
+    const markSent = (sent: SentWake): void => {
+      if (!sent.consumed && !sentEntries.includes(sent)) sentEntries.push(sent);
+    };
+    if (deliveryId) {
+      if (identified && text.includes(identified.content)) markSent(identified);
+    } else {
+      for (const sent of owner.sentWakes.values()) {
+        if (consumedTokens.has(sent.close) || (inFlight && tracked?.wakeId === sent.wakeId)) markSent(sent);
+      }
+      // A notification without a pending record (for example the durable-row
+      // notice) is also recorded consumed when its full content is carried.
+      let sentRemaining = text;
+      const remainingSent = [...owner.sentWakes.values()]
+        .filter((sent) => !sent.consumed && !sentEntries.includes(sent))
+        .sort((a, b) => b.content.length - a.content.length);
+      for (const sent of remainingSent) {
+        const at = sentRemaining.indexOf(sent.content);
+        if (at < 0) continue;
+        sentRemaining = `${sentRemaining.slice(0, at)}\n\n${sentRemaining.slice(at + sent.content.length)}`;
+        markSent(sent);
+      }
+    }
+    for (const sent of sentEntries) {
+      sent.consumed = true;
+      recordWakeEvent(owner, "consumed", [
+        ["wake", sent.wakeId], ["close", sent.close], ["by", evidence], ["after_ms", Date.now() - sent.sentAtMs],
+      ]);
+    }
   }
 
   function confirmHandlingDelivery(recovery: RecoveryHandoff): { ok: boolean; detail: string } {

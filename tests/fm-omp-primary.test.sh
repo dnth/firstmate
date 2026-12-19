@@ -2259,6 +2259,88 @@ JS
   pass "OMP coalesces fallback wakes into one in-flight notification per handling episode"
 }
 
+# omp joins several queued follow-ups into one prompt or one text part
+# separated by a blank line. A watcher wake carried inside such a merged
+# message must finish the pending record exactly as an equal-text message
+# does; text that does not carry the wake's full content must leave it alone.
+# Our OMP extension coalesces main-fallback wakes so at most one watcher wake
+# is unconsumed at once; merged text still carries that wake plus other text.
+test_native_omp_merged_wakes_all_consumed() {
+  local scenario fixture out status
+  for scenario in merged-prompt merged-prepend merged-part exact duplicate-events no-match; do
+    fixture=$(make_omp_queue_fixture "native-merged-$scenario")
+    cat > "$fixture/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = --handling-delivered ] && exit 0
+printf 'watcher: started pid=%s (beacon 0s) recovery-generation=gen-1\n' "$$"
+sleep 30
+SH
+    chmod +x "$fixture/bin/fm-watch-arm.sh"
+    out=$(EXTENSION="$fixture/.omp/extensions/fm-primary-omp.ts" FM_HOME="$fixture" \
+      FM_ROOT_OVERRIDE="$fixture" FM_STATE_OVERRIDE="$fixture/state" FM_CONFIG_OVERRIDE="$fixture/config" \
+      FM_OMP_ARM_READY_TIMEOUT_MS=3000 SCENARIO="$scenario" \
+      node --input-type=module 2>&1 <<'JS'
+import { pathToFileURL } from "node:url";
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+const state = process.env.FM_STATE_OVERRIDE;
+writeFileSync(`${state}/.lock`, `${process.pid}\n`);
+const dir = `${state}/extensions/omp-primary-watch`;
+const handoff = `${dir}/session-replacement-actionable.json`;
+const scenarios = {
+  "merged-prompt": { events: [["before_agent_start", (m) => `${m}\n\ncaptain queued follow-up`]], left: [] },
+  "merged-prepend": { events: [["before_agent_start", (m) => `earlier queued follow-up\n\n${m}`]], left: [] },
+  "merged-part": { events: [["message_start", (m) => [m, "second text part"].join("\n\n")]], left: [] },
+  exact: { events: [["before_agent_start", (m) => m]], left: [] },
+  "duplicate-events": { events: [["before_agent_start", (m) => `${m}\n\nextra`], ["message_start", (m) => `${m}\n\nextra`]], left: [] },
+  "no-match": {
+    events: [
+      ["before_agent_start", () => "hi"],
+      ["message_start", (m) => m.slice(1)],
+      ["message_start", () => "signal: omp-merge-a"],
+      ["before_agent_start", (m) => m.slice(0, -1)],
+    ],
+    left: ["a"],
+  },
+};
+const scenario = scenarios[process.env.SCENARIO];
+const seeded = [{ version: 1, token: "1-1-1", message: "signal: omp-merge-a", predecessorArmPid: "" }];
+mkdirSync(dir, { recursive: true });
+writeFileSync(handoff, `${JSON.stringify({ version: 2, pending: seeded })}\n`);
+const handlers = new Map(); const sent = [];
+const pi = {
+  zod: { object: () => ({}) },
+  on(e, h) { handlers.set(e, h); },
+  registerCommand() {},
+  registerTool() {},
+  sendMessage(m) { if (m?.customType === "firstmate-watcher-wake") sent.push(String(m.content ?? "")); },
+};
+process.argv[1] = process.env.EXTENSION;
+const mod = await import(pathToFileURL(process.env.EXTENSION).href);
+mod.default(pi);
+await handlers.get("session_start")({ type: "session_start" }, {});
+for (let i = 0; i < 200 && sent.length < seeded.length; i += 1) await new Promise((r) => setTimeout(r, 20));
+if (sent.length !== seeded.length) throw new Error(`expected ${seeded.length} replays, saw ${sent.length}: ${JSON.stringify(sent)}`);
+for (const [event, build] of scenario.events) {
+  const text = build(sent[0]);
+  const payload = event === "before_agent_start"
+    ? { type: event, prompt: text }
+    : { type: event, message: { role: "user", content: [{ type: "text", text }] } };
+  await handlers.get(event)(payload, {});
+}
+await handlers.get("session_shutdown")({}, {});
+if (sent.length !== seeded.length) throw new Error(`consumption must not send more follow-ups: ${JSON.stringify(sent.slice(seeded.length))}`);
+const left = existsSync(handoff) ? JSON.parse(readFileSync(handoff, "utf8")).pending.map((p) => p.message.replace("signal: omp-merge-", "")) : [];
+if (left.join(",") !== scenario.left.join(",")) throw new Error(`${process.env.SCENARIO}: handoff kept [${left}], expected [${scenario.left}]`);
+process.exit(0);
+JS
+)
+    status=$?
+    expect_code 0 "$status" "omp watch extension merged wakes ($scenario): $out"
+    [ -z "$out" ] || fail "omp watch extension merged wakes test printed output ($scenario): $out"
+  done
+  pass "OMP consumes a wake carried in merged follow-up text, and a message without its full text consumes nothing"
+}
+
 # A check close names a live condition, so unlike a one-shot signal its row can
 # be acknowledged away without anyone presenting it - exactly what happens when
 # a Communication Officer request arrives while main is inside a long handling
@@ -4056,6 +4138,7 @@ test_native_omp_unowned_lock_preserves_startup_and_queue
 test_native_omp_empty_queue_suppresses_session_notifications
 test_native_omp_core_handoff_suppresses_queue_notification
 test_native_omp_main_fallback_coalesces_burst
+test_native_omp_merged_wakes_all_consumed
 test_native_omp_suppressed_check_redelivers_at_episode_close
 test_native_omp_idle_main_wake_consumption_and_stale_bound
 test_native_omp_unconsumed_inflight_wake_forces_turn_after_bound

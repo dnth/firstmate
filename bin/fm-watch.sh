@@ -267,13 +267,28 @@ else
 fi
 
 POLL=${FM_POLL:-15}                   # seconds between cycles
-# The liveness beacon is touched once per cycle, immediately before the
-# terminal wait below (event_wait_or_sleep) as well as at the top of the next
-# one, so a healthy cycle's beacon can legitimately age up to POLL seconds
-# between touches. fm_poll_derived_grace (bin/fm-wake-lib.sh, already sourced
-# transitively above) is the single owner of the max(300, poll+60)
-# derivation - see docs/turnend-guard.md "Guard grace and the poll cadence".
+# Beacon checkpoint cadence and grace rationale: docs/turnend-guard.md "Guard
+# grace and the poll cadence". fm_poll_derived_grace (bin/fm-wake-lib.sh,
+# already sourced transitively above) is the single owner of the
+# max(300, poll+60) derivation.
 WATCHER_STALE_GRACE=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-$(fm_poll_derived_grace "$POLL")}}
+# Rate-limit mid-cycle progress writes without forking for the clock. Invalid
+# or zero intervals use the default so a short cycle keeps cycle-top-only
+# beacon writes.
+WATCHER_CHECKPOINT_SECS=${FM_WATCHER_CHECKPOINT_SECS:-30}
+case "$WATCHER_CHECKPOINT_SECS" in ''|*[!0-9]*|0) WATCHER_CHECKPOINT_SECS=30 ;; esac
+WATCHER_BEAT_AT=$SECONDS
+watcher_beat_touch() {
+  touch "$STATE/.last-watcher-beat"
+  WATCHER_BEAT_AT=$SECONDS
+}
+# Called synchronously at step boundaries: a stuck step cannot refresh liveness.
+# A command substitution may touch without updating the parent's clock, causing
+# one harmless extra touch.
+watcher_checkpoint() {
+  [ $((SECONDS - WATCHER_BEAT_AT)) -ge "$WATCHER_CHECKPOINT_SECS" ] || return 0
+  watcher_beat_touch
+}
 HEARTBEAT=${FM_HEARTBEAT:-600}        # base seconds between heartbeat scans
 HEARTBEAT_MAX=${FM_HEARTBEAT_MAX:-7200}  # heartbeat backoff cap
 CHECK_INTERVAL=${FM_CHECK_INTERVAL:-300}  # seconds between *.check.sh sweeps
@@ -671,7 +686,7 @@ signal_turnend_panes_churned() {  # <file> ...
   [ -e "$CONFIG/turnend-churn-absorb" ] || return 1
   local f base task meta kind w key backend label terminal prev now since now_s absorb_secs marker age
   local rec_task task_index i j count hash_file hash_bytes created
-  local max_absorb_secs=9223372036854775807
+  local max_absorb_secs=9223372036854775807 checkpointed=0
   local -a signal_tasks=() snapshot_tasks=() snapshot_kinds=()
   local -a snapshot_windows=() snapshot_keys=() snapshot_backends=() snapshot_labels=()
   local -a signal_indexes=() churn_indexes=() churned_keys=() missing_keys=() created_keys=()
@@ -742,6 +757,9 @@ signal_turnend_panes_churned() {  # <file> ...
     [ "${snapshot_kinds[$task_index]}" != secondmate ] || return 1
   done
   for ((i = 0; i < ${#signal_tasks[@]}; i++)); do
+    if [ "$i" -gt 0 ] && command -v watcher_checkpoint >/dev/null 2>&1; then
+      watcher_checkpoint || return 1
+    fi
     task=${signal_tasks[$i]}
     crew_is_provably_working "$task" && continue
     task_index=${signal_indexes[$i]}
@@ -756,6 +774,10 @@ signal_turnend_panes_churned() {  # <file> ...
   fi
   absorb_secs=$((10#$TURNEND_CHURN_ABSORB_SECS))
   for task_index in "${churn_indexes[@]}"; do
+    if [ "$checkpointed" -eq 1 ] && command -v watcher_checkpoint >/dev/null 2>&1; then
+      watcher_checkpoint || return 1
+    fi
+    checkpointed=1
     w=${snapshot_windows[$task_index]}
     key=${snapshot_keys[$task_index]}
     backend=${snapshot_backends[$task_index]}
@@ -908,6 +930,7 @@ secondmate_wake_stall_tick() {
     [ -e "$meta" ] || continue
     kind=$(fm_meta_get "$meta" kind)
     [ "$kind" = secondmate ] || continue
+    watcher_checkpoint
     remote_host=$(fm_meta_get "$meta" remote_host)
     [ -z "$remote_host" ] || continue
     task=${meta##*/}
@@ -3330,7 +3353,7 @@ while :; do
 
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
-  touch "$STATE/.last-watcher-beat"
+  watcher_beat_touch
 
   # A persisted echo batch whose window elapsed - including one inherited from a
   # watcher that restarted mid-window - is delivered before any other cycle work,
@@ -3341,18 +3364,21 @@ while :; do
   # parent reports, observe backend busy/idle turn completion, send one recovery
   # repost after grace, and escalate once if the recovery turn is also missed.
   # No conversation scraping; unresolved records are never silently expired.
-  fm_pending_reply_tick "$STATE" || true
+  fm_pending_reply_tick "$STATE" watcher_checkpoint || true
+  watcher_checkpoint
   open_decision_reminder_tick '' || {
     echo 'watcher: open-decision reminder check failed' >&2
     exit 1
   }
   [ -z "$OPEN_DECISION_REMINDER" ] || wake "$OPEN_DECISION_REMINDER"
+  watcher_checkpoint
 
   captain_hold_due_tick || {
     echo 'watcher: captain-hold due check failed' >&2
     exit 1
   }
   [ -z "$CAPTAIN_HOLD_DUE_REMINDER" ] || wake "$CAPTAIN_HOLD_DUE_REMINDER"
+  watcher_checkpoint
 
   # A live secondmate endpoint does not prove that its own wake loop is alive.
   # Observe the foreign queue before the rest of this cycle so an aged row wakes
@@ -3361,10 +3387,12 @@ while :; do
     echo "watcher: secondmate wake-loop observation failed" >&2
     exit 1
   }
+  watcher_checkpoint
 
   # Undelivered main-wake alarm: strictly read-only and best-effort, so a
   # marker or channel failure can never interrupt the watch loop.
   main_wake_undelivered_tick || true
+  watcher_checkpoint
 
   # No-Mistakes PR-guard backstop: a no-mistakes ship whose worker opened its
   # own PR has no run to prove, so surface it once while the branch has none.
@@ -3372,10 +3400,12 @@ while :; do
     echo "watcher: no-mistakes PR guard scan failed" >&2
     exit 1
   }
+  watcher_checkpoint
 
   # Live-ops budget backstop: an over-budget step becomes a keyed status
   # decision before the signal scan below reads the status files.
   liveops_budget_tick
+  watcher_checkpoint
 
   # Local Communication Officer: converge the inbox poll shim with the opt-in,
   # then ring once for any bridge row the gateway recorded since the last ring.
@@ -3384,6 +3414,7 @@ while :; do
   # An unanswered request whose close was coalesced away earns a bounded
   # reminder rather than waiting for some unrelated wake.
   ext_overdue_tick
+  watcher_checkpoint
 
   # Process-to-event liveness repair. Remote-reply routes converge first:
   # ensure-armed registers any live route that lost its source (without SSH),
@@ -3395,19 +3426,23 @@ while :; do
   FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-procevent-remote-reply.sh" ensure-armed >/dev/null 2>&1 || true
   if [ -d "$STATE/procevent" ]; then
     FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-procevent.sh" reconcile >/dev/null 2>&1 || true
+    watcher_checkpoint
   fi
   # Then deliver any queued-but-unsurfaced result, including one a runner
   # published while this watcher was between cycles.
   procevent_surface_queued
+  watcher_checkpoint
 
   # Opt-in idle auto-sleep (config/idle-sleep). The tick reads only local
   # records and detaches any guarded sleep attempt, so it never blocks this
   # cycle; it prints reasons for previously unreported refusals or malformed lines.
   idle_sleep_tick
+  watcher_checkpoint
 
   # A process-event result carries richer adapter-owned wake context than the
   # generic recovery reason, so give that owner first refusal.
   resurface_after_downtime
+  watcher_checkpoint
 
   # Slow per-task checks (firstmate writes these, e.g. a merged-PR poll).
   # Time-based via .last-check mtime so the cadence survives watcher restarts.
@@ -3419,6 +3454,7 @@ while :; do
   if [ "$(age_of "$STATE/.last-check")" -ge "$CHECK_INTERVAL" ]; then
     rejected_checks=
     for c in "$STATE"/*.check.sh; do
+      watcher_checkpoint
       [ -e "$c" ] || continue
       is_pr_poll=0
       # A check that appends its own durable wake records before it consumes
@@ -3675,6 +3711,7 @@ EOF
   # stale hash is surfaced, absorbed, or timed toward escalation once (.stale-*
   # remembers the hash already classified).
   while IFS= read -r w; do
+    watcher_checkpoint
     kind=$(window_kind "$w")
     task=$(window_to_task "$w" "$STATE")
     [ -z "$task" ] || inbox_steer_check "$w" "$task"
@@ -3950,5 +3987,6 @@ EOF
 
   # Terminal wait: a bounded native-event wait for push-capable homes (herdr),
   # else the blind poll sleep. See event_wait_or_sleep.
+  watcher_checkpoint
   event_wait_or_sleep
 done

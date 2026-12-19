@@ -6,7 +6,8 @@
 # work (a state/<id>.meta exists), an X-mode relay poll
 # (state/x-watch.check.sh), a local Communication Officer poll
 # (state/ext-watch.check.sh), and whether its watcher has a fresh liveness beacon
-# (state/.last-watcher-beat, touched every poll cycle, within the grace window).
+# (state/.last-watcher-beat, touched every poll cycle and at step boundaries
+# within it, within the grace window).
 # bin/fm-turnend-guard.sh uses the PID-strict fm_watcher_healthy from
 # bin/fm-wake-lib.sh for its block decision. bin/fm-guard.sh uses the model-aware
 # fm_watcher_supervision_verdict (also in bin/fm-wake-lib.sh): under the Claude
