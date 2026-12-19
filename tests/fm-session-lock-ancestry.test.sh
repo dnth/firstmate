@@ -551,7 +551,6 @@ for (const mode of ["recover", "unknown", "live", "fresh", "inaccessible"]) {
     const pid = mode === "live" ? String(process.pid) : dead;
     if (mode !== "recover") fs.writeFileSync(lock + "/pid", dead);
     if (mode !== "fresh") fs.writeFileSync(owner + "/pid", pid);
-    if (mode === "recover") fs.writeFileSync(owner + "/pid-start", "dead holder");
     if (mode === "unknown") fs.writeFileSync(lock + "/other", "keep");
     if (mode !== "fresh") fs.utimesSync(owner, 1, 1);
     fs.utimesSync(lock, 1, 1);
