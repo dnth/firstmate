@@ -47,7 +47,7 @@ Verify setup by spawning a small task and confirming its `fm-<id>` window appear
 ### Agent liveness probe
 
 A target-existence check proves only that the pane exists.
-It compares the recorded target literally against the session's windows and panes, so a vanished window never resolves through tmux's prefix matching to a live sibling such as `fm-api-v2`; key sends and text submits require the same exact membership before typing.
+It compares the recorded target literally against the session, window, and pane identity tmux resolves, so a vanished window never resolves through tmux's prefix matching to a live sibling such as `fm-api-v2`; key sends and text submits require the same exact membership before typing.
 The deeper tmux agent-liveness probe first verifies exact window membership, then reads process names to distinguish a running harness from a bare idle shell.
 It classifies recognized Claude, Codex, OpenCode, Pi, pi-signed, Grok, and Kimi process names as `alive`, common shells as `dead`, an authoritatively absent window as `missing`, unreadable state as `unreadable`, and every other process as `ambiguous`.
 OMP recovery first validates its task-bound metadata and then distinguishes the two supported process shapes.

@@ -1396,7 +1396,7 @@ test_release_is_attended_only() {
 # once it holds the task control lock: the captain can enter away mode during
 # the wait, and the release then refuses with the hold still in place.
 test_release_rechecks_away_after_waiting_on_task_lock() {
-  local home show rc holder release_pid i
+  local home show rc holder release_pid
   home=$(make_home release-race)
   tasks_in "$home" add sample-widget "Ship the sample widget" --kind ship --repo sample >/dev/null \
     || fail "could not create the held work item"
@@ -1411,7 +1411,7 @@ test_release_rechecks_away_after_waiting_on_task_lock() {
     bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_acquire_wait "$2" && : > "$3" && sleep 30' _ \
     "$ROOT" "$home/state/.control-sample-widget.lock" "$home/control-held" &
   holder=$!
-  for i in $(seq 1 100); do [ -e "$home/control-held" ] && break; sleep 0.1; done
+  for _ in $(seq 1 100); do [ -e "$home/control-held" ] && break; sleep 0.1; done
   [ -e "$home/control-held" ] || { kill "$holder" 2>/dev/null || true; fail "the task control lock was not taken"; }
 
   rc=0
@@ -1435,7 +1435,7 @@ test_release_rechecks_away_after_waiting_on_task_lock() {
 # A release-mode card still offers the standing defer and abandon answers, and
 # neither lifts the hold by release, so the away record must not refuse them.
 test_release_mode_defer_and_abandon_ungated_while_away() {
-  local home id defer_id abandon_id out show
+  local home defer_id abandon_id out show
   command -v git >/dev/null 2>&1 || { echo "skip: release-mode standing answers need git"; return 0; }
   home=$(make_window_home release-away-actions)
   defer_id=away-defer-card

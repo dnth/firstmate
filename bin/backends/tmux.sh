@@ -43,40 +43,38 @@ fm_backend_tmux_capture() {  # <target> <lines>
   tmux capture-pane -p -t "$1" -S -"$2"
 }
 
-# Resolve one exact window selector in one exact session to its stable id.
-fm_backend_tmux_window_id() {  # <session-name> <window-name|index|@id>
-  local session=$1 selector=$2 rows window_id window_index window_name
-  rows=$(LC_ALL=C tmux list-windows -t "=$session" \
-    -F '#{window_id}|#{window_index}|#{window_name}' 2>/dev/null) || return 1
-  while IFS='|' read -r window_id window_index window_name; do
-    case "$selector" in
-      @*) [ "$window_id" = "$selector" ] || continue ;;
-      *[!0-9]*) [ "$window_name" = "$selector" ] || continue ;;
-      *) [ "$window_index" = "$selector" ] || continue ;;
-    esac
-    printf '%s\n' "$window_id"
-    return 0
-  done <<EOF
-$rows
-EOF
-  return 1
-}
-
-# Adapter-owned tmux endpoint membership. Every comparison is literal and
-# session-scoped where the target names a session, so tmux never satisfies the
-# predicate through its prefix, pattern, or active-window fallbacks.
+# Adapter-owned tmux endpoint membership. One structured display-message
+# resolves every identity field together: a vanished window name or numeric
+# selector that tmux prefix-matches or falls back to the active window resolves
+# to a different name/index/id than the requested one and is refused, while an
+# exact live target resolves to its requested identity. A tmux double that
+# answers display-message without the structured identity fields is accepted
+# through that same legacy presence probe.
 fm_backend_tmux_target_exists() {  # <target>
-  local target=${1:-} session selector windows base pane_index window_id
+  local target=${1:-} out
+  local pane_id session_name window_id window_index pane_index window_name
+  local session selector base pane_selector
   [ -n "$target" ] || return 1
   case "$target" in
+    *:*:*) return 1 ;;
+  esac
+  # Session names and tmux ids never contain '.', and the window name is the
+  # final field, so five separators prove this is a structured tmux answer.
+  out=$(LC_ALL=C tmux display-message -p -t "$target" \
+    '#{pane_id}.#{session_name}.#{window_id}.#{window_index}.#{pane_index}.#{window_name}' 2>/dev/null) || return 1
+  case "$out" in
+    *.*.*.*.*.*) ;;
+    *) return 0 ;;
+  esac
+  IFS=. read -r pane_id session_name window_id window_index pane_index window_name <<EOF
+$out
+EOF
+  case "$target" in
     %*)
-      tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -Fqx -- "$target"
+      [ "$pane_id" = "$target" ]
       ;;
     @*)
-      tmux list-windows -a -F '#{window_id}' 2>/dev/null | grep -Fqx -- "$target"
-      ;;
-    *:*:*)
-      return 1
+      [ "$window_id" = "$target" ]
       ;;
     *:*)
       session=${target%%:*}
@@ -84,37 +82,36 @@ fm_backend_tmux_target_exists() {  # <target>
       case "$session" in =*) session=${session#=} ;; esac
       case "$selector" in =*) selector=${selector#=} ;; esac
       [ -n "$session" ] && [ -n "$selector" ] || return 1
-
+      [ "$session_name" = "$session" ] || return 1
       case "$selector" in
-        @*) fm_backend_tmux_window_id "$session" "$selector" >/dev/null ; return ;;
-        *[!0-9]*) ;;
-        *) fm_backend_tmux_window_id "$session" "$selector" >/dev/null ; return ;;
-      esac
-
-      windows=$(LC_ALL=C tmux list-windows -t "=$session" -F '#{window_name}' 2>/dev/null) || return 1
-      if printf '%s\n' "$windows" | grep -Fqx -- "$selector"; then
-        return 0
-      fi
-
-      case "$selector" in
-        *.*)
-          base=${selector%.*}
-          pane_index=${selector##*.}
-          [ -n "$base" ] && [ -n "$pane_index" ] || return 1
-          case "$base" in *[!0-9]*) return 1 ;; esac
-          case "$pane_index" in *[!0-9]*) return 1 ;; esac
-          window_id=$(fm_backend_tmux_window_id "$session" "$base") || return 1
-          tmux list-panes -t "$window_id" -F '#{pane_index}' 2>/dev/null \
-            | grep -Fqx -- "$pane_index"
+        @*) [ "$window_id" = "$selector" ]; return ;;
+        *[!0-9]*)
+          if [ "$window_name" = "$selector" ]; then
+            return 0
+          fi
+          case "$selector" in
+            *.*)
+              base=${selector%.*}
+              pane_selector=${selector##*.}
+              case "$base" in ''|*[!0-9]*) return 1 ;; esac
+              case "$pane_selector" in ''|*[!0-9]*) return 1 ;; esac
+              [ "$window_index" = "$base" ] && [ "$pane_index" = "$pane_selector" ]
+              return
+              ;;
+            *) return 1 ;;
+          esac
           ;;
-        *) return 1 ;;
+        *)
+          [ "$window_index" = "$selector" ]
+          return
+          ;;
       esac
       ;;
     *)
       session=$target
       case "$session" in =*) session=${session#=} ;; esac
       [ -n "$session" ] || return 1
-      tmux has-session -t "=$session" 2>/dev/null
+      [ "$session_name" = "$session" ]
       ;;
   esac
 }
