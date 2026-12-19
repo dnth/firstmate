@@ -521,6 +521,78 @@ SH
   pass "session-lock e2e: fm-lock.sh names the OMP daemon broker and reclaims a broker-pinned lock"
 }
 
+# Exercise the claim wait through fm-lock.sh. A dead owner nested inside a
+# real directory used to leave startup polling forever, even under .steal.
+test_session_claim_directory_residue() {
+  local dir
+  dir="$TMP_ROOT/claim-residue"
+  mkdir -p "$dir"
+  "$NAMED_CLAUDE" -c 'node - "$@"; exit $?' _ "$ROOT/bin" "$dir" <<'JS' || fail "session claim directory recovery"
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const [, , bin, root] = process.argv;
+const dead = "2147483647";
+assert.throws(() => process.kill(Number(dead), 0), {code: "ESRCH"});
+
+for (const mode of ["recover", "unknown", "live", "fresh", "inaccessible"]) {
+  if (mode === "inaccessible" && !process.getuid?.()) continue;
+  for (const suffix of ["", ".steal"]) {
+    const home = root + "/" + mode + suffix;
+    const state = home + "/state";
+    const claim = state + "/.lock.acquire";
+    const lock = claim + suffix;
+    const owner = lock + "/.lock.acquire" + suffix + ".owner.fixture";
+    fs.mkdirSync(owner, {recursive: true});
+    if (suffix) {
+      fs.mkdirSync(claim);
+      fs.writeFileSync(claim + "/pid", dead);
+    }
+    const pid = mode === "live" ? String(process.pid) : dead;
+    if (mode !== "recover") fs.writeFileSync(lock + "/pid", dead);
+    if (mode !== "fresh") fs.writeFileSync(owner + "/pid", pid);
+    if (mode === "unknown") fs.writeFileSync(lock + "/other", "keep");
+    if (mode !== "fresh") fs.utimesSync(owner, 1, 1);
+    fs.utimesSync(lock, 1, 1);
+    const options = {encoding: "utf8", timeout: 5000,
+      env: {...process.env, FM_HOME: home, FM_STATE_OVERRIDE: state}};
+    if (mode === "live" || mode === "fresh") {
+      options.env.FM_LOCK_STALE_AFTER = "60";
+      const result = spawnSync("bash", ["-c",
+        '. "$1"; fm_lock_try_acquire "$2"', "_", bin + "/fm-wake-lib.sh", claim], options);
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(fs.readFileSync(lock + "/pid", "utf8"), dead);
+      assert.ok(fs.statSync(owner).isDirectory());
+      if (mode === "live") assert.equal(fs.readFileSync(owner + "/pid", "utf8"), pid);
+      continue;
+    }
+    if (mode === "inaccessible") fs.chmodSync(lock, 0o600);
+    let result;
+    try {
+      if (mode === "inaccessible" && fs.existsSync(lock + "/pid")) continue;
+      result = spawnSync("bash", [bin + "/fm-lock.sh"], options);
+    } finally {
+      if (mode === "inaccessible") fs.chmodSync(lock, 0o700);
+    }
+    assert.ok(!result.error, mode + " " + lock + " " + result.error);
+    if (mode === "recover") {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(fs.readFileSync(state + "/.lock", "utf8").trim(), String(process.ppid));
+      assert.deepEqual(fs.readdirSync(state), [".lock"]);
+    } else {
+      assert.equal(result.status, 1, result.stderr);
+      assert.ok(result.stderr.includes("cannot reclaim lock directory " + lock + ";"), result.stderr);
+      assert.ok(!fs.existsSync(state + "/.lock"));
+      if (mode === "unknown") assert.equal(fs.readFileSync(lock + "/other", "utf8"), "keep");
+      else assert.equal(fs.readFileSync(owner + "/pid", "utf8"), pid);
+    }
+  }
+}
+JS
+  pass "session claim and steal directories recover dead owners, protect live owners and name blocked paths"
+}
+
+test_session_claim_directory_residue
 test_version_named_session_is_identified_on_both_platforms
 test_ordinary_paths_are_never_harness_processes
 test_harness_beyond_a_gap_never_owns_the_lock
