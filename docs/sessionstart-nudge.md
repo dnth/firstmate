@@ -17,6 +17,8 @@ Before printing, the wrapper reads `state/.lock` and walks at most eight parents
 If the lock names a live pid in that ancestry, session start already ran in this harness session and the wrapper stays silent.
 Every path exits 0, including malformed state and adapter errors, because a Claude SessionStart exit 2 blocks session initialization.
 
+If [session lock acquisition](../bin/fm-lock.sh) reports an unreclaimable lock directory, inspect the named path's contents and permissions before retrying.
+
 ## Harness transports
 
 | Harness | Tracked transport | Current compatibility |

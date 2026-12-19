@@ -5,6 +5,10 @@
 # PID of any one tool call, which is dead moments after it is written.
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
 #        fm-lock.sh status    print holder and liveness; always exits 0
+#
+# Session claims wait for live holders of state/.lock.acquire and its .steal
+# mutex. The shared lock helpers recover dead directory records. If a stale
+# directory cannot be removed, fail read-only and name the path to inspect.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -72,7 +76,7 @@ release_claim_lock() {
 }
 trap release_claim_lock EXIT
 trap 'exit 1' HUP INT TERM
-fm_lock_acquire_wait "$CLAIM_LOCK" || exit 1
+fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable || exit 1
 CLAIM_LOCK_HELD=1
 
 if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then

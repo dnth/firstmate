@@ -218,6 +218,7 @@ fm_lock_clean_known_files() {
   local lockdir=$1
   rm -f \
     "$lockdir/pid" \
+    "$lockdir/pid-start" \
     "$lockdir/fm-home" \
     "$lockdir/pid-identity" \
     "$lockdir/role" \
@@ -335,7 +336,10 @@ fm_lock_claim() {
 fm_lock_try_create() {
   local lockdir=$1 allowed_steal_owner=${2:-} ownerdir
   FM_LOCK_OWNER_DIR=
-  ownerdir=$(fm_lock_owner_dir "$lockdir") || return 1
+  if ! ownerdir=$(fm_lock_owner_dir "$lockdir"); then
+    fm_lock_discard_owner "$ownerdir"
+    return 1
+  fi
   if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
     fm_lock_discard_owner "$ownerdir"
     return 1
@@ -361,6 +365,10 @@ fm_lock_try_create() {
 
 fm_lock_remove_path() {
   local lockdir=$1 ownerdir
+  if [ "${2:-}" = stale-directory ]; then
+    fm_lock_reap_dead_directory "$lockdir"
+    return
+  fi
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
     rm -f "$lockdir" 2>/dev/null || return 1
@@ -384,6 +392,60 @@ fm_lock_mid_acquire_is_fresh() {
   return 1
 }
 
+# Legacy real directories can contain nested owner records. An old parent
+# does not prove a nested holder is dead or finished publishing its pid.
+fm_lock_nested_owners_stale() {
+  local lockdir=$1 base=${2:-${1##*/}} owner pid
+  for owner in "$lockdir/$base.owner."*; do
+    [ -d "$owner" ] && [ ! -L "$owner" ] || continue
+    pid=$(cat "$owner/pid" 2>/dev/null || true)
+    fm_pid_alive "$pid" && return 1
+    fm_lock_mid_acquire_is_fresh "$owner" "$pid" && return 1
+  done
+  return 0
+}
+
+# Pin cleanup to the directory through cwd so it cannot follow a successor
+# symlink. Only a stable, unremovable directory warrants a named refusal.
+fm_lock_reap_dead_directory() {
+  local lockdir=$1 path base identity pid owner
+  local -a identity_stat
+  path=$(fm_lock_abs_path "$lockdir") || return 1
+  base=${path##*/}
+  if (
+    if [ "$_FM_UNAME" = Darwin ]; then
+      identity_stat=(/usr/bin/stat -f '%d:%i')
+    else
+      identity_stat=(stat -c '%d:%i')
+    fi
+    identity=$("${identity_stat[@]}" "$path" 2>/dev/null) || exit 1
+    if ! cd -- "$path" 2>/dev/null; then
+      [ ! -L "$path" ] && [ -d "$path" ] \
+        && [ "$identity" = "$("${identity_stat[@]}" "$path" 2>/dev/null)" ] && exit 2
+      exit 1
+    fi
+    [ ! -L "$path" ] && [ . -ef "$path" ] || exit 1
+    pid=$(cat ./pid 2>/dev/null || true)
+    fm_pid_alive "$pid" && exit 1
+    fm_lock_mid_acquire_is_fresh . "$pid" && exit 1
+    fm_lock_nested_owners_stale . "$base" || exit 1
+    for owner in "./$base.owner."*; do
+      [ -d "$owner" ] && [ ! -L "$owner" ] || continue
+      fm_lock_discard_owner "$owner"
+    done
+    fm_lock_clean_known_files .
+    [ . -ef "$path" ] || exit 1
+    rmdir -- "$path" 2>/dev/null && exit 0
+    [ . -ef "$path" ] || exit 1
+    exit 2
+  ); then
+    return 0
+  elif [ "$?" -eq 2 ]; then
+    FM_LOCK_RECLAIM_FAILED_PATH=$lockdir
+  fi
+  return 1
+}
+
 fm_lock_recheck_stale_owner() {
   local lockdir=$1 expected_owner=$2 expected_pid=$3 actual_pid
   if [ -n "$expected_owner" ]; then
@@ -398,6 +460,9 @@ fm_lock_recheck_stale_owner() {
   fi
   if fm_lock_mid_acquire_is_fresh "$lockdir" "$actual_pid"; then
     return 1
+  fi
+  if [ -d "$lockdir" ] && [ ! -L "$lockdir" ]; then
+    fm_lock_nested_owners_stale "$lockdir" || return 1
   fi
   return 0
 }
@@ -918,6 +983,7 @@ fm_lock_try_acquire() {
   FM_LOCK_HELD_PID=
   FM_LOCK_OWNER_DIR=
   FM_LOCK_RECOVERED_PID=
+  FM_LOCK_RECLAIM_FAILED_PATH=
 
   # Locks are directories (or ownership symlinks); an ordinary file is an
   # invalid, unacquirable shape and must not enter stale-owner recovery.
@@ -990,7 +1056,11 @@ fm_lock_try_acquire() {
     FM_LOCK_OWNER_DIR=
     return 1
   fi
-  fm_lock_remove_path "$lockdir" || true
+  if [ -n "$primary_owner" ]; then
+    fm_lock_remove_path "$lockdir" || true
+  elif [ -d "$lockdir" ]; then
+    fm_lock_remove_path "$lockdir" stale-directory || true
+  fi
   rc=1
   if fm_lock_try_create "$lockdir" "$steal_owner"; then
     rc=0
@@ -1006,13 +1076,19 @@ fm_lock_try_acquire() {
   return "$rc"
 }
 
+# Only callers opting into --refuse-unreapable fail on stale directory
+# residue. Live contention keeps waiting in either mode.
 fm_lock_acquire_wait() {
-  local lockdir=$1 status
+  local lockdir=$1 status refuse_unreapable=${2:-}
   while :; do
     fm_lock_try_acquire "$lockdir"
     status=$?
     [ "$status" -eq 0 ] && return 0
     [ "$status" -eq 2 ] && return 2
+    if [ "$refuse_unreapable" = --refuse-unreapable ] && [ -n "$FM_LOCK_RECLAIM_FAILED_PATH" ]; then
+      echo "error: cannot reclaim lock directory $FM_LOCK_RECLAIM_FAILED_PATH; inspect its contents and permissions" >&2
+      return 1
+    fi
     sleep 0.1
   done
 }
