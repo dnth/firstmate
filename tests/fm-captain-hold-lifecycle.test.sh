@@ -1432,6 +1432,45 @@ test_release_rechecks_away_after_waiting_on_task_lock() {
   pass "a release waiting on the task lock rechecks the away posture under the lock"
 }
 
+# A release-mode card still offers the standing defer and abandon answers, and
+# neither lifts the hold by release, so the away record must not refuse them.
+test_release_mode_defer_and_abandon_ungated_while_away() {
+  local home id defer_id abandon_id out show
+  command -v git >/dev/null 2>&1 || { echo "skip: release-mode standing answers need git"; return 0; }
+  home=$(make_window_home release-away-actions)
+  defer_id=away-defer-card
+  abandon_id=away-abandon-card
+  seed_window_call "$home" "$defer_id"
+  seed_window_call "$home" "$abandon_id"
+  : > "$home/state/.afk"
+
+  out=$(printf '%s\t%s\t%s\t%s\n' "$defer_id" "Save and defer" "Save and defer" "release" \
+    | FM_CAPTAIN_HOLD_TODAY=2026-12-13 run_captain "$home" answers --source "captain's deck" \
+      2> "$home/defer.err") \
+    || fail "a defer on a release-mode card was refused while away: $(cat "$home/defer.err")"
+  assert_contains "$out" "deferred: $defer_id until 2026-12-20" \
+    "a release-mode defer did not re-hold through --until"
+  assert_not_contains "$out" "refused:" "the away record refused a release-mode defer"
+  assert_grep "window-closed: $defer_id" "$home/defer.err" \
+    "a release-mode defer did not clear its idle window"
+  show=$(tasks_in "$home" show "$defer_id" --full)
+  assert_contains "$show" "hold_kind: captain" "a release-mode defer lost its captain hold while away"
+  assert_contains "$show" "hold_until: 2026-12-20" "a release-mode defer lost its revisit date"
+  assert_not_contains "$show" "Resolution mode" "a release-mode defer recorded a release while away"
+
+  out=$(printf '%s\t%s\t%s\t%s\n' "$abandon_id" "Abandon" "Abandon" "release" \
+    | run_captain "$home" answers --source "captain's deck" 2> "$home/abandon.err") \
+    || fail "an abandon on a release-mode card was refused while away: $(cat "$home/abandon.err")"
+  assert_contains "$out" "closed: $abandon_id" "a release-mode abandon did not close the call"
+  assert_not_contains "$out" "refused:" "the away record refused a release-mode abandon"
+  assert_grep "window-closed: $abandon_id" "$home/abandon.err" \
+    "a release-mode abandon did not clear its idle window"
+  show=$(tasks_in "$home" show "$abandon_id" --full)
+  assert_contains "$show" "state: done" "a release-mode abandon left the call open"
+  assert_contains "$show" "Answer: Abandon" "a release-mode abandon lost the captain's words"
+  pass "a release-mode card defers and abandons while away without being refused"
+}
+
 # Out-of-band closes stay recordable: when a held task was closed by hand, the
 # captain's words still land durably instead of being refused as absent.
 test_out_of_band_close_is_recordable() {
@@ -2220,5 +2259,6 @@ test_out_of_band_close_is_recordable
 test_answer_refuses_close_while_worker_is_live
 test_release_is_attended_only
 test_release_rechecks_away_after_waiting_on_task_lock
+test_release_mode_defer_and_abandon_ungated_while_away
 test_self_held_call_answered_then_archived_still_verifies
 test_archive_never_settles_an_unanswered_call

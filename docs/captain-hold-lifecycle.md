@@ -16,8 +16,8 @@ Publishing the stamp first ensures a snapshot cannot observe a newly captain-hel
 Retries of an active hold preserve its hold-set timestamp and every body line, while re-holding released work starts a new timestamped lifecycle; a closed task is refused rather than reopened, and `--until` stores the captain's own deferral date through tasks-axi's date gate.
 
 The `answer` subcommand records the captain's exact words and resolves the call in the same act: it closes a question-shaped call, while `answer --release` frees a captain-gated work item to proceed without completing it.
-Release is attended-only: while the away record `state/.afk` exists, `answer --release` and a keyed `release` line are refused before any write, and the [script header](../bin/fm-captain-hold.sh) owns the refusal text and the lock-time recheck; the captain releases the hold after returning.
-A closing answer without `--release` is not gated by the away record.
+Release is attended-only: while the away record `state/.afk` exists, `answer --release` and a keyed answer that actually releases the hold are refused before any write, and the [script header](../bin/fm-captain-hold.sh) owns the refusal text and the lock-time recheck; the captain releases the hold after returning.
+A closing answer without `--release`, and a deferral or abandonment of a release-mode card, is not gated by the away record.
 The [script header](../bin/fm-captain-hold.sh) owns the live-worker guard and explicit close override.
 It requires a non-empty captain decision file of at most 8192 bytes.
 With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`; the [script header](../bin/fm-captain-hold.sh) owns the exact refused shapes.

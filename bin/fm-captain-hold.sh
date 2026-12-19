@@ -88,12 +88,14 @@
 # `--release` to lift the hold so the work resumes, or `--close-live` to close
 # it deliberately, which records the same answered mode as a question close.
 # Question-shaped held items with no worker metadata close exactly as before.
-# `--release` is attended-only: while the away record state/.afk exists it is
-# refused before anything is written, so an away-mode supervisor cannot lift a
-# captain hold with its own words and then steer the held work; the captain
-# releases the hold in an attended session. A closing answer without
-# `--release` is not gated by posture. A keyed `release` line on the `answers`
-# intake is refused the same way and reported as `refused:`.
+# `--release` is attended-only: while the away record state/.afk exists an
+# answer that actually releases the hold is refused before anything is written,
+# so an away-mode supervisor cannot lift a captain hold with its own words and
+# then steer the held work; the captain releases the hold in an attended
+# session. A closing answer without `--release`, and a deferral or abandonment
+# of a release-mode card, does not release the hold and is not gated by
+# posture. A keyed answer on the `answers` intake that releases is refused the
+# same way and reported as `refused:`.
 # An exact retry also completes unfinished ordering normalization and
 # is idempotent only when its requested close mode
 # matches the newest record; a changed decision or a mode mismatch is rejected.
@@ -1933,11 +1935,6 @@ command_answers() {
         continue
         ;;
     esac
-    if [ "$release_flag" = --release ] && ! release_attended; then
-      printf 'refused: %s (%s)\n' "$key" "$RELEASE_AWAY_REASON"
-      skipped=$((skipped + 1))
-      continue
-    fi
     action=$(fm_captain_answer_action "$answer") || fail "could not classify the answer"
     defer_date=''
     case "$action" in
@@ -2066,6 +2063,13 @@ command_answers() {
         printf 'skipped: %s (%s)\n' "$id" "$reason"
         skipped=$((skipped + 1))
       fi
+      continue
+    fi
+    # Only an answer that actually releases the hold is attended-only: a
+    # deferral, abandonment, close-live, or exact replay already returned above.
+    if [ "$release_flag" = --release ] && ! release_attended; then
+      printf 'refused: %s (%s)\n' "$key" "$RELEASE_AWAY_REASON"
+      skipped=$((skipped + 1))
       continue
     fi
     # shellcheck disable=SC2086  # release_flag is empty or a single literal flag.

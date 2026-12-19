@@ -273,9 +273,10 @@ POLL=${FM_POLL:-15}                   # seconds between cycles
 # max(300, poll+60) derivation.
 WATCHER_STALE_GRACE=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-$(fm_poll_derived_grace "$POLL")}}
 # Rate-limit mid-cycle progress writes without forking for the clock. Invalid
-# or zero intervals use the default so a short cycle keeps cycle-top-only
-# beacon writes.
-WATCHER_CHECKPOINT_SECS=${FM_WATCHER_CHECKPOINT_SECS:-30}
+# or zero intervals use the fixed 30-second default; a short cycle keeps
+# cycle-top-only beacon writes. FM_WATCHER_CHECKPOINT_SECS_TEST is a test-only
+# override so the beacon regression can observe step-boundary touches quickly.
+WATCHER_CHECKPOINT_SECS=${FM_WATCHER_CHECKPOINT_SECS_TEST:-30}
 case "$WATCHER_CHECKPOINT_SECS" in ''|*[!0-9]*|0) WATCHER_CHECKPOINT_SECS=30 ;; esac
 WATCHER_BEAT_AT=$SECONDS
 watcher_beat_touch() {

@@ -119,11 +119,13 @@ fm_backend_tmux_target_exists() {  # <target>
   esac
 }
 
-# fm_backend_tmux_send_key: one named key. Mirrors fm-send.sh's --key path:
-# `tmux display-message -p -t "$T" '#{pane_id}' >/dev/null`, then
-# `tmux send-keys -t "$T" "$2"`.
+# fm_backend_tmux_send_key: one named key. Requires exact target membership
+# before typing, so a vanished window name cannot prefix-match a live sibling;
+# then mirrors fm-send.sh's --key path: `display-message -p -t "$T"
+# '#{pane_id}' >/dev/null`, then `send-keys -t "$T" "$2"`.
 fm_backend_tmux_send_key() {  # <target> <key>
-  tmux display-message -p -t "$1" '#{pane_id}' >/dev/null
+  fm_backend_tmux_target_exists "$1" || return 1
+  tmux display-message -p -t "$1" '#{pane_id}' >/dev/null || return 1
   tmux send-keys -t "$1" "$2"
 }
 

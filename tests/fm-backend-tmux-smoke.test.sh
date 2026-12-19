@@ -207,6 +207,38 @@ for stale_window in fm-api fm-release; do
 done
 pass "real tmux: direct and legacy task text sends refuse gone prefix and dotted targets without changing siblings"
 
+# A key sent to a vanished window must not prefix-match the live sibling either,
+# and the cheap target-exists probe the interrupt path consults must agree.
+for stale_window in fm-api fm-release; do
+  case "$stale_window" in
+    fm-api) sibling=fm-api-v2; log="$SHIM_DIR/prefix-text"; sentinel=key-prefix-sentinel ;;
+    *) sibling=fm-release.0; log="$SHIM_DIR/dotted-text"; sentinel=key-dotted-sentinel ;;
+  esac
+  tmux send-keys -t "$SESSION:$sibling" -l "$sentinel"
+  before=$(fm_backend_tmux_capture "$SESSION:$sibling" 200)
+  case "$before" in
+    *"$sentinel"*) : ;;
+    *) fail "real tmux: key-path sentinel did not reach live window $sibling" ;;
+  esac
+  if fm_backend_target_exists tmux "$SESSION:$stale_window"; then
+    fail "real tmux: fm_backend_target_exists accepted vanished prefix target $stale_window"
+  fi
+  if fm_backend_send_key tmux "$SESSION:$stale_window" Enter; then
+    fail "real tmux: fm_backend_send_key sent Enter to vanished prefix target $stale_window"
+  fi
+  after=$(fm_backend_tmux_capture "$SESSION:$sibling" 200)
+  [ "$before" = "$after" ] && [ ! -e "$log" ] \
+    || fail "real tmux: key send to vanished target $stale_window changed sibling $sibling"
+done
+fm_backend_target_exists tmux "$SESSION:fm-api-v2" \
+  || fail "real tmux: fm_backend_target_exists refused live window fm-api-v2"
+fm_backend_send_key tmux "$SESSION:fm-api-v2" Enter \
+  || fail "real tmux: fm_backend_send_key refused live window fm-api-v2"
+for _ in $(seq 1 50); do [ -f "$SHIM_DIR/prefix-text" ] && break; sleep 0.1; done
+[ -f "$SHIM_DIR/prefix-text" ] && [ "$(cat "$SHIM_DIR/prefix-text")" = key-prefix-sentinel ] \
+  || fail "real tmux: exact key send did not submit the typed sentinel to fm-api-v2: $(cat "$SHIM_DIR/prefix-text" 2>/dev/null)"
+pass "real tmux: key sends and target-exists require exact membership and do not prefix-match a live sibling"
+
 log="$SHIM_DIR/live-text"
 text_receiver fm-api "$log"
 verdict=$(fm_backend_tmux_send_text_submit "$SESSION:fm-api" /clear 1 0.1 0)
