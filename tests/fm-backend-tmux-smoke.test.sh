@@ -48,6 +48,9 @@ SH
 chmod +x "$SHIM_DIR/tmux"
 PATH="$SHIM_DIR:$PATH"
 export PATH
+# The stale-target cases drive the real bin/fm-send.sh against a temp home;
+# exempt them from the gate refusal like the shared test helpers do.
+export FM_GATE_REFUSE_BYPASS=1
 
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-backend.sh"
