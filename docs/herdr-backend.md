@@ -250,6 +250,8 @@ Typed-plane slash input, and dollar-prefixed skill input for Codex, uses the sha
 Typed-plane text is typed once; only Enter is retried.
 When native `agent get` identity is Claude, the adapter types only into an empty composer and, before that Enter, continues only when the selected composer shows the typed payload, or only Claude paste placeholders with no literal remainder.
 The same proof applies to an OMP send on an idle or done baseline - the shape the away-mode daemon's supervisor inject takes when `FM_SUPERVISOR_HARNESS=omp` reaches the backend as the harness argument - where the OMP submit snapshot has already proven the native identity is exactly `omp`.
+On an OMP target the composer read strips the box's `│` side borders from wrapped draft rows before comparing the payload.
+It accepts OMP's own `/command` autocomplete list only when that list starts directly under the bottom border with OMP's `❯ ` selection marker, spans at most `FM_BACKEND_HERDR_OMP_POPUP_MAX_LINES` rows (default 16), and leaves no box open below it; any other block under the box remains a stale transcript copy and refuses the send.
 Busy and blocked OMP baselines never take this path because their exact session-event and ask-answer proofs already refuse to confirm a merged or truncated payload.
 That comparison ignores whitespace and U+2063, the invisible mark that starts operational inputs and ends the from-firstmate label, because Claude's Herdr read-back never shows it.
 A composer that holds a shorter suffix, or a placeholder plus a literal remainder, does not receive Enter.

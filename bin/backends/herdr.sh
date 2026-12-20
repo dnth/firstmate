@@ -2743,6 +2743,9 @@ FM_BACKEND_HERDR_OMP_COMPOSER_MAX_LINES=${FM_BACKEND_HERDR_OMP_COMPOSER_MAX_LINE
 # composer.
 FM_BACKEND_HERDR_SEPARATED_COMPOSER_MAX_LINES=${FM_BACKEND_HERDR_SEPARATED_COMPOSER_MAX_LINES:-8}
 FM_BACKEND_HERDR_OMP_COMPOSER_MIN_WIDTH=${FM_BACKEND_HERDR_OMP_COMPOSER_MIN_WIDTH:-20}
+# OMP draws its /command autocomplete list directly below the live box; accept
+# at most this many rows there (fm_backend_herdr_omp_composer_find).
+FM_BACKEND_HERDR_OMP_POPUP_MAX_LINES=${FM_BACKEND_HERDR_OMP_POPUP_MAX_LINES:-16}
 
 fm_backend_herdr_bare_boundary() {
   local row=$1 braille_remainder
@@ -2759,14 +2762,20 @@ fm_backend_herdr_bare_boundary() {
 # Find OMP's bottom-most structural candidate without borrowing Pi's separator
 # model or the generic bordered-row model.
 # The candidate must end at the last non-empty captured row so a stale transcript
-# copy cannot become the live composer.
+# copy cannot become the live composer. The one exception is OMP's own
+# autocomplete list, which OMP draws directly under the live box while a
+# `/command` is typed: a bounded block whose first row, adjacent to the bottom
+# border, starts with OMP's `❯ ` selection marker and which leaves no box open
+# below it.
 fm_backend_herdr_omp_composer_find() {  # <ansi-capture> [runtime] [omp]
   local cap=$1 bun=${2:-${FM_OMP_BUN:-}} omp=${3:-${FM_OMP_BIN:-}} line plain trimmed row=0 open=0 lines=0 max min_width
-  local candidate="" bottom_inner bottom_width top_width=0 last_nonempty=0
+  local candidate="" bottom_inner bottom_width top_width=0 last_nonempty=0 popup_max popup_head=0
   max=$FM_BACKEND_HERDR_OMP_COMPOSER_MAX_LINES
   min_width=$FM_BACKEND_HERDR_OMP_COMPOSER_MIN_WIDTH
+  popup_max=$FM_BACKEND_HERDR_OMP_POPUP_MAX_LINES
   case "$max" in ''|*[!0-9]*|0) max=8 ;; esac
   case "$min_width" in ''|*[!0-9]*|0) min_width=20 ;; esac
+  case "$popup_max" in ''|*[!0-9]*) popup_max=16 ;; esac
   FM_BACKEND_HERDR_OMP_SIGNAL=0
   FM_BACKEND_HERDR_OMP_FOUND=0
   FM_BACKEND_HERDR_OMP_VALID=0
@@ -2779,6 +2788,10 @@ fm_backend_herdr_omp_composer_find() {  # <ansi-capture> [runtime] [omp]
     trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
     if [ -n "$trimmed" ]; then
       last_nonempty=$row
+      if [ "$FM_BACKEND_HERDR_OMP_FOUND" -eq 1 ] && [ "$open" -eq 0 ] \
+         && [ "$row" -eq $((FM_BACKEND_HERDR_OMP_BOTTOM_LINE + 1)) ]; then
+        case "$trimmed" in '❯ '*) popup_head=1 ;; *) popup_head=0 ;; esac
+      fi
     fi
     case "$trimmed" in
       '╭── '*' ▶'*'──╮')
@@ -2793,6 +2806,7 @@ fm_backend_herdr_omp_composer_find() {  # <ansi-capture> [runtime] [omp]
           FM_BACKEND_HERDR_OMP_FOUND=1
           FM_BACKEND_HERDR_OMP_BOTTOM_LINE=$row
           FM_BACKEND_HERDR_OMP_VALID=0
+          popup_head=0
           bottom_width=$(fm_composer_terminal_width "$trimmed" "$bun" "$omp" 2>/dev/null || printf '0')
           bottom_inner=${trimmed#╰─}
           bottom_inner=${bottom_inner%─╯}
@@ -2820,7 +2834,9 @@ fm_backend_herdr_omp_composer_find() {  # <ansi-capture> [runtime] [omp]
 $cap
 EOF
   if [ "$FM_BACKEND_HERDR_OMP_FOUND" -eq 1 ] \
-     && [ "$FM_BACKEND_HERDR_OMP_BOTTOM_LINE" -ne "$last_nonempty" ]; then
+     && [ "$FM_BACKEND_HERDR_OMP_BOTTOM_LINE" -ne "$last_nonempty" ] \
+     && ! { [ "$popup_head" -eq 1 ] && [ "$open" -eq 0 ] \
+            && [ $((last_nonempty - FM_BACKEND_HERDR_OMP_BOTTOM_LINE)) -le "$popup_max" ]; }; then
     FM_BACKEND_HERDR_OMP_VALID=0
     FM_BACKEND_HERDR_OMP_CONTENT=""
   fi
@@ -3427,6 +3443,13 @@ EOF
     fm_composer_normalize_spaces_var stripped
     stripped="${stripped#"${stripped%%[![:space:]]*}"}"
     stripped="${stripped%"${stripped##*[![:space:]]}"}"
+    if [ "$harness" = omp ]; then
+      # OMP draws a wrapped draft's interior rows inside the box's side borders.
+      stripped=${stripped#│}
+      stripped=${stripped%│}
+      stripped="${stripped#"${stripped%%[![:space:]]*}"}"
+      stripped="${stripped%"${stripped##*[![:space:]]}"}"
+    fi
     if [ "$harness" = omp ] \
        && fm_composer_idle_matches "$stripped" "$FM_BACKEND_HERDR_IDLE_RE"; then
       continue
