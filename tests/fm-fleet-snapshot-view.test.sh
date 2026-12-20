@@ -824,6 +824,106 @@ test_parked_scout_decision_stays_pending() {
   pass "a scout still parked at a decision stays pending (terminal clear does not over-fire)"
 }
 
+# A ship worker can report done before its in-flight backlog row closes at
+# landing. The home-summary inventory must treat that done child as valid while
+# its delivery is still pending, and must flag it again once landed.
+test_home_summary_pending_landing() {
+  local home fakebin repo review_wt local_wt head mode id out
+  home=$(make_home pending-landing)
+  fakebin=$(make_fakebin "$home")
+  repo=$home/projects/alpha
+  fm_git_init_commit "$repo"
+  git -C "$repo" branch -M main
+  local_wt=$home/projects/local-ship-wt
+  git -C "$repo" worktree add --quiet -b fm/local-ship "$local_wt" main
+  git -C "$local_wt" -c user.name=Tests -c user.email=tests@example.invalid commit -qm topic --allow-empty
+  head=$(git -C "$local_wt" rev-parse HEAD)
+  review_wt=$home/projects/review-wt
+  git -C "$repo" worktree add --quiet --detach "$review_wt" main
+  for id in review local-ship; do
+    if [ "$id" = review ]; then mode=no-mistakes; else mode=local-only; fi
+    mkdir -p "$home/data/$id"
+    printf '# Task\nFixture.\n\n# Acceptance criteria\n- AC1: Fixture works.\n\n# Definition of done\nDelivery contract: mode=%s\n' \
+      "$mode" > "$home/data/$id/brief.md"
+    printf '%s\n' '{"criterion":"AC1","type":"review","outcome":"success","summary":"fixture evidence","result":"complete"}' \
+      > "$home/data/$id/evidence.jsonl"
+    : > "$home/data/$id/.evidence.lock"
+  done
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] review - Awaiting merge (repo: alpha) (kind: ship) (since 2026-07-11)
+- [ ] local-ship - Awaiting branch landing (repo: alpha) (kind: ship) (since 2026-07-11)
+
+## Queued
+
+## Done
+EOF
+  fm_write_meta "$home/state/review.meta" \
+    "window=firstmate:fm-review" \
+    "worktree=$review_wt" \
+    "project=$repo" \
+    "harness=claude" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "spawn_gen=review-generation" \
+    "pr=https://github.com/example/alpha/pull/42"
+  record_claude_idle "$home/state" review
+  printf 'done: PR https://github.com/example/alpha/pull/42\n' > "$home/state/review.status"
+  fm_write_meta "$home/state/local-ship.meta" \
+    "window=firstmate:fm-local-ship" \
+    "worktree=$local_wt" \
+    "project=$repo" \
+    "harness=claude" \
+    "kind=ship" \
+    "mode=local-only" \
+    "spawn_gen=local-ship-generation"
+  record_claude_idle "$home/state" local-ship
+  printf 'done: ready in branch fm/local-ship\n' > "$home/state/local-ship.status"
+
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "first home summary publication failed"
+  [ "$(sed -n 's/^local_done_head=//p' "$home/state/local-ship.meta")" = "$head" ] \
+    || fail "first summary should record the topic commit"
+  printf '%s' "$out" | jq -e '
+    .valid and .invalidity == {kind:null,ids:[]} and .active_children == []
+      and (.endpoints | map({id,state}) | sort_by(.id) ==
+           [{id:"local-ship",state:"done"},{id:"review",state:"done"}])
+  ' >/dev/null || fail "pending landings should leave the summary valid: $out"
+
+  printf 'failed: stopped\n' > "$home/state/review.status"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .invalidity == {kind:"terminal_in_flight",ids:["review"]} and (.reason | contains("review=failed"))
+  ' >/dev/null || fail "a recorded PR must not suppress a failure: $out"
+
+  printf 'done: PR https://github.com/example/alpha/pull/42 closed\n' > "$home/state/review.status"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .valid == false and .invalidity == {kind:"terminal_in_flight",ids:["review"]}
+  ' >/dev/null || fail "a closed PR still in flight should invalidate the summary: $out"
+
+  printf 'done: PR https://github.com/example/alpha/pull/42\n' > "$home/state/review.status"
+  git -C "$repo" merge -q --ff-only fm/local-ship
+  printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\nexample/alpha\n42\n' > "$home/state/review.pr-poll-merge-notified"
+  chmod 600 "$home/state/review.pr-poll-merge-notified"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .valid == false and .invalidity == {kind:"terminal_in_flight",ids:["review","local-ship"]}
+  ' >/dev/null || fail "landed ships still in flight should invalidate the summary: $out"
+
+  # The previous delivery's receipt and merge notification can outlive it.
+  printf 'fm-pr-poll-retirement-v1\nreview\ngithub\nhttps://github.com/example/alpha/pull/42\ngithub.com\nexample/alpha\n42\n%064d\n%064d\n1:2\n1:3\n%064d\n1:4\nmerged\n' \
+    0 0 0 > "$home/state/review.pr-poll-retirement"
+  chmod 600 "$home/state/review.pr-poll-retirement"
+  printf 'done: PR https://github.com/example/alpha/pull/43\n' > "$home/state/review.status"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .invalidity == {kind:"terminal_in_flight",ids:["local-ship"]}
+      and any(.endpoints[]; .id == "review" and .state == "done")
+  ' >/dev/null || fail "old landing evidence overrode a newer ready PR: $out"
+  pass "done ships remain consistent only while awaiting landing"
+}
+
 test_large_blobs_use_file_transport() {
   # A structured backlog above Linux MAX_ARG_STRLEN (~128 KiB per exec argument)
   # must still snapshot cleanly: fleet-sized JSON travels through private
@@ -909,4 +1009,5 @@ test_backlog_tasks_axi_forms_and_overrides
 
 test_view_renders_snapshot
 test_view_renders_dead_secondmate_agent_status
+test_home_summary_pending_landing
 test_large_blobs_use_file_transport
