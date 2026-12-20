@@ -2341,6 +2341,33 @@ JS
   pass "OMP consumes a wake carried in merged follow-up text, and a message without its full text consumes nothing"
 }
 
+# A suite run from inside an OMP worker inherits that worker's live inbox
+# handshake paths. tests/lib.sh scrubs them, so a fixture that loads the
+# primary extension cannot publish over and then retire the worker's real
+# ready marker. This re-enters the suite in a child with a seeded inherited
+# marker and runs the merged-wakes fixture, which activates the extension.
+test_omp_primary_tests_preserve_inherited_doorbell_ready_marker() {
+  local dir marker owner status=0 out
+  dir="$TMP_ROOT/inherited-doorbell"; mkdir -p "$dir/inbox" "$dir/state"
+  marker="$dir/state/worker.omp-doorbell-ready"
+  sleep 30 & owner=$!
+  printf '%s\n' "$owner" > "$marker"
+  # shellcheck disable=SC2016  # expansion belongs to the inner bash
+  out=$( env -u FM_TASK_ID \
+    FM_OMP_TASK_INBOX_DIR="$dir/inbox" \
+    FM_OMP_TASK_DOORBELL_READY="$marker" \
+    FM_OMP_TASK_DOORBELL_FAILED="$dir/state/worker.omp-doorbell-failed" \
+    FM_OMP_TASK_TURN_STARTED="$dir/state/worker.omp-started" \
+    FM_OMP_PRIMARY_FUNCTIONS_ONLY=1 \
+    bash -c '. "$1/tests/fm-omp-primary.test.sh"; test_native_omp_merged_wakes_all_consumed' _ "$ROOT" 2>&1 ) || status=$?
+  kill "$owner" 2>/dev/null || true
+  wait "$owner" 2>/dev/null || true
+  expect_code 0 "$status" "inherited-doorbell suite fixture run: $out"
+  [ -f "$marker" ] || fail "an inherited FM_OMP_TASK_DOORBELL_READY file was deleted by an OMP primary test run"
+  [ "$(cat "$marker")" = "$owner" ] || fail "an inherited FM_OMP_TASK_DOORBELL_READY file was rewritten by an OMP primary test run"
+  pass "OMP primary tests scrub inherited FM_OMP_TASK_* handshake paths, so a worker's ready marker survives"
+}
+
 # A check close names a live condition, so unlike a one-shot signal its row can
 # be acknowledged away without anyone presenting it - exactly what happens when
 # a Communication Officer request arrives while main is inside a long handling
@@ -4114,6 +4141,11 @@ JS
   pass "OMP journals fresh native provider errors with exact retry windows and clears recovered errors"
 }
 
+# A nested suite run (the inherited-doorbell guard test) loads this file for
+# its fixture functions and runs one named test, so it sets
+# FM_OMP_PRIMARY_FUNCTIONS_ONLY=1 to skip the full list.
+if [ "${FM_OMP_PRIMARY_FUNCTIONS_ONLY:-0}" != 1 ]; then
+
 test_native_omp_launch_error_journal
 test_resolve_path_uses_node_when_readlink_f_is_unavailable
 test_exact_bun_omp_primary_identity
@@ -4139,6 +4171,7 @@ test_native_omp_empty_queue_suppresses_session_notifications
 test_native_omp_core_handoff_suppresses_queue_notification
 test_native_omp_main_fallback_coalesces_burst
 test_native_omp_merged_wakes_all_consumed
+test_omp_primary_tests_preserve_inherited_doorbell_ready_marker
 test_native_omp_suppressed_check_redelivers_at_episode_close
 test_native_omp_idle_main_wake_consumption_and_stale_bound
 test_native_omp_unconsumed_inflight_wake_forces_turn_after_bound
@@ -4151,3 +4184,5 @@ test_native_omp_mid_turn_wake_reaches_idle_main
 test_fm_guard_warns_on_stale_omp_inflight_wake
 test_silent_wake_turn_episode_rules
 test_silent_wake_turn_with_real_sdk
+
+fi

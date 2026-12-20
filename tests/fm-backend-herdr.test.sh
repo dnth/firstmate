@@ -4830,6 +4830,96 @@ test_send_text_submit_omp_supervisor_refuses_a_suffix_only_composer() {
   pass "fm_backend_herdr_send_text_submit: an OMP supervisor digest that lands as only a tail is refused and cleared"
 }
 
+# OMP draws its /command autocomplete list directly under the composer box.
+# An idle OMP baseline must still prove the typed slash command and submit it.
+test_send_text_submit_omp_idle_slash_command_under_autocomplete_list_is_submitted() {
+  local dir log resp fb out session enter_count
+  dir="$TMP_ROOT/submit-omp-idle-slash-list"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  session="$dir/omp-session.jsonl"
+  printf '%s\n' '{"type":"session","version":3}' > "$session"
+  printf '{"result":{"agent":{"agent":"omp","agent_status":"done","agent_session":{"kind":"path","value":"%s"}}}}\n' "$session" > "$resp/1.out"
+  printf '%s\n' '{"error":{"code":"pane_not_found"}}' > "$resp/7.out"
+  printf '%s\n' '{"error":{"code":"pane_not_found"}}' > "$resp/8.out"
+  herdr_submit_omp_prefix "$resp" '/exit'
+  printf '%s\n' '❯ ❯  exit  Exit the application' '  ❯  /export  Export the session' '  ❯  /help  Show help' >> "$resp/4.out"
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    FM_HERDR_APPEND_SESSION_ON_ENTER="$session" \
+    FM_HERDR_APPEND_SESSION_RECORD='{"type":"custom","customType":"session_exit","data":{"reason":"dispose","kind":"normal"}}' \
+    FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP=0 \
+    FM_BACKEND_HERDR_OMP_EVENT_CONFIRM_SLEEP=0 \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_composer_terminal_width() { printf "80"; }; fm_backend_herdr_send_text_submit default:w1:p2 /exit 3 0.01 0 "" omp' "$ROOT" )
+  [ "$out" = empty ] || fail "an OMP /command under its autocomplete list was not submitted (verdict '$out')"
+  enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
+  [ "$enter_count" -eq 1 ] || fail "an OMP /command under its autocomplete list should be submitted once, sent $enter_count Enter(s)"
+  pass "fm_backend_herdr_send_text_submit: an idle OMP /command under its autocomplete list is submitted"
+}
+
+# OMP draws a wrapped draft's interior rows inside the box's side borders.
+# The pre-Enter proof must strip those borders so a wrapped payload matches.
+test_send_text_submit_omp_idle_wrapped_payload_is_submitted() {
+  local dir log resp fb out text session enter_count
+  dir="$TMP_ROOT/submit-omp-idle-wrapped"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  session="$dir/omp-session.jsonl"
+  text='Firstmate steer: wrapped payload text continues on the next composer row and ends cleanly here.'
+  printf '%s\n' '{"type":"session","version":3}' > "$session"
+  printf '{"result":{"agent":{"agent":"omp","agent_status":"idle","agent_session":{"kind":"path","value":"%s"}}}}\n' "$session" > "$resp/1.out"
+  write_omp_proof_composer_response "$resp/2.out" ''
+  write_omp_proof_composer_response "$resp/4.out" 'and ends cleanly here.' \
+    '│ Firstmate steer: wrapped payload text continues │' \
+    '│ on the next composer row │'
+  printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/6.out"
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP=0 \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_composer_terminal_width() { printf "80"; }; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01 "" omp' "$ROOT" "$text" )
+  [ "$out" = empty ] || fail "a wrapped OMP payload inside side borders was not submitted (verdict '$out')"
+  enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
+  [ "$enter_count" -eq 1 ] || fail "a proven wrapped OMP payload should be submitted once, sent $enter_count Enter(s)"
+  [ "$(herdr_ctrl_u_count "$log")" -eq 0 ] || fail "a proven wrapped OMP payload must not be cleared"
+  pass "fm_backend_herdr_send_text_submit: a wrapped OMP payload inside side borders passes the pre-Enter proof"
+}
+
+# The stale-transcript-copy guard is kept for anything that is not OMP's own
+# bounded autocomplete list directly under the box.
+test_send_text_submit_omp_idle_rejects_non_autocomplete_blocks_under_the_box() {
+  local case_id dir log resp fb out session enter_count row env_case fb_path
+  for case_id in stale-transcript no-marker not-adjacent over-popup-max custom-bound unclosed-box; do
+    dir="$TMP_ROOT/submit-omp-underbox-$case_id"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+    session="$dir/omp-session.jsonl"
+    printf '%s\n' '{"type":"session","version":3}' > "$session"
+    printf '{"result":{"agent":{"agent":"omp","agent_status":"idle","agent_session":{"kind":"path","value":"%s"}}}}\n' "$session" > "$resp/1.out"
+    write_omp_proof_composer_response "$resp/2.out" ''
+    write_omp_proof_composer_response "$resp/4.out" 'queued steer'
+    case "$case_id" in
+      stale-transcript) printf '%s\n' 'transcript continued after stale composer' >> "$resp/4.out" ;;
+      no-marker) printf '%s\n' '  /exit  Exit the application' >> "$resp/4.out" ;;
+      not-adjacent) printf '\n%s\n' '❯ ❯  exit  Exit the application' >> "$resp/4.out" ;;
+      over-popup-max)
+        for ((row = 1; row <= 17; row++)); do printf '❯  /command-%s  description\n' "$row" >> "$resp/4.out"; done
+        ;;
+      custom-bound)
+        for ((row = 1; row <= 3; row++)); do printf '❯  /command-%s  description\n' "$row" >> "$resp/4.out"; done
+        ;;
+      unclosed-box)
+        printf '%s\n%s\n' '❯ ❯  exit  Exit the application' '╭── OMP test agent ▶──╮' >> "$resp/4.out"
+        ;;
+    esac
+    write_omp_proof_composer_response "$resp/6.out" ''
+    printf '{"result":{"agent":{"agent":"omp","agent_status":"idle"}}}\n' > "$resp/7.out"
+    fb=$(make_herdr_fakebin "$dir")
+    fb_path="$fb:$PATH"
+    env_case=()
+    [ "$case_id" != custom-bound ] || env_case+=(FM_BACKEND_HERDR_OMP_POPUP_MAX_LINES=2)
+    # shellcheck disable=SC2016  # expansion belongs to the inner bash
+    out=$( env "${env_case[@]}" PATH="$fb_path" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP=0 \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_composer_terminal_width() { printf "80"; }; fm_backend_herdr_send_text_submit default:w1:p2 "queued steer" 3 0.01 0.01 "" omp' "$ROOT" )
+    [ "$out" = send-failed ] || fail "OMP block under the box ($case_id) must refuse with send-failed, got '$out'"
+    enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log" || true)
+    [ "$enter_count" -eq 0 ] || fail "OMP block under the box ($case_id) must never be submitted, sent $enter_count Enter(s)"
+  done
+  pass "fm_backend_herdr_send_text_submit: OMP refuses stale, non-marker, non-adjacent, overlength, and unclosed-box blocks under the composer"
+}
+
 # --- fm-backend.sh dispatch wiring -------------------------------------------
 
 test_dispatch_routes_herdr_backend() {
@@ -5707,6 +5797,9 @@ test_send_text_submit_omp_idle_supervisor_submits_a_proven_payload
 test_send_text_submit_omp_supervisor_refuses_text_typed_between_check_and_send
 test_send_text_submit_omp_supervisor_refuses_to_type_into_a_nonempty_composer
 test_send_text_submit_omp_supervisor_refuses_a_suffix_only_composer
+test_send_text_submit_omp_idle_slash_command_under_autocomplete_list_is_submitted
+test_send_text_submit_omp_idle_wrapped_payload_is_submitted
+test_send_text_submit_omp_idle_rejects_non_autocomplete_blocks_under_the_box
 test_dispatch_routes_herdr_backend
 test_dispatch_busy_state_unknown_for_tmux
 test_dispatch_composer_state_routes_by_backend

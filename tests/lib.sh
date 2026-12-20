@@ -38,6 +38,12 @@ export FM_GATE_REFUSE_BYPASS=1
 # notification; wake-helpers overrides this default with its recorder.
 export FM_WEDGE_ALARM_EXEC="${FM_WEDGE_ALARM_EXEC:-discard}"
 
+# A suite run from inside an OMP worker inherits that worker's live inbox
+# handshake paths. An extension fixture that falls back to them would publish
+# and then retire the worker's real ready marker, so no test may inherit them;
+# a test that needs the handshake sets its own fixture paths inline.
+unset FM_OMP_TASK_INBOX_DIR FM_OMP_TASK_DOORBELL_READY FM_OMP_TASK_DOORBELL_FAILED FM_OMP_TASK_TURN_STARTED
+
 # Resolve the repo root from this library's own location. Consumed by sourcing
 # test files, not by this library, so it reads as "unused" here.
 # shellcheck disable=SC2034
