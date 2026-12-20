@@ -5,6 +5,24 @@
 # `fm-fleet-snapshot.v1`.
 # The command is read-only: it does not acquire the session lock, drain wakes,
 # arm watchers, mutate backlog state, or write reports.
+# Local current-state reads may also pin a local-only ship's first accepted done
+# head via bin/fm-crew-state.sh.
+#
+# Home-summary inventory (`--secondmate-home-summary`):
+# A failed child or a done child still listed In flight is a
+# `terminal_in_flight` contradiction, except for a done ship awaiting landing.
+# For PR delivery, use the PR in the current state result, falling back to the
+# recorded PR when the result provides no PR identity. A historical status
+# event alone cannot identify the pending PR. A parseable PR qualifies until
+# the result reports a merge or closure, a valid retirement receipt matches its
+# URL, or a merge notification matches its parsed identity. Landing evidence
+# for an earlier PR leaves the current PR eligible.
+# For local-only delivery, the project branch must still point to the pinned
+# done head, and Git must confirm that head is outside the local default
+# branch's history. The first summary that pins the head can use it in the
+# same observation.
+# Pending landings do not count as active children.
+# Regression: test_home_summary_pending_landing in tests/fm-fleet-snapshot-view.test.sh.
 #
 # Top-level fields:
 #   schema: stable schema id.
@@ -158,6 +176,7 @@ JSON is the stable machine-readable output contract.
 --secondmate-home-summary emits the bounded structured summary used after a
 validated registered-home handoff. It is local-only, skips nested secondmate
 aggregation, and marks inventory contradictions or unavailable child state invalid.
+A done ship awaiting PR or local branch landing may remain in flight.
 Its invalidity object names the normalized failure kind and affected ids.
 Actionable tasks-axi captain holds appear as decisions_open and stay visible in
 queued with hold_reason, hold_kind, and plural blocker fields for downstream
@@ -416,10 +435,11 @@ task_json_lines() {
   local remote_host task_remote_root spawn_gen remote_state remote_rc remote_home_present
   local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
   local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
-  local open_decisions_tsv open_decisions_json
+  local open_decisions_tsv open_decisions_json awaiting_landing
 
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
+    awaiting_landing=false
     id=$(basename "$meta" .meta)
     kind=$(meta_value "$meta" kind)
     [ -n "$kind" ] || kind=ship
@@ -460,6 +480,11 @@ task_json_lines() {
     last_event_raw=$(printf '%s' "$event_json" | jq -r '.last_event.raw // ""')
     current_state=$(printf '%s' "$current_json" | jq -r '.state // ""')
     current_source=$(printf '%s' "$current_json" | jq -r '.source // ""')
+
+    if [ "$OUTPUT_MODE" = secondmate-home-summary ] && [ "$kind" = ship ] && [ "$current_state" = "done" ] \
+      && ship_awaiting_landing "$meta" "$id" "$current_json"; then
+      awaiting_landing=true
+    fi
 
     # Durable keyed open-decision set: fold the WHOLE status stream
     # (fm-classify-lib.sh's status_open_decisions) so a later unrelated event can
@@ -568,6 +593,7 @@ task_json_lines() {
       --arg agent_alive "$agent_alive" \
       --arg observed_at "$SNAPSHOT_NOW" \
       --arg last_event_raw "$last_event_raw" \
+      --argjson awaiting_landing "$awaiting_landing" \
       --argjson current_state "$current_json" \
       --argjson meta_path "$meta_json" \
       --argjson status_log "$status_json" \
@@ -622,7 +648,7 @@ task_json_lines() {
              steer:"bin/fm-send.sh fm-\($id) \u0027<instruction>\u0027",
              return_channel_note:null}
           end)
-      }'
+      } + (if $awaiting_landing then {awaiting_landing:true} else {} end)'
   done | jq -s 'sort_by(.id)'
 }
 
@@ -655,6 +681,69 @@ main_inventory_json() {  # <backlog-json-file> <tasks-json-file>
         unstructured_current_count:($unstructured_current | length)
       }'
 }
+
+# A worker can finish before its in-flight row closes at landing. Use the
+# accepted delivery identity, never a URL from an arbitrary historical event.
+ship_awaiting_landing() (  # <meta> <id> <current-json>
+  local meta=$1 id=$2 current=$3 head base project branch url detail note count rc=0
+  if [ "$(meta_value "$meta" mode)" = local-only ]; then
+    count=$(awk -F= '$1 == "local_done_head" { n++ } END { print n+0 }' "$meta") || return 1
+    [ "$count" = 1 ] || return 1
+    head=$(meta_value "$meta" local_done_head)
+    case "$head" in ''|*[!0-9a-f]*) return 1 ;; esac
+    case ${#head} in 40|64) ;; *) return 1 ;; esac
+    project=$(meta_value "$meta" project)
+    [ -n "$project" ] || return 1
+    branch="fm/$id"
+    [ "$(git -C "$project" show-ref --hash --verify "refs/heads/$branch" 2>/dev/null)" = "$head" ] || return 1
+    base=$("$SCRIPT_DIR/fm-local-default.sh" "$project") || return 1
+    # Only exit 1 proves non-ancestry. Missing refs or objects are errors.
+    git -C "$project" merge-base --is-ancestor "$head" "refs/heads/$base" 2>/dev/null || rc=$?
+    [ "$rc" -eq 1 ]
+    return
+  fi
+
+  detail=$(printf '%s' "$current" | jq -r '.detail // ""')
+  case "$detail" in
+    "run passed: PR merged"*|"run passed: PR closed"*|"checks green: PR merged"*) return 1 ;;
+  esac
+  url=
+  case "$detail" in
+    *" · pr="*)
+      url=${detail##* · pr=}
+      url=${url%% *}
+      ;;
+    "PR "*)
+      note=${detail%% · *}
+      url=${note#PR }
+      case "$url" in
+        *' checks green') url=${url% checks green} ;;
+        *' published for review') url=${url% published for review} ;;
+      esac
+      case "$url" in ''|*[[:space:]]*) return 1 ;; esac
+      ;;
+    *": https://"*|*": http://"*)
+      url=${detail##*": "}
+      url=${url%% *}
+      ;;
+  esac
+  [ -n "$url" ] || url=$(meta_value "$meta" pr)
+  while :; do
+    case "$url" in
+      *,|*.|*';'|*:|*')') url=${url%?} ;;
+      *) break ;;
+    esac
+  done
+  # shellcheck source=bin/fm-pr-lib.sh
+  . "$SCRIPT_DIR/fm-pr-lib.sh"
+  fm_pr_url_parse "$url" || return 1
+  # Receipt parsing sets FM_PR_* too. Keep the current identity for the marker check.
+  if ( fm_pr_poll_retirement_receipt_valid "$STATE" "$id" && [ "$FM_PR_RETIRE_URL" = "$url" ] ); then
+    return 1
+  fi
+  ! fm_pr_poll_merge_already_notified "$STATE" "$id" \
+    "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
+)
 
 # Project one home's canonical structured inventory into the bounded shape a
 # validated parent read needs.
@@ -715,6 +804,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
     | ([ $owned_in_flight[] as $work
          | $tasks[]
          | select(.id == $work.id and (.current_state.state == "done" or .current_state.state == "failed"))
+         | select(.awaiting_landing != true)
          | {id,state:.current_state.state} ]) as $terminal_in_flight
     | ([if $backlog.present != true then
           {kind:"missing_backlog",ids:[],reason:"missing structured backlog"}

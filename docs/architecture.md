@@ -81,7 +81,8 @@ In that status-log fallback, a declared external wait reports the distinct `paus
 The semantic branch reports working only on an exact busy verdict and names the source that produced it; an unknown verdict never becomes working, never permits the status-log fallback, and never becomes a silent idle.
 For whole-fleet read-only review, `bin/fm-fleet-snapshot.sh --json` emits schema `fm-fleet-snapshot.v1` from the backlog, task metadata, current crew state, endpoint probes, PR/report pointers, scout reports, bounded current summaries from registered secondmate homes, and secondmate return-channel guidance.
 `bin/fm-fleet-view.sh` renders that snapshot as Markdown for humans, while `bin/fm-bearings-snapshot.sh` provides the bounded bearings projection, so both views consume one structured contract instead of reparsing raw fleet files.
-The script header owns the exact JSON schema.
+The [snapshot script header](../bin/fm-fleet-snapshot.sh) owns the JSON contract and the home summary's inventory checks.
+A done ship awaiting PR or local branch landing stays in flight in the home summary rather than reading as a terminal-in-flight inventory contradiction; the snapshot script header owns the exact landing-evidence rules.
 
 ### Registered secondmate current state
 
