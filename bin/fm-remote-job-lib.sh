@@ -25,15 +25,9 @@
 # cursor-anchored, so the caller's normal re-arm re-reads the same data and a
 # preempted poll loses nothing.
 #
-# A job's execution timeout is FM_REMOTE_JOB_TIMEOUT (default 360 s), except
-# fm-treehouse-sweep.sh with --apply-clean or --apply-slot, which gets the
-# 3600 s maximum so a remote removal pass is not killed inside a slow
-# `treehouse destroy`; jobs queued behind it wait for it.
-#
 # The worker accepts only a tracked, non-symlink executable named fm-*.sh below
 # its configured FM_ROOT/bin. Every child receives env -i with the composed
-# PATH, HOME, FM_HOME, FM_ROOT_OVERRIDE, FM_REMOTE_JOB_ACTIVE=1, and
-# FM_REMOTE_JOB_DEADLINE, the job's execution deadline in epoch seconds. After
+# PATH, HOME, FM_HOME, FM_ROOT_OVERRIDE, and FM_REMOTE_JOB_ACTIVE=1. After
 # validating provider state, RunPod children also receive IS_SANDBOX=1 and the
 # validated FM_TREEHOUSE_LOCAL_ROOT. USER and LOGNAME are added only when
 # nonempty in the worker's environment, since macOS credential lookups key on
@@ -55,7 +49,6 @@ FM_REMOTE_JOB_LABEL=dev.firstmate.remote-job
 FM_REMOTE_JOB_MAX_BYTES=${FM_REMOTE_JOB_MAX_BYTES:-1048576}
 FM_REMOTE_JOB_QUEUE_TIMEOUT=${FM_REMOTE_JOB_QUEUE_TIMEOUT:-360}
 FM_REMOTE_JOB_TIMEOUT=${FM_REMOTE_JOB_TIMEOUT:-360}
-FM_REMOTE_JOB_SWEEP_APPLY_TIMEOUT=3600
 FM_REMOTE_JOB_WAIT_GRACE=${FM_REMOTE_JOB_WAIT_GRACE:-30}
 FM_REMOTE_JOB_POLL_SECONDS=${FM_REMOTE_JOB_POLL_SECONDS:-0.05}
 FM_REMOTE_JOB_REAP_SECONDS=${FM_REMOTE_JOB_REAP_SECONDS:-3600}
@@ -107,16 +100,6 @@ fm_remote_job_safe_id() {
 
 fm_remote_job_command_preemptible() { # <staged argv command>
   case "${1:-}" in fm-remote-delta-read.sh) return 0 ;; *) return 1 ;; esac
-}
-
-fm_remote_job_command_timeout() { # <staged argv command> [args...]
-  local arg
-  if [ "${1:-}" = fm-treehouse-sweep.sh ]; then
-    for arg in "${@:2}"; do
-      case "$arg" in --apply-clean|--apply-slot) printf '%s\n' "$FM_REMOTE_JOB_SWEEP_APPLY_TIMEOUT"; return 0 ;; esac
-    done
-  fi
-  printf '%s\n' "$FM_REMOTE_JOB_TIMEOUT"
 }
 
 fm_remote_job_validate_settings() {
@@ -525,7 +508,7 @@ fm_remote_job_stage() { # <account-home> <root> <home> <command> [args...]; stdi
   if ! printf '%s\n' "$root" > "$stage/root" ||
     ! printf '%s\n' "$home" > "$stage/home" ||
     ! printf '%s\n' "$queue_deadline" > "$stage/queue_deadline" ||
-    ! fm_remote_job_command_timeout "$command" "$@" > "$stage/timeout" ||
+    ! printf '%s\n' "$FM_REMOTE_JOB_TIMEOUT" > "$stage/timeout" ||
     ! printf '%s\0' "$command" "$@" > "$stage/argv" ||
     ! head -c "$((FM_REMOTE_JOB_MAX_BYTES + 1))" > "$stage/stdin"; then
     rm -rf -- "$stage"

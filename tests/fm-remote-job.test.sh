@@ -29,7 +29,6 @@ cat > "$REMOTE_ROOT/bin/fm-probe-job.sh" <<'SH'
 #!/bin/bash
 set -u
 printf 'home=%s\nroot=%s\nactive=%s\nsandbox=%s\ntreehouse_root=%s\npath=%s\n' "$FM_HOME" "$FM_ROOT_OVERRIDE" "${FM_REMOTE_JOB_ACTIVE:-}" "${IS_SANDBOX:-}" "${FM_TREEHOUSE_LOCAL_ROOT:-}" "$PATH"
-printf 'deadline=%s\n' "${FM_REMOTE_JOB_DEADLINE:-}"
 printf 'args:'
 printf ' <%s>' "$@"
 printf '\n'
@@ -102,25 +101,6 @@ DEFAULT_QUEUE_REMAINING=$((DEFAULT_QUEUE_DEADLINE - $(date +%s)))
 [ "$DEFAULT_QUEUE_REMAINING" -ge 350 ] || fail "the default queue bound is too short"
 [ "$DEFAULT_EXECUTION_TIMEOUT" -ge 350 ] || fail "the default execution bound cannot contain a 300-second long poll"
 pass "default queue and execution bounds independently cover long polls"
-
-SWEEP_BOUNDS_STATE="$TMP_ROOT/sweep-timeout-jobs"
-SWEEP_BOUNDS=$(
-  # shellcheck disable=SC2030 # This source intentionally initializes subshell-only bounds.
-  FM_REMOTE_JOB_STATE_ROOT="$SWEEP_BOUNDS_STATE"
-  # shellcheck disable=SC2030 # This bound is confined to SWEEP_BOUNDS.
-  FM_REMOTE_JOB_TIMEOUT=5
-  export FM_REMOTE_JOB_STATE_ROOT FM_REMOTE_JOB_TIMEOUT
-  # shellcheck source=bin/fm-remote-job-lib.sh
-  . "$ROOT/bin/fm-remote-job-lib.sh"
-  for sweep_args in "--all" "--pool /p --apply-clean --captain-approved" "--apply-slot /p/1/repo --captain-approved"; do
-    # shellcheck disable=SC2086 # Each case is a word-split argv.
-    fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" fm-treehouse-sweep.sh $sweep_args </dev/null >/dev/null
-    printf '%s ' "$(cat "$SWEEP_BOUNDS_STATE/jobs/$FM_REMOTE_JOB_ID/timeout")"
-  done
-)
-[ "$SWEEP_BOUNDS" = "5 3600 3600 " ] \
-  || fail "remote sweep apply jobs did not get the 3600 s maximum while read-only sweeps kept FM_REMOTE_JOB_TIMEOUT: $SWEEP_BOUNDS"
-pass "remote sweep apply jobs run under the 3600 s maximum execution timeout"
 
 # shellcheck disable=SC2031 # The earlier assignment was confined to DEFAULT_BOUNDS.
 export FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT"
@@ -240,7 +220,6 @@ file_mode() {
 }
 
 printf 'first line\nsecond line\n' > "$TMP_ROOT/stdin"
-PROBE_STAGED_AT=$(date +%s)
 # shellcheck disable=SC2016 # Literal shell-looking argv is an injection probe.
 TOP_SECRET=must-not-cross fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" \
   fm-probe-job.sh 'two words' '$(not executed)' < "$TMP_ROOT/stdin" > /dev/null
@@ -254,11 +233,6 @@ OUT=$(<"$FM_REMOTE_JOB_STDOUT")
 assert_contains "$OUT" "home=$REMOTE_HOME" "the worker did not pass the staged FM_HOME"
 assert_contains "$OUT" "root=$REMOTE_ROOT" "the worker did not pass the configured root"
 assert_contains "$OUT" 'active=1' "the target did not execute inside the worker environment"
-PROBE_DEADLINE=$(printf '%s\n' "$OUT" | sed -n 's/^deadline=//p')
-case "$PROBE_DEADLINE" in ''|*[!0-9]*) fail "the worker child did not receive a numeric FM_REMOTE_JOB_DEADLINE: $OUT" ;; esac
-[ "$PROBE_DEADLINE" -ge $((PROBE_STAGED_AT + FM_REMOTE_JOB_TIMEOUT)) ] \
-  && [ "$PROBE_DEADLINE" -le $(($(date +%s) + FM_REMOTE_JOB_TIMEOUT)) ] \
-  || fail "the child FM_REMOTE_JOB_DEADLINE $PROBE_DEADLINE is not the claim time plus FM_REMOTE_JOB_TIMEOUT"
 # shellcheck disable=SC2016 # Literal shell-looking expected output is an injection probe.
 assert_contains "$OUT" 'args: <two words> <$(not executed)>' "the worker changed argv boundaries"
 assert_contains "$OUT" 'stdin=first line' "the worker lost staged stdin"

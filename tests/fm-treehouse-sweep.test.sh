@@ -376,15 +376,15 @@ git -C "$REMOTE_REPO" push -q origin main
 git -C "$REMOTE_REPO" remote set-head origin main >/dev/null
 
 rslot() { printf '%s/%s/repo\n' "$REMOTE_POOL" "$1"; }
-for n in 1 2 3 4 6 7; do
+for n in 1 2 3 4 6 7 8 9; do
   git -C "$REMOTE_REPO" worktree add --detach "$(rslot "$n")" -q
 done
 mkdir -p "$(rslot 5)"
 printf 'uncommitted remote\n' > "$(rslot 2)/dirty-file"
 printf 'task=other-task\nhome=/elsewhere\n' > "$(dirname "$(rslot 3)")/.fm-slot-owner"
 printf 'worktree=%s\n' "$(rslot 4)" > "$REMOTE_HOME_DIR/state/other.meta"
-printf '{"worktrees":[{"path":"%s"},{"path":"%s"},{"path":"%s"},{"path":"%s"},{"path":"%s"}]}\n' \
-  "$(rslot 1)" "$(rslot 2)" "$(rslot 3)" "$(rslot 4)" "$(rslot 7)" \
+printf '{"worktrees":[{"path":"%s"},{"path":"%s"},{"path":"%s"},{"path":"%s"},{"path":"%s"},{"path":"%s"},{"path":"%s"}]}\n' \
+  "$(rslot 1)" "$(rslot 2)" "$(rslot 3)" "$(rslot 4)" "$(rslot 7)" "$(rslot 8)" "$(rslot 9)" \
   > "$REMOTE_POOL/treehouse-state.json"
 node - "$REMOTE_POOL" <<'NODE' > "$REMOTE_STATUS"
 const pool = process.argv[2];
@@ -400,6 +400,8 @@ process.stdout.write("[" + [
   mk("5", "damaged"),
   mk("6", "leased", {lease_holder: "fm-interactive-mac"}),
   mk("7", "available"),
+  mk("8", "available"),
+  mk("9", "available"),
 ].join(",") + "]");
 NODE
 
@@ -414,9 +416,6 @@ case "$1" in
       *" --yes "*)
         echo "destroyed (fake remote) $2"
         rm -rf -- "$2"
-        if [ -n "${FM_FAKE_CLOCK:-}" ]; then
-          printf '%s\n' $(($(cat "$FM_FAKE_CLOCK") + ${FM_FAKE_DESTROY_SECONDS:-0})) > "$FM_FAKE_CLOCK"
-        fi
         ;;
       *) echo "destroy dry run (fake remote)" ;;
     esac
@@ -425,17 +424,18 @@ esac
 SH
 chmod +x "$REMOTE_FAKEBIN/treehouse"
 
-# Fake remote clock: epoch seconds come from FM_FAKE_CLOCK when it is set.
-REAL_DATE=$(command -v date)
-cat > "$REMOTE_FAKEBIN/date" <<SH
+# Fake remote du: FM_FAKE_LARGE_SLOT reads one byte over the 8 GiB
+# (8388608 KiB) remote size ceiling; every other path uses the real du.
+REAL_DU=$(command -v du)
+cat > "$REMOTE_FAKEBIN/du" <<SH
 #!/usr/bin/env bash
-if [ -n "\${FM_FAKE_CLOCK:-}" ] && [ "\$*" = "+%s" ]; then
-  cat "\$FM_FAKE_CLOCK"
+if [ -n "\${FM_FAKE_LARGE_SLOT:-}" ] && [ "\${!#}" = "\$FM_FAKE_LARGE_SLOT" ]; then
+  printf '8388609\t%s\n' "\${!#}"
   exit 0
 fi
-exec "$REAL_DATE" "\$@"
+exec "$REAL_DU" "\$@"
 SH
-chmod +x "$REMOTE_FAKEBIN/date"
+chmod +x "$REMOTE_FAKEBIN/du"
 
 cat > "$REMOTE_FAKEBIN/fake-ssh" <<'SH'
 #!/usr/bin/env bash
@@ -469,11 +469,9 @@ env -i \
   FM_HOME="$home" \
   FM_ROOT_OVERRIDE="$root" \
   FM_REMOTE_JOB_ACTIVE=1 \
-  FM_REMOTE_JOB_DEADLINE=$(($(date +%s) + ${FM_FAKE_REMOTE_JOB_TIMEOUT:-3600})) \
   FM_SWEEP_CALLS="$FM_SWEEP_CALLS" \
   FM_SWEEP_STATUS_JSON="$FM_SWEEP_STATUS_JSON" \
-  FM_FAKE_CLOCK="${FM_FAKE_CLOCK:-}" \
-  FM_FAKE_DESTROY_SECONDS="${FM_FAKE_DESTROY_SECONDS:-}" \
+  FM_FAKE_LARGE_SLOT="${FM_FAKE_LARGE_SLOT:-}" \
   "$root/bin/$remote_cmd" "${args[@]}"
 SH
 chmod +x "$REMOTE_FAKEBIN/fake-ssh"
@@ -497,9 +495,7 @@ fm_on() {
     FM_FAKE_REMOTE_LOG="$REMOTE_TMP/ssh.log" \
     FM_SWEEP_CALLS="$REMOTE_CALLS" \
     FM_SWEEP_STATUS_JSON="$REMOTE_STATUS" \
-    FM_FAKE_CLOCK="${FM_FAKE_CLOCK:-}" \
-    FM_FAKE_DESTROY_SECONDS="${FM_FAKE_DESTROY_SECONDS:-}" \
-    FM_FAKE_REMOTE_JOB_TIMEOUT="${FM_FAKE_REMOTE_JOB_TIMEOUT:-}" \
+    FM_FAKE_LARGE_SLOT="${FM_FAKE_LARGE_SLOT:-}" \
     "$ROOT/bin/fm-on.sh" "$@"
 }
 
@@ -544,7 +540,7 @@ assert_contains "$out" "$expected_remote_size" "remote before-measurement did no
 
 # Remote --stop only writes the remote home's marker for the next remote pass.
 out=$(fm_on mac fm-treehouse-sweep.sh --stop) || fail "remote --stop failed: $out"
-assert_contains "$out" "interrupts no remote pass" "remote --stop claimed it can interrupt a running remote pass"
+assert_contains "$out" "interrupts no remote job" "remote --stop claimed it can interrupt a running remote pass"
 [ -f "$REMOTE_STOP" ] || fail "remote --stop did not write the remote home's stop marker"
 [ ! -e "$LOCAL_HOME/state/treehouse-sweep-stop" ] \
   || fail "remote --stop wrote the primary home's stop marker"
@@ -562,81 +558,106 @@ if grep -q 'destroy' "$REMOTE_CALLS" 2>/dev/null; then
 fi
 pass "remote clean-tier pass honours and consumes the remote home's stop marker"
 
-# A remote apply job whose deadline leaves under the 600 s margin refuses up
-# front instead of a zero-progress stop.
 REMOTE_CANON1=$(cd "$(rslot 1)" && pwd -P)
 REMOTE_CANON7=$(cd "$(rslot 7)" && pwd -P)
-REMOTE_CLOCK="$REMOTE_TMP/clock"
-printf '1000\n' > "$REMOTE_CLOCK"
-: > "$REMOTE_CALLS"
-set +e
-out=$(FM_FAKE_CLOCK="$REMOTE_CLOCK" FM_FAKE_REMOTE_JOB_TIMEOUT=600 \
-  fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
-rc=$?
-set -e
-[ "$rc" -ne 0 ] && [ "$rc" -ne 3 ] || fail "a remote pass with too little job time exited $rc, not a refusal: $out"
-assert_contains "$out" "too little to start a clean slot; nothing was changed" "the short-deadline refusal is missing"
-if grep -q 'destroy' "$REMOTE_CALLS" 2>/dev/null; then
-  fail "a remote pass with too little job time still called treehouse destroy: $(cat "$REMOTE_CALLS")"
-fi
-[ -d "$REMOTE_CANON1" ] || fail "a remote pass with too little job time removed clean slot 1"
-pass "a remote pass refuses up front when its job deadline leaves under the margin"
+REMOTE_CANON8=$(cd "$(rslot 8)" && pwd -P)
+REMOTE_CANON9=$(cd "$(rslot 9)" && pwd -P)
 
-# The remote job time budget stops starting slots 600 s before the job deadline.
-# Remote apply job timeout 3600 s from clock 1000: deadline 4600, last start
-# before 4000. Slot 1 starts at 1000 and its destroy takes 3000 s, so slot 7
-# would start at 4000 and must not.
+# One remote job removes exactly one clean slot and exits 4 while clean slots remain.
 : > "$REMOTE_CALLS"
 set +e
-out=$(FM_FAKE_CLOCK="$REMOTE_CLOCK" FM_FAKE_DESTROY_SECONDS=3000 \
-  fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
+out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
 rc=$?
 set -e
-[ "$rc" -eq 3 ] || fail "a remote pass past its time budget exited $rc, not 3: $out"
-assert_contains "$out" "removing clean slot 1" "remote pass did not remove the first clean slot inside the budget"
+[ "$rc" -eq 4 ] || fail "a one-slot remote job with clean slots left exited $rc, not 4: $out"
+assert_contains "$out" "removing clean slot 1" "the remote job did not remove the first clean slot"
 assert_contains "$out" "measure before slot 1 path $REMOTE_CANON1 existence: present size_kib:" \
-  "remote pass did not report the before measurement for slot 1"
+  "remote job did not report the before measurement for slot 1"
 assert_contains "$out" "measure after slot 1 path $REMOTE_CANON1 existence: absent size_kib: 0 (absent)" \
-  "remote pass did not report the after measurement for slot 1"
-assert_contains "$out" "remote job time budget reached" "remote pass did not name the time budget"
+  "remote job did not report the after measurement for slot 1"
 printf '%s\n' "$out" | sed -n '/removed this pass:/,/untouched this pass:/p' | grep -Fq "  slot 1 $REMOTE_CANON1" \
-  || fail "the budget-stopped remote pass did not list slot 1 as removed: $out"
-printf '%s\n' "$out" | sed -n '/untouched this pass:/,$p' | grep -Fq "  slot 7 $REMOTE_CANON7" \
-  || fail "the budget-stopped remote pass did not list slot 7 as not attempted: $out"
-[ ! -e "$REMOTE_CANON1" ] || fail "remote pass did not remove the first clean slot inside the budget"
-[ -d "$REMOTE_CANON7" ] || fail "remote pass started a clean slot past its time budget"
+  || fail "the one-slot remote job did not list slot 1 as removed: $out"
+for c in "7 $REMOTE_CANON7" "8 $REMOTE_CANON8" "9 $REMOTE_CANON9"; do
+  printf '%s\n' "$out" | sed -n '/untouched this pass:/,$p' | grep -Fq "  slot $c" \
+    || fail "the one-slot remote job did not list slot $c as untouched: $out"
+done
+[ "$(grep -c '^destroy .* --yes$' "$REMOTE_CALLS")" -eq 1 ] \
+  || fail "one remote job destroyed more than one slot: $(cat "$REMOTE_CALLS")"
 grep -Fqx "destroy $REMOTE_CANON1 --yes" "$REMOTE_CALLS" \
   || fail "remote clean slot 1 was not destroyed via per-slot destroy --yes: $(cat "$REMOTE_CALLS")"
-if grep -Fq "destroy $REMOTE_CANON7" "$REMOTE_CALLS"; then
-  fail "remote pass destroyed a clean slot past its time budget: $(cat "$REMOTE_CALLS")"
-fi
-[ ! -e "$REMOTE_STOP" ] || fail "the time budget wrote a stop marker"
-pass "a remote pass stops starting slots at its time budget and reports removed and not-attempted slots"
+[ ! -e "$REMOTE_CANON1" ] || fail "the remote job did not remove clean slot 1"
+for c in "$REMOTE_CANON7" "$REMOTE_CANON8" "$REMOTE_CANON9"; do
+  [ -d "$c" ] || fail "one remote job removed a second clean slot $c"
+done
+pass "a remote job removes exactly one clean slot and exits 4 while clean slots remain"
 
-# Approved remote pass removes only the remaining clean slot.
+# A remote --stop between jobs stops the next job before it removes anything.
+out=$(fm_on mac fm-treehouse-sweep.sh --stop) || fail "remote --stop between jobs failed: $out"
 : > "$REMOTE_CALLS"
-out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved) \
-  || fail "approved remote clean-tier pass failed: $out"
-assert_contains "$out" "removing clean slot 7" "approved remote pass did not remove clean slot 7"
-assert_contains "$out" "measure before slot 7 path $REMOTE_CANON7 existence: present size_kib:" \
-  "approved remote pass did not report the before measurement for slot 7"
-assert_contains "$out" "measure after slot 7 path $REMOTE_CANON7 existence: absent size_kib: 0 (absent)" \
-  "approved remote pass did not report the after measurement for slot 7"
-grep -Fqx "destroy $REMOTE_CANON7 --yes" "$REMOTE_CALLS" \
-  || fail "remote clean slot 7 was not destroyed via per-slot destroy --yes: $(cat "$REMOTE_CALLS")"
+set +e
+out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 3 ] || fail "the remote job after a stop exited $rc, not 3: $out"
+assert_contains "$out" "removed this pass: none" "the stopped remote job claimed a removal"
+if grep -q 'destroy' "$REMOTE_CALLS" 2>/dev/null; then
+  fail "the remote job after a stop still called treehouse destroy: $(cat "$REMOTE_CALLS")"
+fi
+[ -e "$REMOTE_STOP" ] && fail "the stopped remote job left the marker in place"
+pass "a remote stop between one-slot jobs stops the next job before removal"
+
+# A clean slot over the 8 GiB remote ceiling is skipped and reported, never destroyed.
+: > "$REMOTE_CALLS"
+set +e
+out=$(FM_FAKE_LARGE_SLOT="$REMOTE_CANON7" \
+  fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 4 ] || fail "a remote job that skipped an oversized slot and removed one exited $rc, not 4: $out"
+assert_contains "$out" "size_kib: 8388609" "the remote job did not measure the oversized slot"
+printf '%s\n' "$out" | sed -n '/too large for a remote pass, remove manually:/,$p' | grep -Fq "  slot 7 $REMOTE_CANON7" \
+  || fail "the oversized slot was not reported as too large for a remote pass: $out"
+if grep -Fq "destroy $REMOTE_CANON7" "$REMOTE_CALLS"; then
+  fail "the remote job destroyed a slot over the size ceiling: $(cat "$REMOTE_CALLS")"
+fi
+[ -d "$REMOTE_CANON7" ] || fail "the remote job removed a slot over the size ceiling"
+grep -Fqx "destroy $REMOTE_CANON8 --yes" "$REMOTE_CALLS" \
+  || fail "the remote job did not move on to the next clean slot under the ceiling: $(cat "$REMOTE_CALLS")"
+[ -d "$REMOTE_CANON9" ] || fail "the remote job removed a second slot after the oversized skip"
+pass "a remote job skips and reports a clean slot over the size ceiling"
+
+# The caller repeats the approved command, one remote job per slot, until exit 0.
+: > "$REMOTE_CALLS"
+jobs_run=0
+while :; do
+  set +e
+  out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
+  rc=$?
+  set -e
+  jobs_run=$((jobs_run + 1))
+  [ "$rc" -eq 4 ] || break
+  [ "$jobs_run" -lt 5 ] || fail "the one-slot remote loop did not converge: $out"
+done
+[ "$rc" -eq 0 ] || fail "the last one-slot remote job exited $rc, not 0: $out"
+[ "$jobs_run" -eq 2 ] || fail "removing clean slots 7 and 9 took $jobs_run remote jobs, not 2"
 for n in 2 3 4 6; do
   p=$(cd "$(rslot "$n")" && pwd -P)
   if grep -Fq "destroy $p" "$REMOTE_CALLS"; then
-    fail "approved remote pass touched non-clean slot $n: $(cat "$REMOTE_CALLS")"
+    fail "the remote loop touched non-clean slot $n: $(cat "$REMOTE_CALLS")"
   fi
 done
 for n in 2 3 4 5 6; do
-  [ -e "$(rslot "$n")" ] || fail "approved remote pass removed non-clean slot $n"
+  [ -e "$(rslot "$n")" ] || fail "the remote loop removed non-clean slot $n"
 done
-[ ! -e "$REMOTE_CANON7" ] || fail "approved remote pass did not remove clean slot 7"
+for c in "$REMOTE_CANON7" "$REMOTE_CANON9"; do
+  [ ! -e "$c" ] || fail "the remote loop did not remove clean slot $c"
+  grep -Fqx "destroy $c --yes" "$REMOTE_CALLS" \
+    || fail "remote clean slot $c was not destroyed via per-slot destroy --yes: $(cat "$REMOTE_CALLS")"
+done
 if grep -Eq -- '--include-unlanded|prune --yes' "$REMOTE_CALLS"; then
-  fail "approved remote pass used an unguarded treehouse verb: $(cat "$REMOTE_CALLS")"
+  fail "the remote loop used an unguarded treehouse verb: $(cat "$REMOTE_CALLS")"
 fi
+pass "the caller loop runs one remote job per clean slot and stops at exit 0"
 
 # Remote measurement after removal reflects the remote host state.
 out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" \

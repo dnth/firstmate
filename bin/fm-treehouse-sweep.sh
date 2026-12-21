@@ -79,19 +79,22 @@
 # `--stop` writes the marker and changes nothing else. A slot already inside
 # `treehouse destroy` finishes, or an external kill leaves it partial; the
 # marker cannot interrupt it. The remote job worker runs one job at a time, so
-# a remote `--stop` through fm-on.sh runs only after any in-flight remote pass
-# ends: it never interrupts that pass and only stops the next apply pass in
-# that home.
+# a remote `--stop` through fm-on.sh runs only after the in-flight remote job
+# ends: it never interrupts that job and stops the next apply job in that home
+# before it removes anything.
 #
-# Under the remote job worker, FM_REMOTE_JOB_DEADLINE carries the job's
-# execution deadline in epoch seconds; a remote apply pass gets the 3600 s
-# job timeout (fm-remote-job-lib.sh). --apply-clean refuses with nothing
-# changed when fewer than 600 s remain at the start, and starts no further slot
-# once fewer than 600 s remain, the margin for one slow `treehouse destroy`
-# plus its before and after du -sk, so the worker kills a pass mid-destroy only
-# when a single slot outlasts that margin. Reaching the budget lists the slots
-# removed and the slots not attempted and exits 3 like a stop, without needing
-# or touching the stop marker; another approved pass removes the rest.
+# Under the remote job worker (FM_REMOTE_JOB_ACTIVE=1), --apply-clean removes
+# at most ONE clean slot per job, so a remote pass never holds the job queue
+# longer than the default 360 s job timeout. After removing one slot with clean
+# slots still untried, the job lists the removed and untouched slots and exits
+# 4; the caller repeats the same approved command, one remote job per slot,
+# until it exits 0 (nothing left for this route) or 3 (stopped). A remote job
+# skips any clean slot whose before du -sk exceeds 8388608 KiB (8 GiB) or is
+# unmeasurable and reports it as too large for a remote pass, remove manually.
+# Ceiling derivation: measured local destroy throughput was about 32 GB in
+# 292 s over 20 slots (about 112 MB/s), so 8 GiB takes about 75 s, leaving
+# roughly 4x headroom inside 360 s for a slower disk, classification, and the
+# before and after du -sk.
 #
 # Measurement requires an absolute normalized <pool>/<slot>/<worktree> path,
 # a surviving pool treehouse-state.json with a worktrees array, and no symlink
@@ -199,7 +202,7 @@ if [ "$stop_requested" = 1 ]; then
   mv -f -- "$stop_tmp" "$SWEEP_STOP_FILE" \
     || { rm -f -- "$stop_tmp"; die "cannot publish the stop marker $SWEEP_STOP_FILE"; }
   if [ "${FM_REMOTE_JOB_ACTIVE:-}" = 1 ]; then
-    echo "sweep: stop marker written at $SWEEP_STOP_FILE; remote jobs run one at a time, so it interrupts no remote pass and the next apply pass in this home stops before removing anything"
+    echo "sweep: stop marker written at $SWEEP_STOP_FILE; remote jobs run one at a time, so it interrupts no remote job and the next apply job in this home stops before removing anything"
   else
     echo "sweep: stop marker written at $SWEEP_STOP_FILE; a running --apply-clean stops between slots and the next apply pass stops before removing anything"
   fi
@@ -620,9 +623,11 @@ sweep_drop_stop_marker() {
 
 sweep_apply_measure() {  # <before|after> <slot-name> <path>
   local phase=$1 name=$2 target=$3 size
+  SWEEP_MEASURED_KIB=
   if [ -e "$target" ]; then
     if size=$(du -sk -- "$target" 2>/dev/null); then
       size=${size%%[[:space:]]*}
+      SWEEP_MEASURED_KIB=$size
       printf 'sweep: measure %s slot %s path %s existence: present size_kib: %s\n' \
         "$phase" "$name" "$target" "$size"
     else
@@ -635,35 +640,37 @@ sweep_apply_measure() {  # <before|after> <slot-name> <path>
   fi
 }
 
-SWEEP_REMOTE_JOB_MARGIN=600
+SWEEP_REMOTE_MAX_KIB=8388608
 
-sweep_remote_budget_spent() {
-  [ -n "${FM_REMOTE_JOB_DEADLINE:-}" ] || return 1
-  [ $(($(date +%s) + SWEEP_REMOTE_JOB_MARGIN)) -ge "$FM_REMOTE_JOB_DEADLINE" ]
-}
-
-sweep_partial_report() {  # <index of the first clean slot not attempted> <reason>
-  local first=$1 i
-  echo "sweep: $2; no further slot will be removed"
-  if [ "$first" -gt 0 ]; then
-    echo "sweep: removed this pass:"
-    for ((i = 0; i < first; i++)); do
-      printf '  slot %s %s\n' "${clean_names[$i]}" "${clean_paths[$i]}"
-    done
-  else
-    echo "sweep: removed this pass: none"
+sweep_report_slots() {  # <heading> <index>...
+  local heading=$1 i
+  shift
+  if [ "$#" -eq 0 ]; then
+    echo "sweep: $heading: none"
+    return
   fi
-  echo "sweep: untouched this pass:"
-  for ((i = first; i < ${#clean_paths[@]}; i++)); do
+  echo "sweep: $heading:"
+  for i in "$@"; do
     printf '  slot %s %s\n' "${clean_names[$i]}" "${clean_paths[$i]}"
   done
-  echo "sweep: re-measure every named path on this host before reporting the stop"
-  exit 3
+}
+
+sweep_partial_report() {  # <index of the first clean slot not attempted> <reason> <exit code>
+  local first=$1 i
+  local -a untouched=()
+  echo "sweep: $2"
+  sweep_report_slots "removed this pass" ${removed[@]+"${removed[@]}"}
+  for ((i = first; i < ${#clean_paths[@]}; i++)); do untouched+=("$i"); done
+  sweep_report_slots "untouched this pass" ${untouched[@]+"${untouched[@]}"}
+  [ "${#too_large[@]}" -eq 0 ] \
+    || sweep_report_slots "too large for a remote pass, remove manually" "${too_large[@]}"
+  [ "$3" != 3 ] || echo "sweep: re-measure every named path on this host before reporting the stop"
+  exit "$3"
 }
 
 sweep_stop_report() {  # <index of the first clean slot not attempted>
   sweep_drop_stop_marker
-  sweep_partial_report "$1" "stop requested"
+  sweep_partial_report "$1" "stop requested; no further slot will be removed" 3
 }
 
 # --- apply passes ------------------------------------------------------------
@@ -792,16 +799,13 @@ if [ "$apply_clean" = 1 ]; then
     || die "clean-tier removal is gated on the opt-in config/treehouse-sweep-clean flag file under the Firstmate home; create it to enable, or run without --apply-clean for a dry run"
   [ "$captain_approved" = 1 ] \
     || die "--apply-clean requires --captain-approved from the captain's approval for this one clean-tier removal pass; nothing was changed"
-  case "${FM_REMOTE_JOB_DEADLINE:-}" in
-    *[!0-9]*) die "FM_REMOTE_JOB_DEADLINE is not epoch seconds; nothing was changed" ;;
-  esac
-  ! sweep_remote_budget_spent \
-    || die "the remote job deadline leaves under $SWEEP_REMOTE_JOB_MARGIN s, too little to start a clean slot; nothing was changed"
 fi
 
 # --- classify + report (default) ---------------------------------------------
 
 sweep_rc=0
+removed=()
+too_large=()
 clean_repos=()
 clean_paths=()
 clean_names=()
@@ -859,23 +863,35 @@ if [ "$apply_clean" = 1 ]; then
     if sweep_stop_marker_present; then
       sweep_stop_report "$i"
     fi
-    if sweep_remote_budget_spent; then
-      sweep_partial_report "$i" "remote job time budget reached ($SWEEP_REMOTE_JOB_MARGIN s before the job deadline)"
+    if [ "${FM_REMOTE_JOB_ACTIVE:-}" = 1 ] && [ "${#removed[@]}" -gt 0 ]; then
+      sweep_partial_report "$i" "remote job removed one slot; repeat the same approved command for the next" 4
     fi
     repo=${clean_repos[$i]}
     canon=${clean_paths[$i]}
-    echo "sweep: removing clean slot ${clean_names[$i]} at $canon"
     sweep_apply_measure before "${clean_names[$i]}" "$canon"
+    if [ "${FM_REMOTE_JOB_ACTIVE:-}" = 1 ]; then
+      case "$SWEEP_MEASURED_KIB" in
+        ''|*[!0-9]*) too_large+=("$i"); continue ;;
+      esac
+      if [ "$SWEEP_MEASURED_KIB" -gt "$SWEEP_REMOTE_MAX_KIB" ]; then
+        too_large+=("$i")
+        continue
+      fi
+    fi
+    echo "sweep: removing clean slot ${clean_names[$i]} at $canon"
     if ! ( cd "$repo" && treehouse destroy "$canon" --yes ); then
       sweep_apply_measure after "${clean_names[$i]}" "$canon"
       die "treehouse destroy failed for clean slot $canon"
     fi
     sweep_apply_measure after "${clean_names[$i]}" "$canon"
+    removed+=("$i")
   done
   if sweep_stop_marker_present; then
     sweep_drop_stop_marker
     echo "sweep: a stop arrived after the last clean slot; the approved pass completed and the marker was cleared"
   fi
   sweep_release_batch_locks
+  [ "${#too_large[@]}" -eq 0 ] \
+    || sweep_report_slots "too large for a remote pass, remove manually" "${too_large[@]}"
 fi
 exit "$sweep_rc"

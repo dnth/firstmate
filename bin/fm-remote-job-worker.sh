@@ -564,7 +564,6 @@ worker_run_job() { # <account-home> <job-dir>
     "FM_HOME=$home"
     "FM_ROOT_OVERRIDE=$root"
     FM_REMOTE_JOB_ACTIVE=1
-    "FM_REMOTE_JOB_DEADLINE=$deadline"
   )
   if fm_remote_job_runpod_sandbox_active "$root"; then
     treehouse_root=$(worker_runpod_treehouse_root "$account_home") || {
