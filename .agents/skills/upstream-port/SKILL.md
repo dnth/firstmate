@@ -26,7 +26,8 @@ The upstream remote is `upstream`.
 Before writing code, prove the change is absent from the fork:
 
 - Grep the fork for its behavior and markers - flags, strings, filenames, or the observable behavior - not only its upstream PR number.
-- Check the fork log for an earlier port, including the candidate script's marker (upstream short SHA) and normalized-subject matches and a hand check with `git log main --grep=<upstream-sha>`.
+- Check the fork log for an earlier port, including the candidate script's marker and normalized-subject matches and a hand check with `git log main --grep=<upstream-sha-prefix>`.
+  A marker is the upstream full SHA or any abbreviation of 7 or more hex characters, bounded by non-hex characters, so cite the upstream SHA that way in a port's commit message.
 
 If an equivalent change already exists, stop and report it with the evidence instead of duplicating it.
 A change that was only partially ported names which behavior is still missing and why.
@@ -56,7 +57,7 @@ Write a ship brief that carries:
   - when running OMP-related tests inside an OMP worker, unset `FM_TASK_ID` and every `FM_OMP_TASK_*` variable for the test process.
 
 Keep the port's delivery mode on AGENTS.md section 7's classification: authoritative documentation, skills, and code go through no-mistakes, while eligible prose-only changes may go direct-PR.
-A home's own stricter capture preference applies at intake and stays out of this procedure.
+A home's own stricter captain preference applies at intake and stays out of this procedure.
 
 ## After the merge
 
@@ -74,5 +75,6 @@ A `check:` wake carrying `upstream-port: <keys> - weekly reminder to run the ups
    - With the local Communication Officer bridge enabled (`config/ext-bridge`), load `ext-respond` and follow its decision-button and opened-thread procedure: open or reuse the captain's Firstmate thread with `bin/fm-ext-open.sh` keyed `upstream-port-reminder`, and post the choice through the bridge's choice-post owner with one option per candidate.
    - Without the bridge, report the top three in chat and ask the captain which to port.
    - File any board hold the decision needs through `captain-hold-lifecycle`.
-4. After the post or report, advance the digest watermark with `bin/fm-upstream-port-candidates.sh --record`, then acknowledge the reminder with `state/upstream-port-reminder.check.sh --ack` so the week settles.
-   - An empty candidate list earns a no-new-candidates outcome; still record the watermark and acknowledge.
+4. After the post or report, record exactly the presented candidates with `bin/fm-upstream-port-candidates.sh --record <sha>` (one `--record` per presented SHA), then acknowledge the reminder with `state/upstream-port-reminder.check.sh --ack` so the week settles.
+   - Unpresented candidates stay unrecorded, so a candidate ranked fourth or lower comes back in a later digest.
+   - An empty candidate list earns a no-new-candidates outcome; record nothing and acknowledge.

@@ -4,15 +4,18 @@
 # Matrix:
 #   (a) only upstream commits outside main are considered, filtered to the
 #       fork-relevant areas, with an off-area commit excluded;
-#   (b) already-ported commits are excluded by upstream short-SHA marker and
-#       by normalized subject, without hiding a marker target;
+#   (b) already-ported commits are excluded by an upstream SHA marker of 7, 8,
+#       12, or 40 hex characters (including a `git cherry-pick -x` trailer) and
+#       by normalized subject, while a SHA prefix buried inside a longer hex
+#       string does not hide its commit;
 #   (c) candidates are ranked deterministically: multi-area source+test above
-#       single-area source+test above source-only above doc-only;
-#   (d) --since overrides the watermark and --top truncates printed candidates
-#       while keeping total;
-#   (e) --record writes the upstream tip watermark, a read-only run writes
-#       nothing, and the next digest sees only commits after the watermark;
-#   (f) an unavailable ref fails loudly.
+#       multi-area source above single-area source+test above source-only above
+#       doc-only;
+#   (d) --record stores only the presented candidates, a read-only run writes
+#       nothing, a non-candidate record fails without writing, and the
+#       fourth-ranked candidate of one digest reappears in the next beside a
+#       newer upstream commit;
+#   (e) an unavailable ref fails loudly.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -54,9 +57,19 @@ build_fixture() {
   U_MARKER=$(commit_on upstream-main "fix: ported marker target (#7006)" bin/fm-watch.sh)
   U_SUBJECT=$(commit_on upstream-main "fix(herdr): Reuse upstream subject (#7007)" \
     bin/backends/herdr.sh)
-  git -C "$REPO" update-ref refs/remotes/upstream/main "$U_SUBJECT"
+  U_MARKER_FULL=$(commit_on upstream-main "fix: cherry-picked marker target (#7009)" bin/fm-watch.sh)
+  U_MARKER_7=$(commit_on upstream-main "fix: seven-char marker target (#7010)" bin/fm-watch.sh)
+  U_MARKER_12=$(commit_on upstream-main "fix: twelve-char marker target (#7011)" bin/fm-watch.sh)
+  U_DECOY=$(commit_on upstream-main "fix: buried prefix stays a candidate (#7012)" \
+    bin/fm-quota-probe.sh bin/fm-runpod-pool.sh)
+  git -C "$REPO" update-ref refs/remotes/upstream/main "$U_DECOY"
   commit_on main "Port upstream ${U_MARKER:0:8} into fork" docs/port-log.md >/dev/null
   commit_on main "fix(herdr): reuse upstream subject" docs/port-log.md >/dev/null
+  git -C "$REPO" commit -q --allow-empty -m "fix: adapt watcher port" \
+    -m "(cherry picked from commit $U_MARKER_FULL)"
+  commit_on main "Adapt upstream ${U_MARKER_7:0:7} for the fork" docs/port-log.md >/dev/null
+  commit_on main "Port upstream ${U_MARKER_12:0:12}, adapted" docs/port-log.md >/dev/null
+  commit_on main "Note checksum 0123abcd${U_DECOY:0:8} is unrelated" docs/port-log.md >/dev/null
 }
 
 test_filter_rank_and_ported_exclusion() {
@@ -66,12 +79,12 @@ test_filter_rank_and_ported_exclusion() {
   out=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "candidate script failed"
   printf '%s' "$out" | jq -e '.schema == "fm-upstream-port-candidates.v1"' >/dev/null \
     || fail "output did not name the expected schema"
-  printf '%s' "$out" | jq -e '.examined == 7' >/dev/null \
+  printf '%s' "$out" | jq -e '.examined == 11' >/dev/null \
     || fail "examined count did not cover all upstream commits: $(printf '%s' "$out" | jq .examined)"
-  printf '%s' "$out" | jq -e '.excluded.already_ported == 2 and .excluded.off_area == 1' >/dev/null \
+  printf '%s' "$out" | jq -e '.excluded.already_ported == 5 and .excluded.already_shown == 0 and .excluded.off_area == 1' >/dev/null \
     || fail "excluded counts were wrong: $(printf '%s' "$out" | jq .excluded)"
-  printf '%s' "$out" | jq -e '.total == 4 and (.candidates | length) == 4' >/dev/null \
-    || fail "expected four candidates: $(printf '%s' "$out" | jq .candidates)"
+  printf '%s' "$out" | jq -e '.total == 5 and (.candidates | length) == 5' >/dev/null \
+    || fail "expected five candidates: $(printf '%s' "$out" | jq .candidates)"
 
   printf '%s' "$out" | jq -e --arg sha "$U_MULTI" '
     .candidates[0].sha == $sha and
@@ -81,66 +94,62 @@ test_filter_rank_and_ported_exclusion() {
     .candidates[0].pr == 7004 and
     .candidates[0].pr_url == "https://github.com/example/upstream/pull/7004"
   ' >/dev/null || fail "multi-area source+test commit did not rank first: $(printf '%s' "$out" | jq .candidates)"
-  printf '%s' "$out" | jq -e --arg sha "$U_OMP" '
+  printf '%s' "$out" | jq -e --arg sha "$U_DECOY" '
     .candidates[1].sha == $sha and .candidates[1].rank == 2 and
-    .candidates[1].score == 7 and .candidates[1].areas == ["omp"]
-  ' >/dev/null || fail "single-area source+test commit did not rank second: $(printf '%s' "$out" | jq .candidates)"
-  printf '%s' "$out" | jq -e --arg sha "$U_WATCH" '
+    .candidates[1].score == 8 and (.candidates[1].areas | sort) == ["quota-dispatch", "secondmates"]
+  ' >/dev/null || fail "buried-prefix multi-area source commit did not rank second: $(printf '%s' "$out" | jq .candidates)"
+  printf '%s' "$out" | jq -e --arg sha "$U_OMP" '
     .candidates[2].sha == $sha and .candidates[2].rank == 3 and
-    .candidates[2].score == 6 and .candidates[2].areas == ["watcher"]
-  ' >/dev/null || fail "source-only commit did not rank third: $(printf '%s' "$out" | jq .candidates)"
-  printf '%s' "$out" | jq -e --arg sha "$U_DISCORD_DOC" '
+    .candidates[2].score == 7 and .candidates[2].areas == ["omp"]
+  ' >/dev/null || fail "single-area source+test commit did not rank third: $(printf '%s' "$out" | jq .candidates)"
+  printf '%s' "$out" | jq -e --arg sha "$U_WATCH" '
     .candidates[3].sha == $sha and .candidates[3].rank == 4 and
-    .candidates[3].score == 2 and .candidates[3].areas == ["ext-bridge-discord"]
+    .candidates[3].score == 6 and .candidates[3].areas == ["watcher"]
+  ' >/dev/null || fail "source-only commit did not rank fourth: $(printf '%s' "$out" | jq .candidates)"
+  printf '%s' "$out" | jq -e --arg sha "$U_DISCORD_DOC" '
+    .candidates[4].sha == $sha and .candidates[4].rank == 5 and
+    .candidates[4].score == 2 and .candidates[4].areas == ["ext-bridge-discord"]
   ' >/dev/null || fail "doc-only matching commit did not rank last: $(printf '%s' "$out" | jq .candidates)"
 
-  printf '%s' "$out" | jq -e --arg off "$U_OFF" --arg marker "$U_MARKER" --arg subject "$U_SUBJECT" '
-    ([.candidates[].sha] | index($off)) == null and
-    ([.candidates[].sha] | index($marker)) == null and
-    ([.candidates[].sha] | index($subject)) == null
-  ' >/dev/null || fail "off-area or already-ported commit leaked into candidates"
+  printf '%s' "$out" | jq -e --arg off "$U_OFF" --arg marker "$U_MARKER" --arg subject "$U_SUBJECT" \
+    --arg full "$U_MARKER_FULL" --arg seven "$U_MARKER_7" --arg twelve "$U_MARKER_12" '
+    [.candidates[].sha] as $shas |
+    all($off, $marker, $subject, $full, $seven, $twelve; . as $s | ($shas | index($s)) == null)
+  ' >/dev/null || fail "off-area or already-ported commit leaked into candidates: $(printf '%s' "$out" | jq '[.candidates[].subject]')"
 
-  pass "filters to fork areas, drops off-area and ported commits, and ranks deterministically"
+  pass "filters to fork areas, drops off-area and 7/8/12/40-char-marker or subject-ported commits, and ranks deterministically"
 }
 
-test_since_and_top() {
-  local state out
-  state="$TMP_ROOT/state-since"
+test_record_keeps_unpresented_candidates() {
+  local state record first second added status before
+  state="$TMP_ROOT/state-record"
+  record="$state/upstream-port-candidates.last-digest"
   mkdir -p "$state"
-  out=$("$SCRIPT" --repo "$REPO" --state-dir "$state" --since "$U_OMP" --top 1) \
-    || fail "candidate script failed with --since/--top"
-  printf '%s' "$out" | jq -e --arg sha "$U_WATCH" --arg since "$U_OMP" '
-    .since == $since and .total == 2 and (.candidates | length) == 1 and
-    .candidates[0].sha == $sha and .candidates[0].rank == 1
-  ' >/dev/null || fail "--since/--top did not limit the range and output: $(printf '%s' "$out" | jq '{since, total, candidates}')"
-  pass "--since overrides the watermark and --top truncates printed candidates"
-}
+  first=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "read-only run failed"
+  assert_absent "$record" "read-only run wrote a digest record"
+  printf '%s' "$first" | jq -e --arg sha "$U_WATCH" '.candidates[3].sha == $sha' >/dev/null \
+    || fail "fixture did not rank the watcher commit fourth: $(printf '%s' "$first" | jq '[.candidates[].sha]')"
 
-test_watermark_record_and_advance() {
-  local state read_only recorded next added
-  state="$TMP_ROOT/state-watermark"
-  mkdir -p "$state"
-  read_only=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "read-only run failed"
-  assert_absent "$state/upstream-port-candidates.last-digest" \
-    "read-only run wrote a digest watermark"
-  printf '%s' "$read_only" | jq -e '.since == null' >/dev/null \
-    || fail "run without a watermark reported a since commit"
-  recorded=$("$SCRIPT" --repo "$REPO" --state-dir "$state" --record) || fail "recording run failed"
-  assert_contains "$recorded" '"schema"' "recording run produced no JSON"
-  assert_equals "$U_SUBJECT" "$(cat "$state/upstream-port-candidates.last-digest")" \
-    "--record did not store the upstream tip"
-  next=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "post-watermark run failed"
-  printf '%s' "$next" | jq -e --arg since "$U_SUBJECT" '.since == $since and .total == 0 and (.candidates | length) == 0' >/dev/null \
-    || fail "watermark did not suppress already-digested commits: $(printf '%s' "$next" | jq '{since, total}')"
+  "$SCRIPT" --repo "$REPO" --state-dir "$state" \
+    --record "$U_MULTI" --record "${U_DECOY:0:12}" --record "$U_OMP" >/dev/null \
+    || fail "recording the presented top three failed"
+  assert_equals "$(printf '%s\n' "$U_MULTI" "$U_DECOY" "$U_OMP")" "$(cat "$record")" \
+    "--record did not store exactly the presented full SHAs"
+
+  before=$(cat "$record")
+  status=0
+  "$SCRIPT" --repo "$REPO" --state-dir "$state" --record "$U_OFF" >/dev/null 2>&1 || status=$?
+  [ "$status" -ne 0 ] || fail "recording a non-candidate commit did not fail"
+  assert_equals "$before" "$(cat "$record")" "a refused record changed the digest record"
 
   added=$(commit_on upstream-main "fix(herdr): new after digest (#7008)" bin/backends/herdr.sh)
   git -C "$REPO" update-ref refs/remotes/upstream/main "$added"
-  next=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "run after new upstream commit failed"
-  printf '%s' "$next" | jq -e --arg sha "$added" --arg since "$U_SUBJECT" '
-    .since == $since and .total == 1 and (.candidates | length) == 1 and
-    .candidates[0].sha == $sha
-  ' >/dev/null || fail "digest after the watermark did not list only the new commit: $(printf '%s' "$next" | jq '{since, candidates}')"
-  pass "--record advances the digest watermark and later runs see only newer commits"
+  second=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "next-week run failed"
+  printf '%s' "$second" | jq -e --arg watch "$U_WATCH" --arg doc "$U_DISCORD_DOC" --arg added "$added" '
+    .excluded.already_shown == 3 and .total == 3 and
+    ([.candidates[].sha] | sort) == ([$watch, $doc, $added] | sort)
+  ' >/dev/null || fail "unpresented candidates did not return beside the new commit: $(printf '%s' "$second" | jq '{excluded, candidates: [.candidates[].subject]}')"
+  pass "--record stores only presented candidates and the fourth-ranked one returns in the next digest"
 }
 
 test_unavailable_ref_fails_loudly() {
@@ -154,6 +163,5 @@ test_unavailable_ref_fails_loudly() {
 
 build_fixture
 test_filter_rank_and_ported_exclusion
-test_since_and_top
-test_watermark_record_and_advance
+test_record_keeps_unpresented_candidates
 test_unavailable_ref_fails_loudly
