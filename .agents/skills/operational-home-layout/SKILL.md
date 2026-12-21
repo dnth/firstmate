@@ -69,7 +69,7 @@ data/                personal fleet records; LOCAL, gitignored as a whole
 projects/            cloned repos; gitignored; read-only except under hard rule 1's concrete captain-approved project operation exception
 state/               volatile runtime signals; gitignored
   <id>.status        appended by crewmates: "<state>: <note>" wake-event lines, not current-state truth
-  <id>.control-parked  park record written when bin/fm-control.sh exit stops the task's agent, so in a home with config/control-park-stale-bound the watcher absorbs that deliberately stopped endpoint and rechecks it on the long pause cadence instead of re-alarming it; dropped by bin/fm-spawn.sh --relaunch (so by fm-control relaunch too) and teardown
+  <id>.control-parked  park record written when bin/fm-control.sh exit stops the task's agent, so in a home with config/control-park-stale-bound the watcher absorbs that deliberately stopped endpoint and rechecks it on the long pause cadence instead of re-alarming it; dropped by any bin/fm-spawn.sh of the task (fresh, --relaunch, or fm-control relaunch) and teardown
   <id>.turn-ended.<spawn_gen>  per-generation turn-end wake notification, written lock-free by bin/fm-turnend-signal.sh; the consumer (bin/fm-wake-lib.sh, via the watcher) fires only the live incarnation's gen and ignores the rest; teardown removes all gens
   <id>.grok-turnend-token   firstmate-owned grok hook registry token for the task; removed by teardown
   <id>.kimi-turnend-token   firstmate-owned Kimi hook registry token for the task; removed by teardown

@@ -48,7 +48,7 @@ The clear is refused before anything is sent when the recorded backend cannot de
 
 A successful `exit` leaves a park record at `state/<id>.control-parked`.
 In a home that opted in with [`config/control-park-stale-bound`](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound), while the record stands and the endpoint holds no agent, the watcher treats that stop as deliberate rather than stale: it absorbs the endpoint's stale sightings and the `idle-with-open-work` probe, and rechecks it once per `FM_PAUSE_RESURFACE_SECS`.
-Any relaunch, whether `relaunch` here or a direct `bin/fm-spawn.sh <id> --relaunch`, drops the record before the replacement agent starts, and teardown drops it too.
+Any spawn of the task, whether `relaunch` here, a direct `bin/fm-spawn.sh <id> --relaunch`, or a fresh `bin/fm-spawn.sh`, drops the record before the agent starts, and teardown drops it too.
 
 **Teardown and discard are not verbs and will not become verbs.**
 Removing a worktree or discarding work stays with [`bin/fm-teardown.sh`](../bin/fm-teardown.sh), which owns the landed-work test; delivery-triggered pane closure belongs to [`bin/fm-pane-autoclose.sh`](../bin/fm-pane-autoclose.sh).

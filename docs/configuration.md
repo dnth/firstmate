@@ -233,7 +233,7 @@ The optional local, gitignored `config/control-park-stale-bound` presence flag o
 It is off by default: with the file absent, the stopped worker's shell prompt produces a new pane hash on each redraw and re-alarms, exactly as before.
 With it present, while the park record stands and the endpoint reads `dead` or `missing`, the watcher absorbs that endpoint's stale sightings and its `idle-with-open-work` probe, including while an away posture is active, and logs each one to the triage log as parked.
 Once `FM_PAUSE_RESURFACE_SECS` has passed since the park, it surfaces once per that cadence with park wording, even when the pane never redraws, so a forgotten park still comes back.
-A live agent at the endpoint or an endpoint that cannot be classified as dead or missing ignores the record and keeps the ordinary stale path, any relaunch drops it, and teardown removes it ([`agent-control.md`](agent-control.md)).
+A live agent at the endpoint or an endpoint that cannot be classified as dead or missing ignores the record and keeps the ordinary stale path, any spawn or relaunch of the task drops it, and teardown removes it ([`agent-control.md`](agent-control.md)).
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ### Echo batching (config/wake-echo-batch)

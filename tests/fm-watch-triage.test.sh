@@ -6309,7 +6309,7 @@ test_control_parked_unreadable_endpoint_never_escalates_in_away_mode() {
 # Negative: once an agent is live again at the recorded endpoint, the park record
 # does not silence it and the ordinary stale path still alarms.
 test_control_parked_live_agent_alarms_normally() {
-  local dir state out capture wakes
+  local dir state out capture wakes c
   dir=$(make_park_home parked-live-agent 'working: implementing the fix') \
     || fail "could not build a parked fixture"
   state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
@@ -6340,6 +6340,20 @@ test_control_parked_live_agent_alarms_normally() {
   [ "$wakes" -eq 1 ] || fail "a live agent after park absorb produced $wakes wakes instead of one"
   grep -q 'by fm-control exit' "$state/.wake-queue" \
     && fail "a live agent after park absorb used park wording: $(cat "$state/.wake-queue")"
+
+  # Alarming normally is one-shot per stable hash: the next watcher cycle on the
+  # same unchanged live pane, park record still standing, must not re-alarm.
+  ack_stopped_cycle "$state" || fail "could not acknowledge the live-agent wake"
+  park_watch_launch "$dir" "$out" "$capture" grok
+  c=0
+  while [ "$c" -lt 4 ]; do
+    wait_poll_cycle "$state" "$PARK_WATCH_PID" 300 \
+      || { reap "$PARK_WATCH_PID"; fail "a live agent at a parked endpoint re-alarmed the same unchanged pane: $(cat "$state/.wake-queue")"; }
+    c=$((c + 1))
+  done
+  reap "$PARK_WATCH_PID"
+  wakes=$(park_stale_wakes "$state")
+  [ "$wakes" -eq 0 ] || fail "a live agent at a parked endpoint re-alarmed $wakes time(s) on one unchanged pane"
   pass "a live agent at a parked endpoint alarms normally instead of being absorbed"
 }
 

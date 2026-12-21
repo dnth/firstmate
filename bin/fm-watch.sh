@@ -3836,13 +3836,17 @@ EOF
     # idle-with-open-work probe below) and surface only on the long park cadence.
     control_parked_stale_bound "$w" "$task"; park_rc=$?
     if [ "$park_rc" -eq 3 ]; then
-      # A live agent at the endpoint ignores the park record: drop the
-      # park-absorbed classification so the ordinary stale path re-arms.
-      rm -f "$sf" "$ssf" "$ewf" "$pf" "$STATE/.paused-rechecked-$key"
+      # A live agent at the endpoint ignores the park record: on the first
+      # sighting after a park absorb, drop that absorb's stale suppressor once so
+      # the ordinary stale path re-arms for the live agent.
+      if [ -e "$STATE/.control-parked-absorbed-$key" ]; then
+        rm -f "$sf" "$STATE/.control-parked-absorbed-$key"
+      fi
     elif [ "$park_rc" -ne 1 ]; then
       printf '%s' "$h" > "$hf"
       echo 0 > "$cf"
       printf '%s' "$h" > "$sf"
+      : > "$STATE/.control-parked-absorbed-$key"
       rm -f "$ssf" "$ewf" "$pf" "$STATE/.paused-rechecked-$key"
       clear_wedge_deferral_tracking "$key"
       if [ "$park_rc" -eq 2 ]; then
