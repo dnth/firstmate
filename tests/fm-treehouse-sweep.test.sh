@@ -414,14 +414,28 @@ case "$1" in
       *" --yes "*)
         echo "destroyed (fake remote) $2"
         rm -rf -- "$2"
+        if [ -n "${FM_FAKE_CLOCK:-}" ]; then
+          printf '%s\n' $(($(cat "$FM_FAKE_CLOCK") + ${FM_FAKE_DESTROY_SECONDS:-0})) > "$FM_FAKE_CLOCK"
+        fi
         ;;
       *) echo "destroy dry run (fake remote)" ;;
     esac
-    if [ -n "${FM_SWEEP_TOUCH_STOP:-}" ]; then : > "$FM_SWEEP_TOUCH_STOP"; fi
     ;;
 esac
 SH
 chmod +x "$REMOTE_FAKEBIN/treehouse"
+
+# Fake remote clock: epoch seconds come from FM_FAKE_CLOCK when it is set.
+REAL_DATE=$(command -v date)
+cat > "$REMOTE_FAKEBIN/date" <<SH
+#!/usr/bin/env bash
+if [ -n "\${FM_FAKE_CLOCK:-}" ] && [ "\$*" = "+%s" ]; then
+  cat "\$FM_FAKE_CLOCK"
+  exit 0
+fi
+exec "$REAL_DATE" "\$@"
+SH
+chmod +x "$REMOTE_FAKEBIN/date"
 
 cat > "$REMOTE_FAKEBIN/fake-ssh" <<'SH'
 #!/usr/bin/env bash
@@ -455,9 +469,11 @@ env -i \
   FM_HOME="$home" \
   FM_ROOT_OVERRIDE="$root" \
   FM_REMOTE_JOB_ACTIVE=1 \
+  FM_REMOTE_JOB_DEADLINE=$(($(date +%s) + ${FM_FAKE_REMOTE_JOB_TIMEOUT:-360})) \
   FM_SWEEP_CALLS="$FM_SWEEP_CALLS" \
   FM_SWEEP_STATUS_JSON="$FM_SWEEP_STATUS_JSON" \
-  FM_SWEEP_TOUCH_STOP="${FM_SWEEP_TOUCH_STOP:-}" \
+  FM_FAKE_CLOCK="${FM_FAKE_CLOCK:-}" \
+  FM_FAKE_DESTROY_SECONDS="${FM_FAKE_DESTROY_SECONDS:-}" \
   "$root/bin/$remote_cmd" "${args[@]}"
 SH
 chmod +x "$REMOTE_FAKEBIN/fake-ssh"
@@ -481,7 +497,8 @@ fm_on() {
     FM_FAKE_REMOTE_LOG="$REMOTE_TMP/ssh.log" \
     FM_SWEEP_CALLS="$REMOTE_CALLS" \
     FM_SWEEP_STATUS_JSON="$REMOTE_STATUS" \
-    FM_SWEEP_TOUCH_STOP="${FM_SWEEP_TOUCH_STOP:-}" \
+    FM_FAKE_CLOCK="${FM_FAKE_CLOCK:-}" \
+    FM_FAKE_DESTROY_SECONDS="${FM_FAKE_DESTROY_SECONDS:-}" \
     "$ROOT/bin/fm-on.sh" "$@"
 }
 
@@ -524,8 +541,9 @@ assert_contains "$out" "existence: present" "remote before-measurement did not r
 expected_remote_size=$(du -sk "$(rslot 1)")
 assert_contains "$out" "$expected_remote_size" "remote before-measurement did not report the remote host size"
 
-# Remote --stop writes the remote home's marker and the pass honours it.
+# Remote --stop only writes the remote home's marker for the next remote pass.
 out=$(fm_on mac fm-treehouse-sweep.sh --stop) || fail "remote --stop failed: $out"
+assert_contains "$out" "interrupts no remote pass" "remote --stop claimed it can interrupt a running remote pass"
 [ -f "$REMOTE_STOP" ] || fail "remote --stop did not write the remote home's stop marker"
 [ ! -e "$LOCAL_HOME/state/treehouse-sweep-stop" ] \
   || fail "remote --stop wrote the primary home's stop marker"
@@ -543,31 +561,40 @@ if grep -q 'destroy' "$REMOTE_CALLS" 2>/dev/null; then
 fi
 pass "remote clean-tier pass honours and consumes the remote home's stop marker"
 
-# A stop during the pass stops between clean slots and reports remote measurements.
+# The remote job time budget stops starting slots 120 s before the job deadline.
+# Default job timeout 360 s from clock 1000: deadline 1360, last start before
+# 1240. Slot 1 starts at 1000 and its destroy takes 250 s, so slot 7 would start
+# at 1250 and must not.
 REMOTE_CANON1=$(cd "$(rslot 1)" && pwd -P)
 REMOTE_CANON7=$(cd "$(rslot 7)" && pwd -P)
+REMOTE_CLOCK="$REMOTE_TMP/clock"
+printf '1000\n' > "$REMOTE_CLOCK"
 : > "$REMOTE_CALLS"
 set +e
-out=$(FM_SWEEP_TOUCH_STOP="$REMOTE_STOP" \
+out=$(FM_FAKE_CLOCK="$REMOTE_CLOCK" FM_FAKE_DESTROY_SECONDS=250 \
   fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
 rc=$?
 set -e
-[ "$rc" -eq 3 ] || fail "a remote stop during the pass exited $rc, not 3: $out"
-assert_contains "$out" "removing clean slot 1" "remote pass did not remove the first clean slot before the stop"
+[ "$rc" -eq 3 ] || fail "a remote pass past its time budget exited $rc, not 3: $out"
+assert_contains "$out" "removing clean slot 1" "remote pass did not remove the first clean slot inside the budget"
 assert_contains "$out" "measure before slot 1 path $REMOTE_CANON1 existence: present size_kib:" \
   "remote pass did not report the before measurement for slot 1"
 assert_contains "$out" "measure after slot 1 path $REMOTE_CANON1 existence: absent size_kib: 0 (absent)" \
   "remote pass did not report the after measurement for slot 1"
-assert_contains "$out" "stop requested" "remote stopped pass did not name the stop"
-[ ! -e "$REMOTE_CANON1" ] || fail "remote pass did not remove the first clean slot before the stop"
-[ -d "$REMOTE_CANON7" ] || fail "remote pass removed the second clean slot after the stop"
+assert_contains "$out" "remote job time budget reached" "remote pass did not name the time budget"
+printf '%s\n' "$out" | sed -n '/removed this pass:/,/untouched this pass:/p' | grep -Fq "  slot 1 $REMOTE_CANON1" \
+  || fail "the budget-stopped remote pass did not list slot 1 as removed: $out"
+printf '%s\n' "$out" | sed -n '/untouched this pass:/,$p' | grep -Fq "  slot 7 $REMOTE_CANON7" \
+  || fail "the budget-stopped remote pass did not list slot 7 as not attempted: $out"
+[ ! -e "$REMOTE_CANON1" ] || fail "remote pass did not remove the first clean slot inside the budget"
+[ -d "$REMOTE_CANON7" ] || fail "remote pass started a clean slot past its time budget"
 grep -Fqx "destroy $REMOTE_CANON1 --yes" "$REMOTE_CALLS" \
   || fail "remote clean slot 1 was not destroyed via per-slot destroy --yes: $(cat "$REMOTE_CALLS")"
 if grep -Fq "destroy $REMOTE_CANON7" "$REMOTE_CALLS"; then
-  fail "remote pass removed a clean slot after the stop marker appeared: $(cat "$REMOTE_CALLS")"
+  fail "remote pass destroyed a clean slot past its time budget: $(cat "$REMOTE_CALLS")"
 fi
-[ -e "$REMOTE_STOP" ] && fail "remote stopped pass left the marker in place"
-pass "a remote stop is honoured between clean slots and reports before/after measurements"
+[ ! -e "$REMOTE_STOP" ] || fail "the time budget wrote a stop marker"
+pass "a remote pass stops starting slots at its time budget and reports removed and not-attempted slots"
 
 # Approved remote pass removes only the remaining clean slot.
 : > "$REMOTE_CALLS"

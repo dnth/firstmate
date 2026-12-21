@@ -29,6 +29,7 @@ cat > "$REMOTE_ROOT/bin/fm-probe-job.sh" <<'SH'
 #!/bin/bash
 set -u
 printf 'home=%s\nroot=%s\nactive=%s\nsandbox=%s\ntreehouse_root=%s\npath=%s\n' "$FM_HOME" "$FM_ROOT_OVERRIDE" "${FM_REMOTE_JOB_ACTIVE:-}" "${IS_SANDBOX:-}" "${FM_TREEHOUSE_LOCAL_ROOT:-}" "$PATH"
+printf 'deadline=%s\n' "${FM_REMOTE_JOB_DEADLINE:-}"
 printf 'args:'
 printf ' <%s>' "$@"
 printf '\n'
@@ -220,6 +221,7 @@ file_mode() {
 }
 
 printf 'first line\nsecond line\n' > "$TMP_ROOT/stdin"
+PROBE_STAGED_AT=$(date +%s)
 # shellcheck disable=SC2016 # Literal shell-looking argv is an injection probe.
 TOP_SECRET=must-not-cross fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" \
   fm-probe-job.sh 'two words' '$(not executed)' < "$TMP_ROOT/stdin" > /dev/null
@@ -233,6 +235,11 @@ OUT=$(<"$FM_REMOTE_JOB_STDOUT")
 assert_contains "$OUT" "home=$REMOTE_HOME" "the worker did not pass the staged FM_HOME"
 assert_contains "$OUT" "root=$REMOTE_ROOT" "the worker did not pass the configured root"
 assert_contains "$OUT" 'active=1' "the target did not execute inside the worker environment"
+PROBE_DEADLINE=$(printf '%s\n' "$OUT" | sed -n 's/^deadline=//p')
+case "$PROBE_DEADLINE" in ''|*[!0-9]*) fail "the worker child did not receive a numeric FM_REMOTE_JOB_DEADLINE: $OUT" ;; esac
+[ "$PROBE_DEADLINE" -ge $((PROBE_STAGED_AT + FM_REMOTE_JOB_TIMEOUT)) ] \
+  && [ "$PROBE_DEADLINE" -le $(($(date +%s) + FM_REMOTE_JOB_TIMEOUT)) ] \
+  || fail "the child FM_REMOTE_JOB_DEADLINE $PROBE_DEADLINE is not the claim time plus FM_REMOTE_JOB_TIMEOUT"
 # shellcheck disable=SC2016 # Literal shell-looking expected output is an injection probe.
 assert_contains "$OUT" 'args: <two words> <$(not executed)>' "the worker changed argv boundaries"
 assert_contains "$OUT" 'stdin=first line' "the worker lost staged stdin"

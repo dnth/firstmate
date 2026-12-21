@@ -27,7 +27,8 @@
 #
 # The worker accepts only a tracked, non-symlink executable named fm-*.sh below
 # its configured FM_ROOT/bin. Every child receives env -i with the composed
-# PATH, HOME, FM_HOME, FM_ROOT_OVERRIDE, and FM_REMOTE_JOB_ACTIVE=1. After
+# PATH, HOME, FM_HOME, FM_ROOT_OVERRIDE, FM_REMOTE_JOB_ACTIVE=1, and
+# FM_REMOTE_JOB_DEADLINE, the job's execution deadline in epoch seconds. After
 # validating provider state, RunPod children also receive IS_SANDBOX=1 and the
 # validated FM_TREEHOUSE_LOCAL_ROOT. USER and LOGNAME are added only when
 # nonempty in the worker's environment, since macOS credential lookups key on

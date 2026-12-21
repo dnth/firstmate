@@ -72,14 +72,25 @@
 # explicit per-slot `treehouse destroy` acts by the captain outside the sweep.
 #
 # A stop marker at "$STATE/treehouse-sweep-stop" (the owning home's state
-# directory, including a remote home invoked through fm-on.sh) is read before
-# the first and between every --apply-clean slot: the pass removes the marker,
-# lists the slots it removed and the slots it did not attempt, and exits 3.
-# --apply-slot consumes the marker before it starts and refuses with nothing
-# changed.
+# directory) is read before the first and between every --apply-clean slot:
+# the pass removes the marker, lists the slots it removed and the slots it did
+# not attempt, and exits 3. --apply-slot consumes the marker before it starts
+# and refuses with nothing changed.
 # `--stop` writes the marker and changes nothing else. A slot already inside
 # `treehouse destroy` finishes, or an external kill leaves it partial; the
-# marker cannot interrupt it.
+# marker cannot interrupt it. The remote job worker runs one job at a time, so
+# a remote `--stop` through fm-on.sh runs only after any in-flight remote pass
+# ends: it never interrupts that pass and only stops the next apply pass in
+# that home.
+#
+# Under the remote job worker, FM_REMOTE_JOB_DEADLINE carries the job's
+# execution deadline (epoch seconds; FM_REMOTE_JOB_TIMEOUT, default 360 s,
+# after the worker claims the job). --apply-clean starts no further slot once
+# fewer than 120 s remain, the margin for one slow `treehouse destroy` plus its
+# before and after du -sk, so the worker never kills a pass mid-destroy in the
+# ordinary case. Reaching that budget lists the slots removed and the slots
+# not attempted and exits 3 like a stop, without needing or touching the stop
+# marker; another approved pass removes the rest.
 #
 # Measurement requires an absolute normalized <pool>/<slot>/<worktree> path,
 # a surviving pool treehouse-state.json with a worktrees array, and no symlink
@@ -186,7 +197,11 @@ if [ "$stop_requested" = 1 ]; then
     || { rm -f -- "$stop_tmp"; die "cannot write the stop marker under $STATE"; }
   mv -f -- "$stop_tmp" "$SWEEP_STOP_FILE" \
     || { rm -f -- "$stop_tmp"; die "cannot publish the stop marker $SWEEP_STOP_FILE"; }
-  echo "sweep: stop marker written at $SWEEP_STOP_FILE; a running --apply-clean stops between slots and the next apply pass stops before removing anything"
+  if [ "${FM_REMOTE_JOB_ACTIVE:-}" = 1 ]; then
+    echo "sweep: stop marker written at $SWEEP_STOP_FILE; remote jobs run one at a time, so it interrupts no remote pass and the next apply pass in this home stops before removing anything"
+  else
+    echo "sweep: stop marker written at $SWEEP_STOP_FILE; a running --apply-clean stops between slots and the next apply pass stops before removing anything"
+  fi
   exit 0
 fi
 
@@ -619,10 +634,16 @@ sweep_apply_measure() {  # <before|after> <slot-name> <path>
   fi
 }
 
-sweep_stop_report() {  # <index of the first clean slot not attempted>
+SWEEP_REMOTE_JOB_MARGIN=120
+
+sweep_remote_budget_spent() {
+  [ -n "${FM_REMOTE_JOB_DEADLINE:-}" ] || return 1
+  [ $(($(date +%s) + SWEEP_REMOTE_JOB_MARGIN)) -ge "$FM_REMOTE_JOB_DEADLINE" ]
+}
+
+sweep_partial_report() {  # <index of the first clean slot not attempted> <reason>
   local first=$1 i
-  sweep_drop_stop_marker
-  echo "sweep: stop requested; no further slot will be removed"
+  echo "sweep: $2; no further slot will be removed"
   if [ "$first" -gt 0 ]; then
     echo "sweep: removed this pass:"
     for ((i = 0; i < first; i++)); do
@@ -637,6 +658,11 @@ sweep_stop_report() {  # <index of the first clean slot not attempted>
   done
   echo "sweep: re-measure every named path on this host before reporting the stop"
   exit 3
+}
+
+sweep_stop_report() {  # <index of the first clean slot not attempted>
+  sweep_drop_stop_marker
+  sweep_partial_report "$1" "stop requested"
 }
 
 # --- apply passes ------------------------------------------------------------
@@ -765,6 +791,9 @@ if [ "$apply_clean" = 1 ]; then
     || die "clean-tier removal is gated on the opt-in config/treehouse-sweep-clean flag file under the Firstmate home; create it to enable, or run without --apply-clean for a dry run"
   [ "$captain_approved" = 1 ] \
     || die "--apply-clean requires --captain-approved from the captain's approval for this one clean-tier removal pass; nothing was changed"
+  case "${FM_REMOTE_JOB_DEADLINE:-}" in
+    *[!0-9]*) die "FM_REMOTE_JOB_DEADLINE is not epoch seconds; nothing was changed" ;;
+  esac
 fi
 
 # --- classify + report (default) ---------------------------------------------
@@ -826,6 +855,9 @@ if [ "$apply_clean" = 1 ]; then
   for i in "${!clean_paths[@]}"; do
     if sweep_stop_marker_present; then
       sweep_stop_report "$i"
+    fi
+    if sweep_remote_budget_spent; then
+      sweep_partial_report "$i" "remote job time budget reached ($SWEEP_REMOTE_JOB_MARGIN s before the job deadline)"
     fi
     repo=${clean_repos[$i]}
     canon=${clean_paths[$i]}
