@@ -263,6 +263,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/upstream-port/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/validation-supervision/SKILL.md",
       "audience": "agent-runtime"
     },

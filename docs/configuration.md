@@ -1588,6 +1588,15 @@ Each line is `- <YYYY-MM-DD> | <project> | <proposal title> | <taken|skipped> | 
 Each review keeps its report and diagram artifacts in `data/patch-review/<YYYY-MM-DD>-<project-slug>/`.
 The `patch-review` skill owns the review procedure, the scout brief template, the report and diagram layout, and the Discord presentation and decision flow.
 
+## Upstream port candidate reminder (state/upstream-port-reminder.check.sh)
+
+`bin/fm-upstream-port-reminder.sh install` writes `state/upstream-port-reminder.check.sh` as a single-link mode-0700 shim and binds it through `bin/fm-check-register.sh` as custom check `upstream-port-reminder`, the same arming pattern as the backlog-sweep reminder.
+The check queues `upstream-port:<YYYY-Www>` in `state/upstream-port-reminder.pending` once per ISO week from Monday 09:00 in `Asia/Kuala_Lumpur` (`FM_UPSTREAM_PORT_REMINDER_TZ` overrides the zone), then prints one reminder line on every sweep while the pending queue is non-empty.
+`state/upstream-port-reminder.check.sh --ack` after relaying moves the pending keys to `state/upstream-port-reminder.seen` and empties pending.
+The reminder wake tells firstmate to run the digest and post the top three candidates with buttons to the captain's Firstmate thread; the `upstream-port` skill owns handling that wake.
+`bin/fm-upstream-port-candidates.sh` prints the digest as machine-readable JSON, filtered to fork-relevant areas and ranked, with its header owning the schema, filter areas, already-ported exclusion, ranking, `--since` override, and `--record` digest watermark at `state/upstream-port-candidates.last-digest`.
+Retire an armed reminder with `bin/fm-check-unregister.sh upstream-port-reminder` rather than hand-removing its files.
+
 ## Environment variables
 
 Runtime tuning via environment variables (defaults shown):

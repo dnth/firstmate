@@ -213,6 +213,7 @@ Recent equivalent evidence stands in for the pilot.
 Unrelated tasks run in parallel regardless.
 Write the task-specific brief under section 11 before spawning.
 Load `hillclimb` before scoping, briefing, or executing sustained improvement of one measurable metric toward a target.
+Load `upstream-port` before porting an upstream Firstmate change into this fork and on an `upstream-port-reminder` check wake; it owns the porting procedure and the weekly candidate-digest handling.
 
 ### Dispatch and supervision handoff
 
