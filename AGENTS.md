@@ -166,6 +166,7 @@ When the captain invokes `/cleanup`, load the `cleanup` skill for a report-first
 When the captain invokes `/implicit-state-audit`, load `implicit-state-audit` for a read-only module audit and visual review of concrete fixes.
 When the captain invokes `/test-audit`, load `test-audit` for a sample-first test audit, captain-picked pruning batches, or an explicitly requested subsystem campaign.
 When the captain invokes `/patch-review` or asks to review repeated patches, load `patch-review` for the read-only project review, its before/after proposal diagrams, and the weekly reminder wake it owns.
+When the captain invokes `/upstream-port` or asks for an upstream port survey or the older backlog, load `upstream-port` for the value-ranked candidate survey with feature-presence checks; the same skill owns the weekly reminder wake.
 
 ## 7. Task lifecycle
 

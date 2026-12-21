@@ -17,7 +17,12 @@
 #       nothing, a non-candidate record fails without writing, and the
 #       fourth-ranked candidate of one digest reappears in the next beside a
 #       newer upstream commit;
-#   (e) an unavailable ref fails loudly.
+#   (e) an unavailable ref fails loudly;
+#   (f) --include-seen returns previously recorded candidates and marks them,
+#       and --record does not duplicate already recorded SHAs;
+#   (g) --presence reports marker verdicts, fork file existence, and fork
+#       matches for added flags, uppercase identifiers, and function names,
+#       and refuses a non-upstream ref or a combination with --record.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -140,7 +145,8 @@ test_record_keeps_unpresented_candidates() {
     || fail "fixture did not rank the watcher commit fourth: $(printf '%s' "$first" | jq '[.candidates[].sha]')"
 
   "$SCRIPT" --repo "$REPO" --state-dir "$state" \
-    --record "$U_MULTI" --record "${U_DECOY:0:12}" --record "$U_OMP" >/dev/null \
+    --record "$U_MULTI" --record "${U_DECOY:0:12}" --record "$U_OMP" \
+    --record "$U_MULTI" >/dev/null \
     || fail "recording the presented top three failed"
   assert_equals "$(printf '%s\n' "$U_MULTI" "$U_DECOY" "$U_OMP")" "$(cat "$record")" \
     "--record did not store exactly the presented full SHAs"
@@ -170,7 +176,113 @@ test_unavailable_ref_fails_loudly() {
   pass "an unavailable upstream ref fails loudly"
 }
 
+test_include_seen_and_presence() {
+  local state record out before after expected status err
+  state="$TMP_ROOT/state-seen-presence"
+  record="$state/upstream-port-candidates.last-digest"
+  mkdir -p "$state"
+
+  "$SCRIPT" --repo "$REPO" --state-dir "$state" \
+    --record "$U_MULTI" --record "$U_DECOY" --record "$U_OMP" >/dev/null \
+    || fail "seeding the digest record failed"
+
+  git -C "$REPO" checkout -q main
+  mkdir -p "$REPO/docs"
+  cat > "$REPO/docs/fork-probe.md" <<'EOF'
+# fork probe
+--probe-refresh
+FM_PROBE_TOKEN=1
+probe_refresh() { :; }
+function jsProbe() { :; }
+def py_probe(): pass
+EOF
+  git -C "$REPO" add -- docs/fork-probe.md
+  git -C "$REPO" commit -q -m "docs: document probe flag"
+
+  git -C "$REPO" checkout -q upstream-main
+  mkdir -p "$REPO/bin"
+  cat > "$REPO/bin/fm-watch-probe.sh" <<'EOF'
+#!/usr/bin/env bash
+FM_PROBE_TOKEN=${FM_PROBE_TOKEN:-0}
+probe_refresh() { printf "%s\n" --probe-refresh; }
+EOF
+  printf '%s\n' 'export function jsProbe() { return 1; }' > "$REPO/bin/fm-probe.ts"
+  printf '%s\n' 'def py_probe(): pass' > "$REPO/bin/fm-probe.py"
+  printf '%s\n' 'probe refresh --probe-refresh' >> "$REPO/README.md"
+  git -C "$REPO" add -- bin/fm-watch-probe.sh bin/fm-probe.ts bin/fm-probe.py README.md
+  git -C "$REPO" commit -q -m "feat(watcher): add probe refresh flag (#7020)"
+  U_TOKEN=$(git -C "$REPO" rev-parse HEAD)
+  git -C "$REPO" update-ref refs/remotes/upstream/main "$U_TOKEN"
+
+  out=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "normal digest failed"
+  printf '%s' "$out" | jq -e '
+    .include_seen == false and .previously_shown == 0 and
+    .excluded.already_shown == 3 and .total == 5
+  ' >/dev/null || fail "normal digest did not exclude previously shown candidates: $(printf '%s' "$out" | jq '{include_seen, previously_shown, excluded, total}')"
+
+  out=$("$SCRIPT" --repo "$REPO" --state-dir "$state" --include-seen) \
+    || fail "include-seen digest failed"
+  printf '%s' "$out" | jq -e --arg multi "$U_MULTI" --arg decoy "$U_DECOY" \
+    --arg omp "$U_OMP" --arg token "$U_TOKEN" '
+    .include_seen == true and .previously_shown == 3 and
+    .excluded.already_shown == 0 and .total == 8 and
+    ([.candidates[].sha] | index($multi) != null) and
+    ([.candidates[].sha] | index($decoy) != null) and
+    ([.candidates[].sha] | index($omp) != null) and
+    ([.candidates[].sha] | index($token) != null)
+  ' >/dev/null || fail "include-seen digest did not return the recorded backlog: $(printf '%s' "$out" | jq '{include_seen, previously_shown, excluded, total, shas: [.candidates[].sha]}')"
+
+  before=$(cat "$record")
+  "$SCRIPT" --repo "$REPO" --state-dir "$state" --include-seen \
+    --record "$U_MULTI" --record "$U_TOKEN" >/dev/null \
+    || fail "recording seen and new candidates failed"
+  after=$(cat "$record")
+  expected=$(printf '%s\n%s' "$before" "$U_TOKEN")
+  assert_equals "$expected" "$after" "re-recording a seen candidate duplicated or dropped digest record lines"
+
+  out=$("$SCRIPT" --repo "$REPO" --presence "$U_TOKEN") || fail "presence report failed"
+  printf '%s' "$out" | jq -e --arg sha "$U_TOKEN" '
+    .schema == "fm-upstream-port-presence.v1" and .sha == $sha and .short == ($sha[0:8]) and
+    .ported_markers.sha == false and .ported_markers.subject == false and
+    ([.files[] | select(.path == "README.md" and .in_fork == true)] | length == 1) and
+    ([.files[] | select(.path == "bin/fm-watch-probe.sh" and .in_fork == false)] | length == 1) and
+    ([.markers[] | select(.token == "--probe-refresh") | .matches[] |
+      select(. == "docs/fork-probe.md:2")] | length == 1) and
+    ([.markers[] | select(.token == "FM_PROBE_TOKEN") | .matches[] |
+      select(. == "docs/fork-probe.md:3")] | length == 1) and
+    ([.markers[] | select(.token == "probe_refresh") | .matches[] |
+      select(. == "docs/fork-probe.md:4")] | length == 1) and
+    ([.markers[] | select(.token == "jsProbe") | .matches[] |
+      select(. == "docs/fork-probe.md:5")] | length == 1) and
+    ([.markers[] | select(.token == "py_probe") | .matches[] |
+      select(. == "docs/fork-probe.md:6")] | length == 1)
+  ' >/dev/null || fail "presence report missed expected evidence: $(printf '%s' "$out" | jq .)"
+
+  out=$("$SCRIPT" --repo "$REPO" --presence "$U_MARKER_7") || fail "presence marker report failed"
+  printf '%s' "$out" | jq -e --arg sha "$U_MARKER_7" '
+    .sha == $sha and .ported_markers.sha == true and .ported_markers.subject == false
+  ' >/dev/null || fail "presence did not report the SHA marker port: $(printf '%s' "$out" | jq .ported_markers)"
+
+  out=$("$SCRIPT" --repo "$REPO" --presence "$U_SUBJECT") || fail "presence subject report failed"
+  printf '%s' "$out" | jq -e --arg sha "$U_SUBJECT" '
+    .sha == $sha and .ported_markers.sha == false and .ported_markers.subject == true
+  ' >/dev/null || fail "presence did not report the subject-marker port: $(printf '%s' "$out" | jq .ported_markers)"
+
+  status=0
+  err=$("$SCRIPT" --repo "$REPO" --presence main 2>&1 >/dev/null) || status=$?
+  [ "$status" -ne 0 ] || fail "presence accepted a non-upstream commit"
+  assert_contains "$err" "not an upstream commit" "non-upstream presence refusal did not explain the ref"
+
+  status=0
+  err=$("$SCRIPT" --repo "$REPO" --presence "$U_TOKEN" --record "$U_TOKEN" 2>&1 >/dev/null) || status=$?
+  [ "$status" -ne 0 ] || fail "presence combined with --record did not fail"
+  assert_contains "$err" "cannot be combined" "--presence/--record refusal did not explain the conflict"
+
+  pass "include-seen returns the recorded backlog, record does not duplicate SHAs, and presence reports fork evidence"
+}
+
 build_fixture
 test_filter_rank_and_ported_exclusion
 test_record_keeps_unpresented_candidates
 test_unavailable_ref_fails_loudly
+test_include_seen_and_presence
