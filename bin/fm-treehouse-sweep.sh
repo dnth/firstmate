@@ -9,10 +9,13 @@
 #   fm-treehouse-sweep.sh [--all]                       classify + dry-run only
 #   fm-treehouse-sweep.sh --pool <repo>                 restrict scope to one
 #                                                       backing repo (repeatable)
-#   fm-treehouse-sweep.sh --apply-clean                 also remove the proven
+#   fm-treehouse-sweep.sh --apply-clean --captain-approved
+#                                                       also remove the proven
 #                                                       clean tier (requires the
 #                                                       config/treehouse-sweep-clean
-#                                                       opt-in flag file)
+#                                                       opt-in flag file in the
+#                                                       owning home, plus this
+#                                                       per-pass approval flag)
 #   fm-treehouse-sweep.sh --apply-slot <path> --captain-approved
 #                                                       destroy ONE dirty-tier
 #                                                       slot by exact path
@@ -48,11 +51,13 @@
 # secondmate home.
 #
 # Resulting tiers:
-#   clean    - provably returnable; --apply-clean removes each one with a
-#              per-slot `treehouse destroy <path> --yes` (never pool-wide
-#              `prune --yes`, which cannot see firstmate claims). Gated on the
-#              gitignored config/treehouse-sweep-clean presence flag, default
-#              off - deleting warm slots is a resource-policy choice.
+#   clean    - provably returnable; --apply-clean --captain-approved removes
+#              each one with a per-slot `treehouse destroy <path> --yes` (never
+#              pool-wide `prune --yes`, which cannot see firstmate claims).
+#              Gated on the owning home's gitignored config/treehouse-sweep-clean
+#              presence flag plus the explicit per-pass --captain-approved
+#              flag, default off - deleting warm slots is a resource-policy
+#              choice.
 #   dirty    - unlanded or unmerged content; inspect-only unless the captain
 #              names one exact path via --apply-slot <path> --captain-approved,
 #              which runs `treehouse destroy <path> --include-unlanded --yes`.
@@ -66,10 +71,12 @@
 # `--include-in-use` and `--include-leased` are never forwarded: those remain
 # explicit per-slot `treehouse destroy` acts by the captain outside the sweep.
 #
-# A stop marker at "$STATE/treehouse-sweep-stop" is read before the first and
-# between every --apply-clean slot: the pass removes the marker, lists the
-# slots it removed and the slots it did not attempt, and exits 3. --apply-slot
-# consumes the marker before it starts and refuses with nothing changed.
+# A stop marker at "$STATE/treehouse-sweep-stop" (the owning home's state
+# directory, including a remote home invoked through fm-on.sh) is read before
+# the first and between every --apply-clean slot: the pass removes the marker,
+# lists the slots it removed and the slots it did not attempt, and exits 3.
+# --apply-slot consumes the marker before it starts and refuses with nothing
+# changed.
 # `--stop` writes the marker and changes nothing else. A slot already inside
 # `treehouse destroy` finishes, or an external kill leaves it partial; the
 # marker cannot interrupt it.
@@ -79,7 +86,12 @@
 # components. Removed paths need not remain registered; absent status entries
 # report damaged/unreported, never clean. Failed du or classification fails the
 # measurement instead of claiming a size or safe tier. Measurement changes nothing.
+# Every --apply-clean removal prints before and after existence and du -sk
+# size_kib measurements for that slot from the host that owns the pool.
 #
+# A remote invocation through bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh
+# runs this same script on that host, so its opt-in flag, approval flag, stop
+# marker, pools, and measurements are all that remote home's own.
 # The cleanup skill owns the approval, inventory, reporting, and remote
 # invocation procedure; this header owns only the mechanics above.
 #
@@ -149,8 +161,8 @@ done
 
 [ "$apply_clean" = 1 ] && [ -n "$apply_slot" ] \
   && die "--apply-clean and --apply-slot are separate passes; run them one at a time"
-[ "$captain_approved" = 0 ] || [ -n "$apply_slot" ] \
-  || die "--captain-approved only accompanies --apply-slot"
+[ "$captain_approved" = 0 ] || [ -n "$apply_slot" ] || [ "$apply_clean" = 1 ] \
+  || die "--captain-approved only accompanies --apply-clean or --apply-slot"
 [ "$stop_requested" = 0 ] || [ "$apply_clean" = 0 ] \
   || die "--stop is exclusive; it writes only the stop marker"
 [ "$stop_requested" = 0 ] || [ -z "$apply_slot" ] \
@@ -590,6 +602,23 @@ sweep_drop_stop_marker() {
     || warn "could not remove the stop marker $SWEEP_STOP_FILE; remove it before the next apply pass"
 }
 
+sweep_apply_measure() {  # <before|after> <slot-name> <path>
+  local phase=$1 name=$2 target=$3 size
+  if [ -e "$target" ]; then
+    if size=$(du -sk -- "$target" 2>/dev/null); then
+      size=${size%%[[:space:]]*}
+      printf 'sweep: measure %s slot %s path %s existence: present size_kib: %s\n' \
+        "$phase" "$name" "$target" "$size"
+    else
+      printf 'sweep: measure %s slot %s path %s existence: present size_kib: unmeasurable\n' \
+        "$phase" "$name" "$target"
+    fi
+  else
+    printf 'sweep: measure %s slot %s path %s existence: absent size_kib: 0 (absent)\n' \
+      "$phase" "$name" "$target"
+  fi
+}
+
 sweep_stop_report() {  # <index of the first clean slot not attempted>
   local first=$1 i
   sweep_drop_stop_marker
@@ -697,7 +726,7 @@ if [ -n "$apply_slot" ]; then
   [ "$found" = 1 ] || die "$apply_slot is not a managed unleased pool slot in scope"
   case "$target_class" in
     dirty) ;;
-    clean) die "slot $target is in the clean tier; use --apply-clean (never --include-unlanded on clean work)" ;;
+    clean) die "slot $target is in the clean tier; use --apply-clean --captain-approved (never --include-unlanded on clean work)" ;;
     damaged) die "slot $target is damaged/orphaned; removal is a manual captain act, never the sweep's" ;;
     refused) die "slot $target cannot be proven safe: $target_reason" ;;
     *) die "slot $target is skipped ($target_reason); nothing was changed" ;;
@@ -734,6 +763,8 @@ if [ "$apply_clean" = 1 ]; then
   flag="$CONFIG_DIR/treehouse-sweep-clean"
   [ -f "$flag" ] && [ ! -L "$flag" ] \
     || die "clean-tier removal is gated on the opt-in config/treehouse-sweep-clean flag file under the Firstmate home; create it to enable, or run without --apply-clean for a dry run"
+  [ "$captain_approved" = 1 ] \
+    || die "--apply-clean requires --captain-approved from the captain's approval for this one clean-tier removal pass; nothing was changed"
 fi
 
 # --- classify + report (default) ---------------------------------------------
@@ -799,8 +830,12 @@ if [ "$apply_clean" = 1 ]; then
     repo=${clean_repos[$i]}
     canon=${clean_paths[$i]}
     echo "sweep: removing clean slot ${clean_names[$i]} at $canon"
-    ( cd "$repo" && treehouse destroy "$canon" --yes ) \
-      || die "treehouse destroy failed for clean slot $canon"
+    sweep_apply_measure before "${clean_names[$i]}" "$canon"
+    if ! ( cd "$repo" && treehouse destroy "$canon" --yes ); then
+      sweep_apply_measure after "${clean_names[$i]}" "$canon"
+      die "treehouse destroy failed for clean slot $canon"
+    fi
+    sweep_apply_measure after "${clean_names[$i]}" "$canon"
   done
   if sweep_stop_marker_present; then
     sweep_drop_stop_marker

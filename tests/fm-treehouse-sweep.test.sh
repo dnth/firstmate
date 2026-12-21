@@ -199,19 +199,24 @@ if grep -Eq 'destroy|prune' "$CALLS"; then
 fi
 pass "measurement refuses unnamed, outside, symlinked, traversal, and mutating requests"
 
-# --- --apply-clean requires the config flag -----------------------------------
+# --- --apply-clean requires the config flag and per-pass approval -------------
 
-if out=$(run_sweep --pool "$REPO" --apply-clean 2>&1); then
+if out=$(run_sweep --pool "$REPO" --apply-clean --captain-approved 2>&1); then
   fail "--apply-clean ran without the config flag"
 fi
 assert_contains "$out" "config/treehouse-sweep-clean" "the missing-flag refusal does not name the flag"
 touch "$HOME_DIR/config/treehouse-sweep-clean"
+if out=$(run_sweep --pool "$REPO" --apply-clean 2>&1); then
+  fail "--apply-clean ran without --captain-approved"
+fi
+assert_contains "$out" "--captain-approved" "the missing per-pass approval refusal is missing"
 canon1=$(cd "$(slot 1)" && pwd -P)
 canon2=$(cd "$(slot 2)" && pwd -P)
 canon4=$(cd "$(slot 4)" && pwd -P)
 canon8=$(cd "$(slot 8)" && pwd -P)
 : > "$CALLS"
-out=$(run_sweep --pool "$REPO" --apply-clean) || fail "--apply-clean failed: $out"
+out=$(run_sweep --pool "$REPO" --apply-clean --captain-approved) \
+  || fail "--apply-clean failed: $out"
 assert_contains "$out" "removing clean slot 1" "--apply-clean did not remove the clean slot"
 assert_contains "$out" "removing clean slot 8" "--apply-clean did not remove the second clean slot"
 grep -Fqx "destroy $canon1 --yes" "$CALLS" \
@@ -221,7 +226,7 @@ grep -Fqx "destroy $canon8 --yes" "$CALLS" \
 if grep -Eq "destroy $canon2|destroy $canon4|prune --yes" "$CALLS"; then
   fail "--apply-clean touched a non-clean slot or ran pool-wide prune: $(cat "$CALLS")"
 fi
-pass "--apply-clean removes only the proven-clean slots, behind the config flag"
+pass "--apply-clean removes only the proven-clean slots, behind the config flag and per-pass approval"
 
 # --- --apply-slot gates --------------------------------------------------------
 
@@ -283,7 +288,7 @@ out=$(run_sweep --stop) || fail "--stop failed: $out"
 [ -f "$STOP_FILE" ] || fail "--stop did not write $STOP_FILE"
 assert_contains "$out" "stop marker written" "the --stop confirmation is missing"
 : > "$CALLS"
-out=$(run_sweep --pool "$REPO" --apply-clean 2>&1)
+out=$(run_sweep --pool "$REPO" --apply-clean --captain-approved 2>&1)
 rc=$?
 [ "$rc" -eq 3 ] || fail "an apply pass with a stop marker exited $rc, not 3: $out"
 assert_contains "$out" "stop requested" "the stopped pass did not name the stop"
@@ -317,7 +322,7 @@ pass "--apply-slot consumes a pending stop marker and removes nothing"
 rm -f "$STOP_FILE"
 : > "$CALLS"
 out=$(env "${SWEEP_ENV[@]}" "FM_SWEEP_TOUCH_STOP=$STOP_FILE" \
-  "$ROOT/bin/fm-treehouse-sweep.sh" --pool "$REPO" --apply-clean 2>&1)
+  "$ROOT/bin/fm-treehouse-sweep.sh" --pool "$REPO" --apply-clean --captain-approved 2>&1)
 rc=$?
 [ "$rc" -eq 3 ] || fail "a stop during the pass exited $rc, not 3: $out"
 assert_contains "$out" "removing clean slot 1" "the pass did not remove the first clean slot before the stop"
@@ -335,7 +340,7 @@ pass "a stop marker is honored between clean slots"
 # --- unsafe claim refuses the apply pass ---------------------------------------
 
 printf 'garbage\n' > "$(dirname "$(slot 1)")/.fm-slot-owner"
-if out=$(run_sweep --pool "$REPO" --apply-clean 2>&1); then
+if out=$(run_sweep --pool "$REPO" --apply-clean --captain-approved 2>&1); then
   fail "--apply-clean ran with an unreadable claim in the pool"
 fi
 assert_contains "$out" "unreadable slot-owner claim" "the unsafe-claim refusal is missing"
@@ -343,3 +348,258 @@ rm -f "$(dirname "$(slot 1)")/.fm-slot-owner"
 pass "an unreadable claim refuses the apply pass"
 
 pass "fm-treehouse-sweep guarded classification and tier gates hold"
+
+# --- remote clean-tier route through fm-on.sh ---------------------------------
+
+REMOTE_TMP="$TMP_ROOT/remote"
+REMOTE_REPO="$REMOTE_TMP/repo"
+REMOTE_HOME_DIR="$REMOTE_TMP/home"
+REMOTE_POOL="$REMOTE_TMP/pool"
+LOCAL_HOME="$REMOTE_TMP/local-home"
+REMOTE_FAKEBIN="$REMOTE_TMP/fakebin"
+REMOTE_STATUS="$REMOTE_TMP/status.json"
+REMOTE_CALLS="$REMOTE_TMP/treehouse-calls"
+REMOTE_STOP="$REMOTE_HOME_DIR/state/treehouse-sweep-stop"
+mkdir -p "$REMOTE_REPO" "$REMOTE_HOME_DIR/state" "$REMOTE_HOME_DIR/config" \
+  "$REMOTE_HOME_DIR/data" "$LOCAL_HOME/data" "$LOCAL_HOME/config" \
+  "$REMOTE_POOL" "$REMOTE_FAKEBIN"
+
+git -C "$REMOTE_REPO" init -q -b main
+git -C "$REMOTE_REPO" config user.name "Firstmate Tests"
+git -C "$REMOTE_REPO" config user.email "tests@firstmate.invalid"
+printf 'remote fixture\n' > "$REMOTE_REPO/README.md"
+git -C "$REMOTE_REPO" add README.md
+git -C "$REMOTE_REPO" commit -qm "remote fixture"
+git -C "$REMOTE_REPO" init -q --bare "$REMOTE_TMP/origin.git"
+git -C "$REMOTE_REPO" remote add origin "$REMOTE_TMP/origin.git"
+git -C "$REMOTE_REPO" push -q origin main
+git -C "$REMOTE_REPO" remote set-head origin main >/dev/null
+
+rslot() { printf '%s/%s/repo\n' "$REMOTE_POOL" "$1"; }
+for n in 1 2 3 4 6 7; do
+  git -C "$REMOTE_REPO" worktree add --detach "$(rslot "$n")" -q
+done
+mkdir -p "$(rslot 5)"
+printf 'uncommitted remote\n' > "$(rslot 2)/dirty-file"
+printf 'task=other-task\nhome=/elsewhere\n' > "$(dirname "$(rslot 3)")/.fm-slot-owner"
+printf 'worktree=%s\n' "$(rslot 4)" > "$REMOTE_HOME_DIR/state/other.meta"
+printf '{"worktrees":[{"path":"%s"},{"path":"%s"},{"path":"%s"},{"path":"%s"},{"path":"%s"}]}\n' \
+  "$(rslot 1)" "$(rslot 2)" "$(rslot 3)" "$(rslot 4)" "$(rslot 7)" \
+  > "$REMOTE_POOL/treehouse-state.json"
+node - "$REMOTE_POOL" <<'NODE' > "$REMOTE_STATUS"
+const pool = process.argv[2];
+const mk = (n, status, extra={}) => JSON.stringify(Object.assign({
+  name: n, path: `${pool}/${n}/repo`, status, flavor: "git",
+  lease_id: "", lease_holder: "", leased_at: null, processes: [],
+}, extra));
+process.stdout.write("[" + [
+  mk("1", "available"),
+  mk("2", "dirty"),
+  mk("3", "available"),
+  mk("4", "available"),
+  mk("5", "damaged"),
+  mk("6", "leased", {lease_holder: "fm-interactive-mac"}),
+  mk("7", "available"),
+].join(",") + "]");
+NODE
+
+cat > "$REMOTE_FAKEBIN/treehouse" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_SWEEP_CALLS"
+case "$1" in
+  status) cat "$FM_SWEEP_STATUS_JSON" ;;
+  prune) echo "would prune 1 stale worktree" ;;
+  destroy)
+    case " $* " in
+      *" --yes "*)
+        echo "destroyed (fake remote) $2"
+        rm -rf -- "$2"
+        ;;
+      *) echo "destroy dry run (fake remote)" ;;
+    esac
+    if [ -n "${FM_SWEEP_TOUCH_STOP:-}" ]; then : > "$FM_SWEEP_TOUCH_STOP"; fi
+    ;;
+esac
+SH
+chmod +x "$REMOTE_FAKEBIN/treehouse"
+
+cat > "$REMOTE_FAKEBIN/fake-ssh" <<'SH'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) shift 2 ;;
+    --) shift; break ;;
+    *) exit 90 ;;
+  esac
+done
+[ "$#" -eq 6 ] || exit 93
+host=$1
+entry=$2
+protocol=$3
+root_b64=$4
+home_b64=$5
+argv_b64=$6
+[ "$host" = remote-mac ] || exit 91
+[ "$entry" = fm-remote-entrypoint.sh ] || exit 92
+[ "$protocol" = 1 ] || exit 94
+root=$(printf '%s' "$root_b64" | base64 -d)
+home=$(printf '%s' "$home_b64" | base64 -d)
+argv=()
+while IFS= read -r -d '' arg; do argv+=("$arg"); done < <(printf '%s' "$argv_b64" | base64 -d)
+remote_cmd=${argv[0]}
+args=("${argv[@]:1}")
+printf '%s %s %s %s\n' "$root" "$home" "$remote_cmd" "${args[*]}" >> "$FM_FAKE_REMOTE_LOG"
+env -i \
+  PATH="$PATH" \
+  HOME="$HOME" \
+  FM_HOME="$home" \
+  FM_ROOT_OVERRIDE="$root" \
+  FM_REMOTE_JOB_ACTIVE=1 \
+  FM_SWEEP_CALLS="$FM_SWEEP_CALLS" \
+  FM_SWEEP_STATUS_JSON="$FM_SWEEP_STATUS_JSON" \
+  FM_SWEEP_TOUCH_STOP="${FM_SWEEP_TOUCH_STOP:-}" \
+  "$root/bin/$remote_cmd" "${args[@]}"
+SH
+chmod +x "$REMOTE_FAKEBIN/fake-ssh"
+
+cat > "$LOCAL_HOME/data/secondmates.md" <<EOF
+- mac - Mac delivery (host: remote-mac; root: $ROOT; home: $REMOTE_HOME_DIR; scope: Mac work; projects: alpha; added 2026-12-21)
+EOF
+# The primary home's own opt-in must never satisfy a remote pass.
+touch "$LOCAL_HOME/config/treehouse-sweep-clean"
+
+export PATH="$REMOTE_FAKEBIN:$FAKEBIN:$PATH"
+export FM_SWEEP_CALLS="$REMOTE_CALLS"
+export FM_SWEEP_STATUS_JSON="$REMOTE_STATUS"
+
+fm_on() {
+  env \
+    FM_HOME="$LOCAL_HOME" \
+    FM_ROOT_OVERRIDE="$ROOT" \
+    FM_DATA_OVERRIDE="$LOCAL_HOME/data" \
+    FM_SSH_BIN="$REMOTE_FAKEBIN/fake-ssh" \
+    FM_FAKE_REMOTE_LOG="$REMOTE_TMP/ssh.log" \
+    FM_SWEEP_CALLS="$REMOTE_CALLS" \
+    FM_SWEEP_STATUS_JSON="$REMOTE_STATUS" \
+    FM_SWEEP_TOUCH_STOP="${FM_SWEEP_TOUCH_STOP:-}" \
+    "$ROOT/bin/fm-on.sh" "$@"
+}
+
+# Refuses without the remote home's own opt-in flag.
+: > "$REMOTE_CALLS"
+set +e
+out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "remote --apply-clean ran without the remote home's config flag"
+assert_contains "$out" "config/treehouse-sweep-clean" "remote missing-flag refusal does not name the flag"
+if grep -q 'destroy' "$REMOTE_CALLS" 2>/dev/null; then
+  fail "a refused remote pass still called treehouse destroy: $(cat "$REMOTE_CALLS")"
+fi
+[ -d "$(rslot 1)" ] || fail "a refused remote pass removed clean slot 1"
+pass "remote clean-tier pass refuses without the remote home's own config flag"
+
+touch "$REMOTE_HOME_DIR/config/treehouse-sweep-clean"
+
+# Refuses without the per-pass approval flag.
+: > "$REMOTE_CALLS"
+set +e
+out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "remote --apply-clean ran without per-pass approval"
+assert_contains "$out" "--captain-approved" "remote missing per-pass approval refusal is missing"
+if grep -q 'destroy' "$REMOTE_CALLS" 2>/dev/null; then
+  fail "a remote pass without approval still called treehouse destroy: $(cat "$REMOTE_CALLS")"
+fi
+[ -d "$(rslot 1)" ] || fail "a remote pass without approval removed clean slot 1"
+pass "remote clean-tier pass refuses without per-pass approval"
+
+# Remote host measurement before removal.
+out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" \
+  --measure "$(rslot 1)" --measure "$(rslot 7)") \
+  || fail "remote before-measurement failed: $out"
+assert_contains "$out" "classification: clean" "remote before-measurement lost the clean classification"
+assert_contains "$out" "existence: present" "remote before-measurement did not report existence"
+expected_remote_size=$(du -sk "$(rslot 1)")
+assert_contains "$out" "$expected_remote_size" "remote before-measurement did not report the remote host size"
+
+# Remote --stop writes the remote home's marker and the pass honours it.
+out=$(fm_on mac fm-treehouse-sweep.sh --stop) || fail "remote --stop failed: $out"
+[ -f "$REMOTE_STOP" ] || fail "remote --stop did not write the remote home's stop marker"
+[ ! -e "$LOCAL_HOME/state/treehouse-sweep-stop" ] \
+  || fail "remote --stop wrote the primary home's stop marker"
+: > "$REMOTE_CALLS"
+set +e
+out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 3 ] || fail "remote pass with a stop marker exited $rc, not 3: $out"
+assert_contains "$out" "stop requested" "remote stopped pass did not name the stop"
+assert_contains "$out" "removed this pass: none" "remote stopped pass did not report that nothing was removed"
+[ -e "$REMOTE_STOP" ] && fail "remote stopped pass left the marker in place"
+if grep -q 'destroy' "$REMOTE_CALLS" 2>/dev/null; then
+  fail "a stopped remote pass still called treehouse destroy: $(cat "$REMOTE_CALLS")"
+fi
+pass "remote clean-tier pass honours and consumes the remote home's stop marker"
+
+# A stop during the pass stops between clean slots and reports remote measurements.
+REMOTE_CANON1=$(cd "$(rslot 1)" && pwd -P)
+REMOTE_CANON7=$(cd "$(rslot 7)" && pwd -P)
+: > "$REMOTE_CALLS"
+set +e
+out=$(FM_SWEEP_TOUCH_STOP="$REMOTE_STOP" \
+  fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 3 ] || fail "a remote stop during the pass exited $rc, not 3: $out"
+assert_contains "$out" "removing clean slot 1" "remote pass did not remove the first clean slot before the stop"
+assert_contains "$out" "measure before slot 1 path $REMOTE_CANON1 existence: present size_kib:" \
+  "remote pass did not report the before measurement for slot 1"
+assert_contains "$out" "measure after slot 1 path $REMOTE_CANON1 existence: absent size_kib: 0 (absent)" \
+  "remote pass did not report the after measurement for slot 1"
+assert_contains "$out" "stop requested" "remote stopped pass did not name the stop"
+[ ! -e "$REMOTE_CANON1" ] || fail "remote pass did not remove the first clean slot before the stop"
+[ -d "$REMOTE_CANON7" ] || fail "remote pass removed the second clean slot after the stop"
+grep -Fqx "destroy $REMOTE_CANON1 --yes" "$REMOTE_CALLS" \
+  || fail "remote clean slot 1 was not destroyed via per-slot destroy --yes: $(cat "$REMOTE_CALLS")"
+if grep -Fq "destroy $REMOTE_CANON7" "$REMOTE_CALLS"; then
+  fail "remote pass removed a clean slot after the stop marker appeared: $(cat "$REMOTE_CALLS")"
+fi
+[ -e "$REMOTE_STOP" ] && fail "remote stopped pass left the marker in place"
+pass "a remote stop is honoured between clean slots and reports before/after measurements"
+
+# Approved remote pass removes only the remaining clean slot.
+: > "$REMOTE_CALLS"
+out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved) \
+  || fail "approved remote clean-tier pass failed: $out"
+assert_contains "$out" "removing clean slot 7" "approved remote pass did not remove clean slot 7"
+assert_contains "$out" "measure before slot 7 path $REMOTE_CANON7 existence: present size_kib:" \
+  "approved remote pass did not report the before measurement for slot 7"
+assert_contains "$out" "measure after slot 7 path $REMOTE_CANON7 existence: absent size_kib: 0 (absent)" \
+  "approved remote pass did not report the after measurement for slot 7"
+grep -Fqx "destroy $REMOTE_CANON7 --yes" "$REMOTE_CALLS" \
+  || fail "remote clean slot 7 was not destroyed via per-slot destroy --yes: $(cat "$REMOTE_CALLS")"
+for n in 2 3 4 6; do
+  p=$(cd "$(rslot "$n")" && pwd -P)
+  if grep -Fq "destroy $p" "$REMOTE_CALLS"; then
+    fail "approved remote pass touched non-clean slot $n: $(cat "$REMOTE_CALLS")"
+  fi
+done
+for n in 2 3 4 5 6; do
+  [ -e "$(rslot "$n")" ] || fail "approved remote pass removed non-clean slot $n"
+done
+[ ! -e "$REMOTE_CANON7" ] || fail "approved remote pass did not remove clean slot 7"
+if grep -Eq -- '--include-unlanded|prune --yes' "$REMOTE_CALLS"; then
+  fail "approved remote pass used an unguarded treehouse verb: $(cat "$REMOTE_CALLS")"
+fi
+
+# Remote measurement after removal reflects the remote host state.
+out=$(fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" \
+  --measure "$(rslot 7)" --measure "$(rslot 2)") \
+  || fail "remote after-measurement failed: $out"
+assert_contains "$out" "existence: absent" "remote after-measurement did not report the removed path"
+assert_contains "$out" "size_kib: 0 (absent)" "remote after-measurement did not report zero for the removed path"
+assert_contains "$out" "classification: dirty" "remote after-measurement lost the surviving dirty classification"
+assert_contains "$out" "existence: present" "remote after-measurement did not report the surviving path"
+pass "approved remote pass removes only clean slots, reports before/after measurements, and leaves non-clean slots intact"
