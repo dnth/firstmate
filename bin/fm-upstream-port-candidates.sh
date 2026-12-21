@@ -3,23 +3,25 @@
 #
 # Usage:
 #   fm-upstream-port-candidates.sh [--repo <dir>] [--main <ref>] [--upstream <ref>]
-#     [--since <ref>] [--state-dir <dir>] [--record] [--top <n>]
+#     [--state-dir <dir>] [--record <sha>]...
 #
 # The fork's upstream is expected to be fetched as ref upstream/main (or the
 # --upstream ref given). The script is read-only over git state: it never
-# fetches, and it writes its digest watermark only with --record.
+# fetches, and it writes its digest record only with --record.
 #
 # What it selects:
-#   Commits on <upstream> that are not reachable from <main> and, when a
-#   watermark or --since is present, not reachable from that commit either.
+#   Commits on <upstream> that are not reachable from <main>.
 #   Merge commits are skipped; upstream's GitHub PR commits are single-parent.
 #   Each commit is kept only when it touches an area this fork runs:
 #   watcher, spawn and teardown, OMP, herdr, agy, the ext bridge and Discord,
 #   quota and dispatch, and second mates.  A commit touching one of those
 #   paths, or whose subject names one, matches that area.
 #   Commits are dropped as already ported when the fork log on <main> names the
-#   upstream commit's short SHA (marker) or repeats its normalized subject
-#   (log).  A not-ported note naming a PR number is deliberately not a match.
+#   upstream commit's SHA (marker: the full SHA or any abbreviation of 7 or more
+#   hex characters, bounded by non-hex characters) or repeats its normalized
+#   subject (log).  A not-ported note naming a PR number is deliberately not a
+#   match.  Commits already presented in an earlier digest are dropped as
+#   already shown.
 #
 # Ranking (deterministic):
 #   score = 4 when the commit changes source code
@@ -28,14 +30,13 @@
 #   Ties break by newer commit timestamp, then by full SHA ascending.
 #
 # Output is one JSON document (schema fm-upstream-port-candidates.v1) naming
-# the resolved main/upstream commits, the since commit (or null), the watermark
-# path, the examined count, the ranked candidates with areas/files/score/PR
-# URL, and excluded counts for already_ported and off_area commits.
-# --record writes the resolved upstream commit to
-# state/upstream-port-candidates.last-digest (mode 0600) after validation, so
-# the next digest starts after the commits this one presented.  --since
-# overrides the watermark for that run; --top limits printed candidates while
-# keeping total.
+# the resolved main/upstream commits, the digest record path, the examined
+# count, the ranked candidates with areas/files/score/PR URL, and excluded
+# counts for already_ported, already_shown, and off_area commits.
+# --record <sha> (repeatable) appends each presented candidate's full SHA to
+# state/upstream-port-candidates.last-digest (mode 0600) after the printed
+# digest is computed.  Each SHA must name a candidate of this run; any other
+# value fails before writing.  Candidates never recorded stay in later digests.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,7 +56,7 @@ trap 'exit 1' HUP INT TERM
 usage() {
   cat >&2 <<'EOF'
 usage: fm-upstream-port-candidates.sh [--repo <dir>] [--main <ref>] [--upstream <ref>]
-         [--since <ref>] [--state-dir <dir>] [--record] [--top <n>]
+         [--state-dir <dir>] [--record <sha>]...
 EOF
 }
 
@@ -71,29 +72,22 @@ die() {
 REPO="$FM_ROOT"
 MAIN_REF=main
 UPSTREAM_REF=upstream/main
-SINCE=
 STATE_DIR_OVERRIDE=
-RECORD=0
-TOP=0
-WATERMARK_REL=upstream-port-candidates.last-digest
+RECORD_ARGS=()
+DIGEST_RECORD_REL=upstream-port-candidates.last-digest
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --repo|--main|--upstream|--since|--state-dir|--top)
+    --repo|--main|--upstream|--state-dir|--record)
       [ "$#" -ge 2 ] || { usage; exit 2; }
       case "$1" in
         --repo) REPO=$2 ;;
         --main) MAIN_REF=$2 ;;
         --upstream) UPSTREAM_REF=$2 ;;
-        --since) SINCE=$2 ;;
         --state-dir) STATE_DIR_OVERRIDE=$2 ;;
-        --top) TOP=$2 ;;
+        --record) RECORD_ARGS+=("$2") ;;
       esac
       shift 2
-      ;;
-    --record)
-      RECORD=1
-      shift
       ;;
     --help|-h)
       help
@@ -107,11 +101,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-case "$TOP" in
-  ''|*[!0-9]*) die "--top must be a non-negative integer" 2 ;;
-esac
 [ -n "$STATE_DIR_OVERRIDE" ] && STATE=$STATE_DIR_OVERRIDE
-WATERMARK="$STATE/$WATERMARK_REL"
+DIGEST_RECORD="$STATE/$DIGEST_RECORD_REL"
 
 command -v jq >/dev/null 2>&1 || die "jq is required"
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $REPO"
@@ -121,15 +112,14 @@ main_commit=$(git -C "$REPO" rev-parse --verify --quiet "${MAIN_REF}^{commit}") 
 upstream_commit=$(git -C "$REPO" rev-parse --verify --quiet "${UPSTREAM_REF}^{commit}") \
   || die "upstream ref '$UPSTREAM_REF' is unavailable (run: git fetch upstream)"
 
-# The watermark records the upstream commit the last digest covered.  A
-# malformed watermark fails closed instead of silently widening the range.
-if [ -z "$SINCE" ] && [ -f "$WATERMARK" ]; then
-  SINCE=$(sed -n '1{s/[[:space:]]//g;p;q;}' "$WATERMARK")
-fi
-since_commit=
-if [ -n "$SINCE" ]; then
-  since_commit=$(git -C "$REPO" rev-parse --verify --quiet "${SINCE}^{commit}") \
-    || die "since ref '$SINCE' is unavailable"
+# The digest record lists the full SHAs of candidates already presented.  A
+# malformed record fails closed instead of silently re-presenting or hiding.
+declare -A shown=()
+if [ -f "$DIGEST_RECORD" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ ^[0-9a-f]{40}$ ]] || die "malformed digest record line in $DIGEST_RECORD: $line"
+    shown[$line]=1
+  done < "$DIGEST_RECORD"
 fi
 
 upstream_url=$(git -C "$REPO" remote get-url upstream 2>/dev/null || true)
@@ -139,6 +129,7 @@ upstream_slug=$(printf '%s\n' "$upstream_url" \
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-upstream-port.XXXXXX") || die "could not create a temporary directory"
 FORK_LOG="$TMP_DIR/fork-log.txt"
 FORK_SUBJECTS="$TMP_DIR/fork-subjects.txt"
+FORK_MARKERS="$TMP_DIR/fork-markers.txt"
 COMMIT_LOG="$TMP_DIR/commits.txt"
 CANDIDATE_ROWS="$TMP_DIR/candidates.rows"
 RANK_RAW="$TMP_DIR/rank.raw"
@@ -150,30 +141,28 @@ RANK_SORTED="$TMP_DIR/rank.sorted"
 git -C "$REPO" log --format='%s%n%b' "$main_commit" > "$FORK_LOG" \
   || die "could not read the fork log for $MAIN_REF"
 
-canonical_subject() {
-  local s=${1,,}
-  if [[ $s =~ [[:space:]]+\(#?[0-9]+\)[[:space:]]*$ ]]; then
-    s=${s%"${BASH_REMATCH[0]}"}
-  fi
-  if [[ $s =~ ^[a-z0-9_-]+(\([^\)]*\))?\!?:[[:space:]]+ ]]; then
-    s=${s#"${BASH_REMATCH[0]}"}
-  fi
-  s=${s//[^a-z0-9]/ }
-  while [[ $s == *"  "* ]]; do s=${s//  / }; done
-  s=${s# }
-  s=${s% }
-  printf '%s' "$s"
+normalize_subjects() {
+  tr '[:upper:]' '[:lower:]' \
+    | sed -E \
+      -e 's/[[:space:]]+\(#?[0-9]+\)[[:space:]]*$//' \
+      -e 's/^[a-z0-9_-]+(\([^)]*\))?!?:[[:space:]]+//' \
+      -e 's/[^a-z0-9]+/ /g' \
+      -e 's/^ +//' \
+      -e 's/ +$//' \
+      -e 's/  +/ /g'
 }
 
-git -C "$REPO" log --format='%s' "$main_commit" \
-  | tr '[:upper:]' '[:lower:]' \
-  | sed -E \
-    -e 's/[[:space:]]+\(#?[0-9]+\)[[:space:]]*$//' \
-    -e 's/^[a-z0-9_-]+(\([^)]*\))?!?:[[:space:]]+//' \
-    -e 's/[^a-z0-9]+/ /g' \
-    -e 's/^ +//' \
-    -e 's/ +$//' \
-    -e 's/  +/ /g' > "$FORK_SUBJECTS" || die "could not index fork commit subjects"
+git -C "$REPO" log --format='%s' "$main_commit" | normalize_subjects > "$FORK_SUBJECTS" \
+  || die "could not index fork commit subjects"
+
+# Every maximal hex run of 7-40 characters in the fork log is a candidate
+# upstream SHA marker; a commit is marked when its full SHA starts with one.
+grep -oiE '[0-9a-f]+' "$FORK_LOG" | tr '[:upper:]' '[:lower:]' \
+  | awk 'length($0) >= 7 && length($0) <= 40' > "$FORK_MARKERS"
+declare -A markers=()
+while IFS= read -r line; do
+  markers[$line]=1
+done < "$FORK_MARKERS"
 
 area_names=(
   "watcher"
@@ -208,6 +197,7 @@ area_subject_res=(
 
 examined=0
 already_ported=0
+already_shown=0
 off_area=0
 cand_sha=()
 cand_ctime=()
@@ -225,9 +215,8 @@ cur_files=()
 
 flush_commit() {
   [ -n "$cur_sha" ] || return 0
-  local short canon subject_lower area_list area_count idx area_i area_match
-  local f has_source has_test score pr pr_url
-  short=${cur_sha:0:8}
+  local canon subject_lower area_list area_count idx area_i area_match
+  local f has_source has_test score pr pr_url len
   subject_lower=$(printf '%s' "$cur_subject" | tr '[:upper:]' '[:lower:]')
   examined=$((examined + 1))
 
@@ -257,14 +246,21 @@ flush_commit() {
     return 0
   fi
 
-  if grep -qiE "(^|[^0-9a-f])${short}([^0-9a-f]|$)" "$FORK_LOG"; then
+  for ((len = 7; len <= 40; len++)); do
+    if [ -n "${markers[${cur_sha:0:len}]:-}" ]; then
+      already_ported=$((already_ported + 1))
+      cur_sha=
+      return 0
+    fi
+  done
+  canon=$(printf '%s\n' "$cur_subject" | normalize_subjects)
+  if [ -n "$canon" ] && grep -Fxq -- "$canon" "$FORK_SUBJECTS"; then
     already_ported=$((already_ported + 1))
     cur_sha=
     return 0
   fi
-  canon=$(canonical_subject "$cur_subject")
-  if [ -n "$canon" ] && grep -Fxq -- "$canon" "$FORK_SUBJECTS"; then
-    already_ported=$((already_ported + 1))
+  if [ -n "${shown[$cur_sha]:-}" ]; then
+    already_shown=$((already_shown + 1))
     cur_sha=
     return 0
   fi
@@ -301,7 +297,7 @@ flush_commit() {
 }
 
 git -C "$REPO" log --no-merges --format=$'\x1e%H\t%ct\t%s' --name-only \
-  "$UPSTREAM_REF" "^$MAIN_REF" ${since_commit:+"^$since_commit"} > "$COMMIT_LOG" \
+  "$UPSTREAM_REF" "^$MAIN_REF" > "$COMMIT_LOG" \
   || die "could not read upstream commits"
 
 while IFS= read -r line; do
@@ -338,12 +334,11 @@ output=$(jq -n \
   --arg main_commit "$main_commit" \
   --arg upstream_ref "$UPSTREAM_REF" \
   --arg upstream_commit "$upstream_commit" \
-  --arg since "${since_commit:-}" \
-  --arg watermark "$WATERMARK" \
+  --arg digest_record "$DIGEST_RECORD" \
   --argjson examined "$examined" \
   --argjson already_ported "$already_ported" \
+  --argjson already_shown "$already_shown" \
   --argjson off_area "$off_area" \
-  --argjson top "$TOP" \
   --rawfile area_names <(printf '%s\n' "${area_names[@]}") \
   --rawfile rows "$CANDIDATE_ROWS" \
   '($area_names | split("\n") | map(select(length > 0))) as $areas |
@@ -364,24 +359,36 @@ output=$(jq -n \
      schema: $schema,
      main: { ref: $main_ref, commit: $main_commit },
      upstream: { ref: $upstream_ref, commit: $upstream_commit },
-     since: (if $since == "" then null else $since end),
-     watermark: $watermark,
+     digest_record: $digest_record,
      examined: $examined,
      area_filter: $areas,
      total: ($candidates | length),
-     candidates: (if $top > 0 then ($candidates[0:$top]) else $candidates end),
-     excluded: { already_ported: $already_ported, off_area: $off_area }
+     candidates: $candidates,
+     excluded: { already_ported: $already_ported, already_shown: $already_shown, off_area: $off_area }
    }') || die "could not assemble output JSON"
 
-if [ "$RECORD" -eq 1 ]; then
+if [ "${#RECORD_ARGS[@]}" -gt 0 ]; then
+  declare -A is_candidate=()
+  for sha in "${cand_sha[@]}"; do
+    is_candidate[$sha]=1
+  done
+  record_shas=()
+  for arg in "${RECORD_ARGS[@]}"; do
+    sha=$(git -C "$REPO" rev-parse --verify --quiet "${arg}^{commit}") \
+      || die "record ref '$arg' is unavailable"
+    [ -n "${is_candidate[$sha]:-}" ] || die "record ref '$arg' is not a candidate of this digest"
+    record_shas+=("$sha")
+  done
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || die "state directory is unavailable: $STATE"
   umask 077
   RECORD_TMP=$(mktemp "$STATE/.fm-upstream-port-digest.XXXXXX") \
-    || die "could not create a watermark temporary file"
-  printf '%s\n' "$upstream_commit" > "$RECORD_TMP" \
-    || die "could not write the digest watermark"
-  chmod 0600 "$RECORD_TMP" || die "could not set the digest watermark mode"
-  mv -f -- "$RECORD_TMP" "$WATERMARK" || die "could not install the digest watermark"
+    || die "could not create a digest record temporary file"
+  {
+    [ ! -f "$DIGEST_RECORD" ] || cat -- "$DIGEST_RECORD"
+    printf '%s\n' "${record_shas[@]}"
+  } > "$RECORD_TMP" || die "could not write the digest record"
+  chmod 0600 "$RECORD_TMP" || die "could not set the digest record mode"
+  mv -f -- "$RECORD_TMP" "$DIGEST_RECORD" || die "could not install the digest record"
   RECORD_TMP=
 fi
 

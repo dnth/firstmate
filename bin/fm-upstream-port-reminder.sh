@@ -3,16 +3,15 @@
 #
 # Usage:
 #   fm-upstream-port-reminder.sh install
-#   fm-upstream-port-reminder.sh check
 #   fm-upstream-port-reminder.sh --ack
 #
 # install writes state/upstream-port-reminder.check.sh as an ordinary
 # single-link mode-0700 shim that forwards to this script, then binds its bytes
 # through bin/fm-check-register.sh as custom check upstream-port-reminder, the
 # same pattern as the backlog-sweep reminder.  The watcher runs the snapshot
-# with no arguments, which enters check.
+# with no arguments.
 #
-# check queues upstream-port:<YYYY-Www> in state/upstream-port-reminder.pending
+# A run with no arguments queues upstream-port:<YYYY-Www> in state/upstream-port-reminder.pending
 # once per ISO week from Monday 09:00 in Asia/Kuala_Lumpur (override the zone
 # with FM_UPSTREAM_PORT_REMINDER_TZ), then prints one reminder line while any
 # pending key remains so firstmate cannot miss it before acknowledging.
@@ -33,7 +32,7 @@ PENDING="$STATE/$CHECK_ID.pending"
 
 usage() {
   cat >&2 <<'EOF'
-usage: fm-upstream-port-reminder.sh install|check|--ack
+usage: fm-upstream-port-reminder.sh install|--ack
 EOF
 }
 
@@ -107,8 +106,8 @@ cmd_ack() {
 
 case "${1:-}" in
   install) cmd_install ;;
-  check|'') cmd_check ;;
-  --ack|ack) cmd_ack ;;
+  '') cmd_check ;;
+  --ack) cmd_ack ;;
   --help|-h) help ;;
   *)
     printf 'fm-upstream-port-reminder: unknown argument: %s\n' "$1" >&2

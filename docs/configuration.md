@@ -1574,7 +1574,7 @@ Never describe this path as at-least-once, no-loss, or lossless.
 The check queues `upstream-port:<YYYY-Www>` in `state/upstream-port-reminder.pending` once per ISO week from Monday 09:00 in `Asia/Kuala_Lumpur` (`FM_UPSTREAM_PORT_REMINDER_TZ` overrides the zone), then prints one reminder line on every sweep while the pending queue is non-empty.
 `state/upstream-port-reminder.check.sh --ack` after relaying moves the pending keys to `state/upstream-port-reminder.seen` and empties pending.
 The reminder wake tells firstmate to run the digest and post the top three candidates with buttons to the captain's Firstmate thread; the `upstream-port` skill owns handling that wake.
-`bin/fm-upstream-port-candidates.sh` prints the digest as machine-readable JSON, filtered to fork-relevant areas and ranked, with its header owning the schema, filter areas, already-ported exclusion, ranking, `--since` override, and `--record` digest watermark at `state/upstream-port-candidates.last-digest`.
+`bin/fm-upstream-port-candidates.sh` prints the digest as machine-readable JSON, filtered to fork-relevant areas and ranked, with its header owning the schema, filter areas, already-ported exclusion, ranking, and `--record <sha>` digest record at `state/upstream-port-candidates.last-digest`, which lists the candidates already presented so unpresented ones return in later digests.
 Retire an armed reminder with `bin/fm-check-unregister.sh upstream-port-reminder` rather than hand-removing its files.
 
 ## Environment variables
