@@ -34,7 +34,6 @@ These skills are not captain-invocable; load them only at their precise triggers
 - `ship-landing` - load on every PR-ready or ready-branch signal before reporting it, when deciding or monitoring landing, before writing or retiring a custom state check, and before any task teardown or secondmate retirement.
 - `scout-completion` - load when a scout reports completion or is being considered for promotion to implementation.
 - `away-quiet-supervision` - load together with /afk whenever the captain invokes /afk or says they are going afk, state/.afk exists, an incoming message starts with FM_INJECT_MARK or the away-supervisor operational prefix, or any state/.subsuper-* marker is involved.
-- `upstream-port` - load before porting an upstream kunchenguid/firstmate change into this fork, when deciding whether an upstream change is already ported, or on an `upstream-port-reminder` check wake.
 - `agent-skill-trigger-index` - load only when auditing or maintaining the complete agent-only skill trigger index.
 
 ## Captain-invocable skills
@@ -44,3 +43,4 @@ These skills run only when the captain invokes them; this index records their lo
 - `implicit-state-audit` - load when the captain invokes `/implicit-state-audit` to audit a project module's implicit state machines.
 - `test-audit` - load when the captain invokes `/test-audit` for a project test audit, selected pruning batches, or an explicit subsystem campaign.
 - `patch-review` - load when the captain invokes `/patch-review` or asks to review repeated patches, or on a `patch-review` weekly reminder check wake.
+- `upstream-port` - load when the captain invokes `/upstream-port` or asks for an upstream port survey or the older backlog, before porting an upstream kunchenguid/firstmate change into this fork, when deciding whether an upstream change is already ported, or on an `upstream-port-reminder` check wake.
