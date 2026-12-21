@@ -16,10 +16,12 @@
 #   watcher, spawn and teardown, OMP, herdr, agy, the ext bridge and Discord,
 #   quota and dispatch, and second mates.  A commit touching one of those
 #   paths, or whose subject names one, matches that area.
-#   Commits are dropped as already ported when the fork log on <main> names the
-#   upstream commit's SHA (marker: the full SHA or any abbreviation of 7 or more
-#   hex characters, bounded by non-hex characters) or repeats its normalized
-#   subject (log).  A not-ported note naming a PR number is deliberately not a
+#   Commits are dropped as already ported when a fork-only commit (reachable
+#   from <main> but not from <upstream>) names the upstream commit's SHA
+#   (marker: the full SHA or any abbreviation of 7 or more hex characters,
+#   bounded by non-hex characters) or repeats its normalized subject, type and
+#   scope included (log).  History the fork inherited from upstream is never a
+#   port match.  A not-ported note naming a PR number is deliberately not a
 #   match.  Commits already presented in an earlier digest are dropped as
 #   already shown.
 #
@@ -137,22 +139,21 @@ RANK_SORTED="$TMP_DIR/rank.sorted"
 
 : > "$CANDIDATE_ROWS"
 
-# Fork log corpus for already-ported marker lookup and normalized-subject lookup.
-git -C "$REPO" log --format='%s%n%b' "$main_commit" > "$FORK_LOG" \
+# Fork-only log corpus for already-ported marker lookup and normalized-subject lookup.
+git -C "$REPO" log --format='%s%n%b' "$main_commit" "^$upstream_commit" > "$FORK_LOG" \
   || die "could not read the fork log for $MAIN_REF"
 
 normalize_subjects() {
   tr '[:upper:]' '[:lower:]' \
     | sed -E \
       -e 's/[[:space:]]+\(#?[0-9]+\)[[:space:]]*$//' \
-      -e 's/^[a-z0-9_-]+(\([^)]*\))?!?:[[:space:]]+//' \
       -e 's/[^a-z0-9]+/ /g' \
       -e 's/^ +//' \
       -e 's/ +$//' \
       -e 's/  +/ /g'
 }
 
-git -C "$REPO" log --format='%s' "$main_commit" | normalize_subjects > "$FORK_SUBJECTS" \
+git -C "$REPO" log --format='%s' "$main_commit" "^$upstream_commit" | normalize_subjects > "$FORK_SUBJECTS" \
   || die "could not index fork commit subjects"
 
 # Every maximal hex run of 7-40 characters in the fork log is a candidate
@@ -290,7 +291,8 @@ flush_commit() {
   cand_subject[idx]=$cur_subject
   cand_score[idx]=$score
   cand_areas[idx]=$area_list
-  IFS=$'\x1e' cand_files[idx]="${cur_files[*]}"
+  local IFS=$'\x1e'
+  cand_files[idx]="${cur_files[*]}"
   cand_pr[idx]=${pr:-null}
   cand_pr_url[idx]=$pr_url
   cur_sha=
