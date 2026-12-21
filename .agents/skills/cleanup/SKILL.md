@@ -94,7 +94,8 @@ This section is the single owner of the local and remote slot-clearing procedure
   Do not issue `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --stop` as an interruption mechanism, and never report a remote pass as stopped because of one.
   A remote `--stop` only writes that remote home's marker, never the primary home's, so the next remote apply pass there stops before removing anything; issue it only to hold off a later remote pass.
   On a stop request, issue no further remote invocation; the in-flight remote pass finishes or is left partial and must be measured.
-- A remote `--apply-clean` pass also starts no further slot once fewer than 120 seconds remain before its remote job deadline (`FM_REMOTE_JOB_TIMEOUT`, default 360 seconds).
+- A remote `--apply-clean` or `--apply-slot` job runs under a 3600-second execution timeout instead of the default 360 seconds, and other remote commands to that home queue behind it.
+  The `--apply-clean` pass refuses with nothing changed when under 600 seconds remain, and starts no further slot once under 600 seconds remain before its job deadline.
   It then exits with the same stopped status, naming the slots it removed and the slots it did not attempt; measure as below and ask the captain before another pass removes the rest.
   A remote pass that still times out or fails can leave its in-flight slot partly removed; measure every clean path it named before reporting.
 - After any stop, before saying "stopped", "paused", or naming what survived, re-measure every named path on the host that owns the pool: path existence, `du -sk`, and a fresh read-only classification.

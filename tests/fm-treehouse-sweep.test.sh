@@ -469,7 +469,7 @@ env -i \
   FM_HOME="$home" \
   FM_ROOT_OVERRIDE="$root" \
   FM_REMOTE_JOB_ACTIVE=1 \
-  FM_REMOTE_JOB_DEADLINE=$(($(date +%s) + ${FM_FAKE_REMOTE_JOB_TIMEOUT:-360})) \
+  FM_REMOTE_JOB_DEADLINE=$(($(date +%s) + ${FM_FAKE_REMOTE_JOB_TIMEOUT:-3600})) \
   FM_SWEEP_CALLS="$FM_SWEEP_CALLS" \
   FM_SWEEP_STATUS_JSON="$FM_SWEEP_STATUS_JSON" \
   FM_FAKE_CLOCK="${FM_FAKE_CLOCK:-}" \
@@ -499,6 +499,7 @@ fm_on() {
     FM_SWEEP_STATUS_JSON="$REMOTE_STATUS" \
     FM_FAKE_CLOCK="${FM_FAKE_CLOCK:-}" \
     FM_FAKE_DESTROY_SECONDS="${FM_FAKE_DESTROY_SECONDS:-}" \
+    FM_FAKE_REMOTE_JOB_TIMEOUT="${FM_FAKE_REMOTE_JOB_TIMEOUT:-}" \
     "$ROOT/bin/fm-on.sh" "$@"
 }
 
@@ -561,17 +562,33 @@ if grep -q 'destroy' "$REMOTE_CALLS" 2>/dev/null; then
 fi
 pass "remote clean-tier pass honours and consumes the remote home's stop marker"
 
-# The remote job time budget stops starting slots 120 s before the job deadline.
-# Default job timeout 360 s from clock 1000: deadline 1360, last start before
-# 1240. Slot 1 starts at 1000 and its destroy takes 250 s, so slot 7 would start
-# at 1250 and must not.
+# A remote apply job whose deadline leaves under the 600 s margin refuses up
+# front instead of a zero-progress stop.
 REMOTE_CANON1=$(cd "$(rslot 1)" && pwd -P)
 REMOTE_CANON7=$(cd "$(rslot 7)" && pwd -P)
 REMOTE_CLOCK="$REMOTE_TMP/clock"
 printf '1000\n' > "$REMOTE_CLOCK"
 : > "$REMOTE_CALLS"
 set +e
-out=$(FM_FAKE_CLOCK="$REMOTE_CLOCK" FM_FAKE_DESTROY_SECONDS=250 \
+out=$(FM_FAKE_CLOCK="$REMOTE_CLOCK" FM_FAKE_REMOTE_JOB_TIMEOUT=600 \
+  fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ] && [ "$rc" -ne 3 ] || fail "a remote pass with too little job time exited $rc, not a refusal: $out"
+assert_contains "$out" "too little to start a clean slot; nothing was changed" "the short-deadline refusal is missing"
+if grep -q 'destroy' "$REMOTE_CALLS" 2>/dev/null; then
+  fail "a remote pass with too little job time still called treehouse destroy: $(cat "$REMOTE_CALLS")"
+fi
+[ -d "$REMOTE_CANON1" ] || fail "a remote pass with too little job time removed clean slot 1"
+pass "a remote pass refuses up front when its job deadline leaves under the margin"
+
+# The remote job time budget stops starting slots 600 s before the job deadline.
+# Remote apply job timeout 3600 s from clock 1000: deadline 4600, last start
+# before 4000. Slot 1 starts at 1000 and its destroy takes 3000 s, so slot 7
+# would start at 4000 and must not.
+: > "$REMOTE_CALLS"
+set +e
+out=$(FM_FAKE_CLOCK="$REMOTE_CLOCK" FM_FAKE_DESTROY_SECONDS=3000 \
   fm_on mac fm-treehouse-sweep.sh --pool "$REMOTE_REPO" --apply-clean --captain-approved 2>&1)
 rc=$?
 set -e

@@ -103,6 +103,25 @@ DEFAULT_QUEUE_REMAINING=$((DEFAULT_QUEUE_DEADLINE - $(date +%s)))
 [ "$DEFAULT_EXECUTION_TIMEOUT" -ge 350 ] || fail "the default execution bound cannot contain a 300-second long poll"
 pass "default queue and execution bounds independently cover long polls"
 
+SWEEP_BOUNDS_STATE="$TMP_ROOT/sweep-timeout-jobs"
+SWEEP_BOUNDS=$(
+  # shellcheck disable=SC2030 # This source intentionally initializes subshell-only bounds.
+  FM_REMOTE_JOB_STATE_ROOT="$SWEEP_BOUNDS_STATE"
+  # shellcheck disable=SC2030 # This bound is confined to SWEEP_BOUNDS.
+  FM_REMOTE_JOB_TIMEOUT=5
+  export FM_REMOTE_JOB_STATE_ROOT FM_REMOTE_JOB_TIMEOUT
+  # shellcheck source=bin/fm-remote-job-lib.sh
+  . "$ROOT/bin/fm-remote-job-lib.sh"
+  for sweep_args in "--all" "--pool /p --apply-clean --captain-approved" "--apply-slot /p/1/repo --captain-approved"; do
+    # shellcheck disable=SC2086 # Each case is a word-split argv.
+    fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" fm-treehouse-sweep.sh $sweep_args </dev/null >/dev/null
+    printf '%s ' "$(cat "$SWEEP_BOUNDS_STATE/jobs/$FM_REMOTE_JOB_ID/timeout")"
+  done
+)
+[ "$SWEEP_BOUNDS" = "5 3600 3600 " ] \
+  || fail "remote sweep apply jobs did not get the 3600 s maximum while read-only sweeps kept FM_REMOTE_JOB_TIMEOUT: $SWEEP_BOUNDS"
+pass "remote sweep apply jobs run under the 3600 s maximum execution timeout"
+
 # shellcheck disable=SC2031 # The earlier assignment was confined to DEFAULT_BOUNDS.
 export FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT"
 export FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux

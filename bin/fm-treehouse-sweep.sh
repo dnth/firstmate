@@ -84,13 +84,14 @@
 # that home.
 #
 # Under the remote job worker, FM_REMOTE_JOB_DEADLINE carries the job's
-# execution deadline (epoch seconds; FM_REMOTE_JOB_TIMEOUT, default 360 s,
-# after the worker claims the job). --apply-clean starts no further slot once
-# fewer than 120 s remain, the margin for one slow `treehouse destroy` plus its
-# before and after du -sk, so the worker never kills a pass mid-destroy in the
-# ordinary case. Reaching that budget lists the slots removed and the slots
-# not attempted and exits 3 like a stop, without needing or touching the stop
-# marker; another approved pass removes the rest.
+# execution deadline in epoch seconds; a remote apply pass gets the 3600 s
+# job timeout (fm-remote-job-lib.sh). --apply-clean refuses with nothing
+# changed when fewer than 600 s remain at the start, and starts no further slot
+# once fewer than 600 s remain, the margin for one slow `treehouse destroy`
+# plus its before and after du -sk, so the worker kills a pass mid-destroy only
+# when a single slot outlasts that margin. Reaching the budget lists the slots
+# removed and the slots not attempted and exits 3 like a stop, without needing
+# or touching the stop marker; another approved pass removes the rest.
 #
 # Measurement requires an absolute normalized <pool>/<slot>/<worktree> path,
 # a surviving pool treehouse-state.json with a worktrees array, and no symlink
@@ -634,7 +635,7 @@ sweep_apply_measure() {  # <before|after> <slot-name> <path>
   fi
 }
 
-SWEEP_REMOTE_JOB_MARGIN=120
+SWEEP_REMOTE_JOB_MARGIN=600
 
 sweep_remote_budget_spent() {
   [ -n "${FM_REMOTE_JOB_DEADLINE:-}" ] || return 1
@@ -794,6 +795,8 @@ if [ "$apply_clean" = 1 ]; then
   case "${FM_REMOTE_JOB_DEADLINE:-}" in
     *[!0-9]*) die "FM_REMOTE_JOB_DEADLINE is not epoch seconds; nothing was changed" ;;
   esac
+  ! sweep_remote_budget_spent \
+    || die "the remote job deadline leaves under $SWEEP_REMOTE_JOB_MARGIN s, too little to start a clean slot; nothing was changed"
 fi
 
 # --- classify + report (default) ---------------------------------------------

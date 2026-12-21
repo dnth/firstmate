@@ -313,7 +313,8 @@ Create it on that host under the remote account, for example `ssh <alias> 'mkdir
 On a remote second mate, run the approved pass through the existing transport on the host that owns the pool: `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --apply-clean --captain-approved`.
 Classification, measurements, the stop marker, and every refusal then run against that remote home's own pool, state, and config.
 The remote job worker runs one job at a time, so a remote `--stop` cannot interrupt a running remote pass; it only stops the next apply pass in that home.
-A remote pass starts no further slot once fewer than 120 seconds remain before its job deadline (`FM_REMOTE_JOB_TIMEOUT`, default 360 seconds), and exits 3 naming the slots it removed and did not attempt.
+A remote apply pass runs as one remote job with a 3600-second execution timeout rather than the default `FM_REMOTE_JOB_TIMEOUT` of 360 seconds.
+It starts no further slot once fewer than 600 seconds remain before that deadline, and exits 3 naming the slots it removed and did not attempt.
 `bin/fm-treehouse-sweep.sh`'s header and `--help` own the exact flags, tier classification, and refusal cases.
 The `cleanup` skill owns the local and remote slot-clearing operating procedure: what evidence the report carries, what the captain must name, and how a pass is stopped and re-measured.
 
