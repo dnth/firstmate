@@ -261,8 +261,25 @@ printf '%s\n' \"\${FM_HOME-unset}\"" "$CASE_DIR/pane-agent")
   pass "a secondmate launch and pane carry their own home, never the parent's"
 }
 
+# A fresh spawn over a park record a failed teardown left behind must not start
+# its new agent parked: docs/agent-control.md says any spawn drops the record.
+test_fresh_spawn_drops_a_leftover_park_record() {
+  local rec out status park
+  rec=$(make_case fresh-unpark claude "unpark-a1")
+  read_case "$rec"
+  park="$HOME_DIR/state/$CASE_ID.control-parked"
+  printf 'parked_at=1 outcome=stopped\n' > "$park"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$SEND_LOG" "$CASE_ID" "$PROJ_DIR" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "fresh spawn should succeed: $out"
+  assert_contains "$out" "spawned $CASE_ID" "fresh spawn did not report success"
+  [ ! -e "$park" ] || fail "a freshly spawned worker kept a leftover control-park record"
+  pass "a fresh spawn drops a leftover control-park record"
+}
+
 test_ship_and_scout_launch_carry_the_active_home
 test_worker_pane_carries_the_active_home
+test_fresh_spawn_drops_a_leftover_park_record
 test_secondmate_keeps_its_own_home
 
 echo "# all fm-spawn-fm-home-export tests passed"

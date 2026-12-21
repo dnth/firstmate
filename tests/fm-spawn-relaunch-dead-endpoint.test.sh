@@ -1603,6 +1603,76 @@ test_spawn_relaunch_retires_busy_gen_before_unarmed_replacement() {
   pass "fm-spawn --relaunch: a retired Claude generation cannot mark its Devin replacement busy"
 }
 
+test_exit_records_a_park_for_the_watcher() {
+  local rec id meta wf
+  id=$(case_id exit-park)
+  rec=$(make_case exit-park "$id" pool)
+  read_case "$rec"
+  write_pool_state "$CASE_DIR" "$WT_DIR" "fm-$id"
+  write_slot_marker "$SLOT_DIR" "$id" "$HOME_DIR"
+  meta="$HOME_DIR/state/$id.meta"
+  write_meta "$meta" "$id" tmux "$WT_DIR" "$PROJ_DIR" claude
+  create_prior_artifacts "$HOME_DIR/state" "$id"
+  wf="$CASE_DIR/fake/tmux-state/ses-$id.windows"
+  printf '@1\tfm-%s\t%s\tclaude\n' "$id" "$WT_DIR" > "$wf"
+
+  CONTROL_OUT=$(spawn_env "$CASE_DIR" "$HOME_DIR" "$id" \
+    FM_TEST_CLOSE_ON_EXIT=1 FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 \
+    "$CONTROL" "$id" exit 2>&1)
+  expect_code 0 "$?" "exiting a live agent should succeed; got: $CONTROL_OUT"
+  grep -Eq '^parked_at=[0-9]+ outcome=stopped$' "$HOME_DIR/state/$id.control-parked" 2>/dev/null \
+    || fail "a stop should leave a park record naming it"
+
+  # Already-stopped exit also parks the worker. Restore the window as a bare
+  # shell (no agent) and call exit again.
+  printf '@1\tfm-%s\t%s\tzsh\n' "$id" "$WT_DIR" > "$wf"
+  rm -f "$HOME_DIR/state/$id.control-parked"
+  CONTROL_OUT=$(spawn_env "$CASE_DIR" "$HOME_DIR" "$id" \
+    FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=5 "$CONTROL" "$id" exit 2>&1)
+  expect_code 0 "$?" "exiting an already-stopped agent should succeed; got: $CONTROL_OUT"
+  grep -Eq '^parked_at=[0-9]+ outcome=already-stopped$' "$HOME_DIR/state/$id.control-parked" 2>/dev/null \
+    || fail "an idempotent stop should still park the worker"
+  pass "fm-control exit: a stop leaves the park record the watcher reads as deliberate"
+}
+
+test_relaunch_drops_the_park_record() {
+  local rec id
+  id=$(case_id unpark)
+  rec=$(make_case unpark "$id" pool)
+  read_case "$rec"
+  write_pool_state "$CASE_DIR" "$WT_DIR" "fm-$id"
+  write_slot_marker "$SLOT_DIR" "$id" "$HOME_DIR"
+  write_meta "$HOME_DIR/state/$id.meta" "$id" tmux "$WT_DIR" "$PROJ_DIR"
+  create_prior_artifacts "$HOME_DIR/state" "$id"
+  : > "$CASE_DIR/fake/tmux-state/ses-$id.windows"
+  printf 'parked_at=1 outcome=stopped\n' > "$HOME_DIR/state/$id.control-parked"
+
+  run_control "$CASE_DIR" "$HOME_DIR" "$id"
+  expect_code 0 "$CONTROL_STATUS" "relaunching a parked worker should succeed; got: $CONTROL_OUT"
+  [ ! -e "$HOME_DIR/state/$id.control-parked" ] \
+    || fail "a relaunched worker must not stay parked"
+  pass "fm-control relaunch: the replacement agent is not left parked"
+}
+
+test_direct_spawn_relaunch_drops_the_park_record() {
+  local rec id
+  id=$(case_id spawn-unpark)
+  rec=$(make_case spawn-unpark "$id" pool)
+  read_case "$rec"
+  write_pool_state "$CASE_DIR" "$WT_DIR" "fm-$id"
+  write_slot_marker "$SLOT_DIR" "$id" "$HOME_DIR"
+  write_meta "$HOME_DIR/state/$id.meta" "$id" tmux "$WT_DIR" "$PROJ_DIR"
+  create_prior_artifacts "$HOME_DIR/state" "$id"
+  : > "$CASE_DIR/fake/tmux-state/ses-$id.windows"
+  printf 'parked_at=1 outcome=stopped\n' > "$HOME_DIR/state/$id.control-parked"
+
+  run_spawn "$CASE_DIR" "$HOME_DIR" "$id"
+  expect_code 0 "$SPAWN_STATUS" "a direct fm-spawn --relaunch of a parked worker should succeed; got: $SPAWN_OUT"
+  [ ! -e "$HOME_DIR/state/$id.control-parked" ] \
+    || fail "a worker relaunched directly through fm-spawn must not stay parked"
+  pass "fm-spawn --relaunch: the replacement agent is not left parked"
+}
+
 # --- run ---------------------------------------------------------------------
 
 test_tmux_gone_relaunch_recreates_in_worktree
@@ -1637,5 +1707,8 @@ test_orca_relaunch_still_refuses
 test_relaunch_backend_pin_refuses_mismatch
 test_relaunch_backend_pin_forwards_to_spawn
 test_backend_flag_refused_off_relaunch
+test_exit_records_a_park_for_the_watcher
+test_relaunch_drops_the_park_record
+test_direct_spawn_relaunch_drops_the_park_record
 
 pass "all dead-endpoint relaunch tests"

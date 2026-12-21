@@ -39,6 +39,7 @@ config/brief-preamble.md  optional captain worker-relevant standing preferences 
 config/turnend-churn-absorb  optional presence flag opting this home into the default-off absorb of bare turn-end wakes on pane churn; LOCAL, gitignored, and not inherited; see docs/configuration.md "Turn-end pane-churn absorb"
 config/wedge-defer-parked-gate  optional presence flag opting this home into the default-off deferral of a wedge escalation for a lane parked at a validation gate awaiting the supervisor's own still-open decision; LOCAL, gitignored, and not inherited; see docs/configuration.md "Parked-gate wait deferral"
 config/paused-recheck-silent  optional presence flag opting this home into the default-off silent recheck of an unchanged paused declaration whose agent is alive and has no open decision; LOCAL, gitignored, and not inherited; see docs/configuration.md "Silent paused rechecks"
+config/control-park-stale-bound  optional presence flag opting this home into the default-off bound that absorbs a worker stopped by bin/fm-control.sh exit and rechecks it on the long pause cadence instead of re-alarming on every redraw of its idle pane; LOCAL, gitignored, and not inherited; see docs/configuration.md "Control park stale alarm bound"
 config/wake-echo-batch  optional echo-batching window, a whole 60-300 seconds or "off"; LOCAL, gitignored, and not inherited; absent = 120s; see docs/configuration.md "Echo batching"
 config/cmux-socket-password  optional cmux control-socket password; LOCAL, gitignored; read fresh on every cmux CLI call and passed through without ever overriding an operator's own ambient CMUX_SOCKET_PASSWORD when absent (docs/cmux-backend.md "Setup")
 config/treehouse-sweep-clean  optional presence flag enabling bin/fm-treehouse-sweep.sh --apply-clean; LOCAL, gitignored, and not inherited; see docs/configuration.md "Treehouse pool sweep"
@@ -68,6 +69,7 @@ data/                personal fleet records; LOCAL, gitignored as a whole
 projects/            cloned repos; gitignored; read-only except under hard rule 1's concrete captain-approved project operation exception
 state/               volatile runtime signals; gitignored
   <id>.status        appended by crewmates: "<state>: <note>" wake-event lines, not current-state truth
+  <id>.control-parked  park record written when bin/fm-control.sh exit stops the task's agent, so in a home with config/control-park-stale-bound the watcher absorbs that deliberately stopped endpoint and rechecks it on the long pause cadence instead of re-alarming it; dropped by any bin/fm-spawn.sh of the task (fresh, --relaunch, or fm-control relaunch) and teardown
   <id>.turn-ended.<spawn_gen>  per-generation turn-end wake notification, written lock-free by bin/fm-turnend-signal.sh; the consumer (bin/fm-wake-lib.sh, via the watcher) fires only the live incarnation's gen and ignores the rest; teardown removes all gens
   <id>.grok-turnend-token   firstmate-owned grok hook registry token for the task; removed by teardown
   <id>.kimi-turnend-token   firstmate-owned Kimi hook registry token for the task; removed by teardown

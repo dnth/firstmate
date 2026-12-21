@@ -226,6 +226,16 @@ Away mode remains daemon-owned and keeps its own pause cadence.
 The flag is a home-local supervision-noise preference and is not inherited by secondmate homes.
 `bin/fm-watch.sh`'s `paused_recheck_silent` owns the exact condition.
 
+### Control park stale alarm bound (config/control-park-stale-bound)
+
+The optional local, gitignored `config/control-park-stale-bound` presence flag opts this home into a bound on the stuck-worker alarm for a worker stopped on purpose with `bin/fm-control.sh exit`.
+`exit` always leaves a park record at `state/<id>.control-parked`; the flag only decides whether `bin/fm-watch.sh` honors it.
+It is off by default: with the file absent, the stopped worker's shell prompt produces a new pane hash on each redraw and re-alarms, exactly as before.
+With it present, while the park record stands and the endpoint reads `dead` or `missing`, the watcher absorbs that endpoint's stale sightings and its `idle-with-open-work` probe, including while an away posture is active, and logs each one to the triage log as parked.
+Once `FM_PAUSE_RESURFACE_SECS` has passed since the park, it surfaces once per that cadence with park wording, even when the pane never redraws, so a forgotten park still comes back.
+A live agent at the endpoint or an endpoint that cannot be classified as dead or missing ignores the record and keeps the ordinary stale path, any spawn or relaunch of the task drops it, and teardown removes it ([`agent-control.md`](agent-control.md)).
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ### Echo batching (config/wake-echo-batch)
 
 Eligible status-only and bare turn-ended `signal:` wakes share a batching window so the supervisor can review them in one turn.
@@ -1715,7 +1725,7 @@ FM_STALE_ESCALATE_SECS=240         # stale-pane escalation bound in seconds; abs
 FM_IDLE_OPEN_WORK_SECS=600         # idle-open-work probe bound in seconds after a turn-end marker or spawn record; invalid values use 600; eligibility and absorption: docs/architecture.md "Event-driven supervision"
 FM_REMOTE_STALE_RECHECK_SECS=60    # seconds between remote stale-owner rechecks during away-mode recovery; invalid values use 60
 FM_BUSY_TURN_MAX_SECS=3600         # maximum age of a busy pane's live-generation state/<id>.turn-ended.<spawn_gen> marker, or its state/<id>.meta spawn record before any turn completes, before the same wedge escalation used for a provably-working non-busy stale takes over; inspection-only, never an automatic interrupt or restart; a declared external wait, a verified captain-held transfer, or - where config/wedge-defer-parked-gate arms it - a validation gate of the crew's own awaiting the supervisor's still-unanswered decision takes the FM_PAUSE_RESURFACE_SECS recheck below instead
-FM_PAUSE_RESURFACE_SECS=2700       # seconds between bounded rechecks of a declared external wait or verified captain-held transfer, including a live idle pane after its first inconclusive stale wake and a live busy pane past FM_BUSY_TURN_MAX_SECS; the away-mode daemon uses the same setting, ageing those waits against the crew's own latest status line rather than pane busy state; dormant compute also uses this interval (docs/runpod-secondmates.md "Waking is automatic where it matters")
+FM_PAUSE_RESURFACE_SECS=2700       # seconds between bounded rechecks of a declared external wait or verified captain-held transfer (and, under config/control-park-stale-bound, an fm-control exit park), including a live idle pane after its first inconclusive stale wake and a live busy pane past FM_BUSY_TURN_MAX_SECS; the away-mode daemon uses the same setting, ageing those waits against the crew's own latest status line rather than pane busy state; dormant compute also uses this interval (docs/runpod-secondmates.md "Waking is automatic where it matters")
 FM_SECONDMATE_WAKE_STALL_SECS=180  # minimum interval with no change of the oldest actionable foreign wake-queue row (it advances as the mate drains, and a queue reprovisioned under the same task id starts a fresh interval at whatever sequence it restarts) before an endpoint-recorded local secondmate produces one durable parent wake-loop-stall notification for that no-progress episode; a mate that is provably inside an active turn (an exact busy verdict, bounded by the same FM_BUSY_TURN_MAX_SECS above) never escalates whatever this interval says, declared external-wait pause rows are excluded, and zero or invalid values use 180
 FM_MAIN_WAKE_UNDELIVERED_ALARM_SECS=300   # seconds the oldest main-owned durable wake row may stay unpresented before the watcher raises one wedge alarm per oldest-row episode; read-only, skipped while afk, and zero or invalid values use 300 (docs/wedge-alarm.md)
 FM_WEDGE_DEMAND_INSPECT_COUNT=3    # consecutive provably-working stale escalations on the same unchanged pane before demand-deep-inspection is added

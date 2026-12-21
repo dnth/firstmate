@@ -5229,6 +5229,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
     exit 1
   }
 fi
+# A new or replacement agent ends any fm-control exit park, so its own later
+# death is reported rather than absorbed as that earlier deliberate stop.
+rm -f "$STATE/$ID.control-parked"
 # Agent-trailer strip (bin/fm-git-strip-ai-trailers.sh owns the identities and
 # the layering): every ship and scout commits through state/<id>.git-hooks,
 # the effective core.hooksPath on the launch command below. Its commit-msg
