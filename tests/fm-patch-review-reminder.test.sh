@@ -113,6 +113,22 @@ test_invalid_config_wakes_once() {
   pass "malformed config queues one deduplicated config error instead of a weekly reminder"
 }
 
+test_invalid_config_keeps_pending_weekly_visible() {
+  local out
+  reset_state
+  printf 'project Alpha\n' > "$CONFIG"
+  out=$(run_check 2026-W52 1 9) || fail "Monday 09:00 check failed"
+  assert_equals "patch-review:2026-W52" "$(cat "$PENDING")" "weekly key was not queued"
+
+  printf 'weekday funday\nproject Alpha\n' > "$CONFIG"
+  out=$(run_check 2026-W52 1 10) || fail "check with config broken after queueing failed"
+  assert_contains "$out" "invalid config/patch-review-reminder" \
+    "broken config did not produce a config error"
+  assert_contains "$out" "patch-review: patch-review:2026-W52 - weekly reminder is still pending" \
+    "broken config hid the already-pending weekly reminder"
+  pass "invalid config still prints an already-pending weekly key before ack"
+}
+
 test_weekly_cadence_fires_once_per_week() {
   local out
   reset_state
@@ -194,6 +210,7 @@ test_default_weekday_is_monday() {
 test_install_registers_custom_check
 test_absent_config_runs_nothing
 test_invalid_config_wakes_once
+test_invalid_config_keeps_pending_weekly_visible
 test_weekly_cadence_fires_once_per_week
 test_configured_weekday_and_project_list
 test_default_weekday_is_monday

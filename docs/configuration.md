@@ -1579,8 +1579,8 @@ Each non-empty, non-comment line is one directive: `weekday <monday..sunday>` or
 
 `bin/fm-patch-review-reminder.sh install` writes `state/patch-review-reminder.check.sh` as a single-link mode-0700 shim that forwards to the script, then binds its bytes through `bin/fm-check-register.sh` as custom check `patch-review-reminder`, the same arming pattern as the backlog-sweep reminder.
 `bin/fm-patch-review-reminder.sh check` queues `patch-review:<YYYY-Www>` in `state/patch-review-reminder.pending` on the first check at or after 09:00 on the configured weekday in `Asia/Kuala_Lumpur` (`FM_PATCH_REVIEW_REMINDER_TZ` overrides the zone), once per ISO week, and prints one reminder line naming every configured project while pending is non-empty.
-A malformed line, a bad weekday, a conflicting weekday, a symlinked or unreadable config, or any other invalid directive queues one `config-error:<sha12>` key and prints one deduplicated error line instead of a weekly reminder.
-`state/patch-review-reminder.check.sh --ack` after relaying moves pending keys to `state/patch-review-reminder.seen` and empties pending.
+A malformed line, a bad weekday, a conflicting weekday, a symlinked or unreadable config, or any other invalid directive queues one `config-error:<sha12>` key and prints one deduplicated error line instead of a weekly reminder; a weekly key already pending keeps printing beside it so an ack cannot silently drop that week's review.
+`state/patch-review-reminder.check.sh --ack` once the reminder's review scouts are dispatched moves pending keys to `state/patch-review-reminder.seen` and empties pending.
 Retire an armed reminder with `bin/fm-check-unregister.sh patch-review-reminder` rather than hand-removing its files.
 
 `data/patch-review/ledger.md` is the home-local decided-proposals ledger.

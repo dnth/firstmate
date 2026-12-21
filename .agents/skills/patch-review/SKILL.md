@@ -27,6 +27,8 @@ The review is project-agnostic: the project comes from the captain's request, or
   The report and `artifacts/` are copied there when the scout finishes, so every week keeps its own record.
 - **Task** - one read-only scout dispatched through the normal lifecycle (AGENTS.md sections 7 and 11): file the backlog item, scaffold with `bin/fm-brief.sh <task-id> <project> --scout`, replace `{TASK}` with the completed template below, and spawn with `bin/fm-spawn.sh`.
   A review never edits project files, opens PRs, issues, or comments, or ships code.
+- **Reminder ack** - on a reminder wake, run `state/patch-review-reminder.check.sh --ack` as soon as every named project's scout is filed and spawned.
+  The spawned scout tasks then own the in-flight review; an unacked reminder re-wakes firstmate on every check sweep and invites a duplicate review.
 
 ## 2. Scout brief template
 
@@ -76,7 +78,7 @@ Completion criterion for this stage: the captain has the proposal summary, the P
 
 1. Read the scout's `report.md` and confirm every proposal has its before, after, and pair PNG.
    Copy the report and `artifacts/` into the review directory.
-   When the week has no real structural cause, relay that in one line, write no ledger line, and go to step 5.
+   When the week has no real structural cause, relay that in one line, write no ledger line, and stop.
 2. Relay the outcome in plain language: one line per proposal with its size and risk, any separately found live bugs, and the report path.
 3. Attach the PNG pairs on Discord after media screening.
    - With the local bridge on (`config/ext-bridge`), load `ext-respond` and follow its thread, outbound media, and screening rules: reply in the captain's request thread for `/patch-review`, or open a review thread through `bin/fm-ext-open.sh` for a reminder wake, keyed by this review.
@@ -94,4 +96,3 @@ Completion criterion for this stage: the captain has the proposal summary, the P
    - `Save and defer` writes no ledger line; that proposal stays undecided and returns on the next run.
    - File each `taken` proposal as its own ordinary ship task through the normal lifecycle: a backlog item carrying the proposal title, class, size, risk, before/after structure, and the review directory's `artifacts/P<n>-pair.png` path; scaffold the ship brief with `bin/fm-brief.sh` at the task's delivery mode from AGENTS.md section 7; spawn with `bin/fm-spawn.sh`; then replace the ledger line's task column with the new task id.
    - The review itself never ships a proposal.
-6. Ack the weekly reminder with `state/patch-review-reminder.check.sh --ack` after relaying, when the run came from the reminder wake.

@@ -27,7 +27,8 @@
 # every configured project while pending is non-empty, so firstmate cannot
 # miss it before acknowledging. A malformed line or bad weekday queues one
 # config-error:<sha12> key instead and prints one deduplicated error line, so
-# a typo cannot silently disable the reminder. --ack after relaying moves
+# a typo cannot silently disable the reminder; a weekly key already pending is
+# still printed beside it. --ack once the review scouts are dispatched moves
 # pending keys to state/patch-review-reminder.seen and empties pending.
 set -u
 
@@ -170,18 +171,24 @@ config_hash() {
 }
 
 queue_config_error() {  # <message>
-  local hash key
+  local hash key weekly
   [ -f "$SEEN" ] || : > "$SEEN" || die "could not prepare the reminder ledger"
   [ -f "$PENDING" ] || : > "$PENDING" || die "could not prepare the reminder queue"
   hash=$(config_hash) || hash=unreadable
   [ -n "$hash" ] || hash=unreadable
   key="config-error:${hash:0:12}"
-  grep -qxF "$key" "$SEEN" 2>/dev/null && return 0
-  if ! grep -qxF "$key" "$PENDING" 2>/dev/null; then
-    printf '%s\n' "$key" >> "$PENDING" || die "could not queue the config error"
+  if ! grep -qxF "$key" "$SEEN" 2>/dev/null; then
+    if ! grep -qxF "$key" "$PENDING" 2>/dev/null; then
+      printf '%s\n' "$key" >> "$PENDING" || die "could not queue the config error"
+    fi
+    printf 'patch-review: %s - invalid config/patch-review-reminder: %s; fix the file, then state/patch-review-reminder.check.sh --ack\n' \
+      "$key" "$1"
   fi
-  printf 'patch-review: %s - invalid config/patch-review-reminder: %s; fix the file, then state/patch-review-reminder.check.sh --ack\n' \
-    "$key" "$1"
+  weekly=$(grep '^patch-review:' "$PENDING" 2>/dev/null | paste -sd, -)
+  if [ -n "$weekly" ]; then
+    printf 'patch-review: %s - weekly reminder is still pending while config/patch-review-reminder is invalid; fix the file and run the patch-review skill for its projects before state/patch-review-reminder.check.sh --ack\n' \
+      "$weekly"
+  fi
 }
 
 cmd_check() {
@@ -229,7 +236,7 @@ cmd_check() {
     esac
   done < "$PENDING"
   if [ -n "$weekly" ]; then
-    printf 'patch-review: %s - weekly reminder to run the patch-review skill for %s; relay then state/patch-review-reminder.check.sh --ack\n' \
+    printf 'patch-review: %s - weekly reminder to run the patch-review skill for %s; dispatch the review scouts, then state/patch-review-reminder.check.sh --ack\n' \
       "$weekly" "$PARSED_PROJECTS"
   fi
   if [ -n "$errs" ]; then
