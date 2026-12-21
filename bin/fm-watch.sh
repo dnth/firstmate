@@ -27,7 +27,11 @@
 #                          re-surface cadence, never as a wedge. Only when neither
 #                          absorb class applies does the log's last line decide:
 #                          terminal (captain-relevant) or non-terminal (no verb),
-#                          both surfaced at once. A provably-working stale past the
+#                          both surfaced at once. In a home with
+#                          config/control-park-stale-bound, a worker stopped by
+#                          bin/fm-control.sh exit is absorbed with a
+#                          PAUSE_RESURFACE_SECS recheck while its recorded
+#                          endpoint holds no agent. A provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
 #                          count in the reason; at FM_WEDGE_DEMAND_INSPECT_COUNT
 #                          consecutive escalations on the SAME pane, the reason
@@ -2075,6 +2079,49 @@ pause_state_class() {  # <window> <task>
   printf '%s' "$class"
 }
 
+# Opt-in: only a home with config/control-park-stale-bound (docs/configuration.md)
+# applies this bound; without it a park record changes nothing here.
+# A worker firstmate stopped on purpose (bin/fm-control.sh exit records
+# state/<task>.control-parked) is parked, not stale: its idle display can still
+# churn (a shell prompt clock), and every new hash used to re-alarm a stop the
+# supervisor itself made. While the record stands and the endpoint reads dead or
+# missing, the watcher absorbs that endpoint's stale sightings and its
+# idle-with-open-work probe, and re-surfaces once per PAUSE_RESURFACE_SECS so a
+# forgotten park still comes back. Sets STALE_PARK_REASON and STALE_PARK_SCOPE
+# whenever the record applies. Returns 0 to absorb this sighting, 2 when the
+# long-cadence recheck is due, 3 when a live agent at the endpoint ignores the
+# record, and 1 when the record does not apply.
+STALE_PARK_REASON=
+STALE_PARK_SCOPE=
+control_parked_stale_bound() {  # <window> <task> [agent-state]
+  local win=$1 task=$2 agent_state=${3-} record park age key
+  STALE_PARK_REASON=
+  STALE_PARK_SCOPE=
+  [ -e "$CONFIG/control-park-stale-bound" ] || return 1
+  [ -n "$task" ] || return 1
+  park="$STATE/$task.control-parked"
+  [ -f "$park" ] || return 1
+  [ -n "$agent_state" ] \
+    || agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) \
+    || agent_state=unreadable
+  case "$agent_state" in
+    dead|missing) ;;
+    alive) return 3 ;;
+    *) return 1 ;;
+  esac
+  record=$(cat "$park" 2>/dev/null) || return 1
+  age=$(age_of "$park")
+  key=$(window_key "$win")
+  STALE_PARK_SCOPE="control-parked:$record|$(fm_wake_signal_sig "$STATE/$task.status" || true)"
+  STALE_PARK_REASON="stale: $win (parked ${age}s ago by fm-control exit, agent $agent_state - rechecked on a long cadence not a wedge; relaunch it, or clean it up once its work has landed)"
+  [ "$age" -lt "$PAUSE_RESURFACE_SECS" ] && return 0
+  if [ "$(cat "$STATE/.paused-resurfaced-$key" 2>/dev/null || true)" = "$STALE_PARK_SCOPE" ] \
+    && [ "$(age_of "$STATE/.paused-resurfaced-$key")" -lt "$PAUSE_RESURFACE_SECS" ]; then
+    return 0
+  fi
+  return 2
+}
+
 # Surface a stale pane no classifier could resolve, so firstmate inspects it: it
 # may have finished through an interactive menu that wrote no status, be waiting on
 # a decision, or be wedged. pause_state_class deliberately answers `none` for a
@@ -3784,6 +3831,30 @@ EOF
     ewf="$STATE/.wedge-escalations-$key"
     pf="$STATE/.paused-$key"   # flag: this key's stale is using the bounded pause cadence
     prev=$(cat "$hf" 2>/dev/null || true)
+    # A control park is deliberate, not stale: while its record stands and the
+    # endpoint holds no agent, absorb this pane sighting (including the
+    # idle-with-open-work probe below) and surface only on the long park cadence.
+    control_parked_stale_bound "$w" "$task"; park_rc=$?
+    if [ "$park_rc" -eq 3 ]; then
+      # A live agent at the endpoint ignores the park record: drop the
+      # park-absorbed classification so the ordinary stale path re-arms.
+      rm -f "$sf" "$ssf" "$ewf" "$pf" "$STATE/.paused-rechecked-$key"
+    elif [ "$park_rc" -ne 1 ]; then
+      printf '%s' "$h" > "$hf"
+      echo 0 > "$cf"
+      printf '%s' "$h" > "$sf"
+      rm -f "$ssf" "$ewf" "$pf" "$STATE/.paused-rechecked-$key"
+      clear_wedge_deferral_tracking "$key"
+      if [ "$park_rc" -eq 2 ]; then
+        reason="$STALE_PARK_REASON"
+        fm_wake_append stale "$w" "$reason" || exit 1
+        printf '%s' "$STALE_PARK_SCOPE" > "$STATE/.paused-resurfaced-$key"
+        mark_surfaced "$STATE/$task.status"
+        wake "$reason"
+      fi
+      triage_log "absorbed stale (parked by fm-control exit, agent stopped): $w"
+      continue
+    fi
     # Busy match: a backend's native semantic state when available (herdr), else
     # the last 6 non-blank lines only (the TUI footer area, where every verified
     # harness renders its busy indicator) so busy-looking strings in displayed

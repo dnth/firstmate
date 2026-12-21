@@ -37,7 +37,8 @@
 #              the backend's recovery-grade classifier reports the agent gone.
 #              Already-stopped is success (idempotent). A stopped incarnation's
 #              busy generation is retired with it, sidecar and task-record line
-#              together.
+#              together. A successful stop also leaves the watcher's park record
+#              at state/<id>.control-parked (docs/agent-control.md).
 #   relaunch   Transactionally replace the running agent with a new one, in the
 #              SAME endpoint and SAME worktree, on the same or a newly chosen
 #              harness/model/effort - so switching harness is one ordinary use
@@ -614,6 +615,21 @@ retire_busy_incarnation() {
     die "could not retire task $ID's busy generation; retry 'fm-control.sh $ID exit' if the endpoint remains, or use 'fm-control.sh $ID relaunch' if it is gone (ships and scouts require --note or --note-file)"
   fi
   die "could not retire task $ID's busy generation"
+}
+
+# A stop this verb made is a park: state/<id>.control-parked tells the watcher
+# (bin/fm-watch.sh control_parked_stale_bound) that the stopped endpoint is
+# deliberate rather than stale, so its idle display is not re-alarmed. Only the
+# exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
+# teardown removes it with the task's other records.
+record_control_park() {  # <outcome>
+  local park="$STATE/$ID.control-parked" tmp
+  tmp=$(mktemp "$STATE/.$ID.control-parked.XXXXXX") || return 1
+  if printf 'parked_at=%s outcome=%s\n' "$(date +%s)" "$1" > "$tmp" && mv -f "$tmp" "$park"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
 }
 
 # do_exit: stop the running agent, preserving its worktree. Prints
@@ -1601,6 +1617,8 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit)
+    record_control_park "$result" \
+      || echo "fm-control: warning: $ID stopped, but its park record could not be written; the watcher may still alarm on its idle endpoint" >&2
     retire_busy_incarnation
     if fm_control_model_switch_supported "$HARNESS" "$KIND"; then reconcile_model_switch || true; fi
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"

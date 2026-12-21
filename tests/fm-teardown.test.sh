@@ -4387,6 +4387,20 @@ test_turnend_registry_cleanup_uses_persisted_owner() {
 
 test_turnend_registry_cleanup_uses_persisted_owner
 
+# A park record belongs to the task's volatile state and must not outlive a
+# teardown that removes the task's other records.
+test_teardown_removes_control_park_record() {
+  local case_dir
+  case_dir=$(make_case control-park-cleanup)
+  write_meta "$case_dir" local-only ship
+  printf 'parked_at=1 outcome=stopped\n' > "$case_dir/state/task-x1.control-parked"
+  run_teardown "$case_dir" --force >/dev/null || fail "teardown failed in control-park cleanup regression"
+  assert_absent "$case_dir/state/task-x1.control-parked" "teardown kept the task's control-park record"
+  pass "teardown removes the task's control-park record"
+}
+
+test_teardown_removes_control_park_record
+
 # The PR-poll sidecar cleanup that teardown shares with bin/fm-landing.sh lives
 # in bin/fm-pr-lib.sh; an ordinary task must still lose exactly its own sidecars
 # and still refuse (preserving the task) when one of them is not an ordinary file.

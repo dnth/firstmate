@@ -3635,6 +3635,7 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 rm -rf -- "$STATE/$ID.omp-doorbell-ready.requests" "$STATE/$ID.git-hooks" "$STATE/$ID.budget"
 status_retire_presentation_task "$STATE" "$ID" || exit 1
 rm -f "$STATE/$ID.turn-ended" \
+  "$STATE/$ID.control-parked" \
   "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.omp-ready" \
   "$STATE/$ID.omp-started" "$STATE/$ID.omp-doorbell-ready" \
   "$STATE/$ID.omp-doorbell-failed" \

@@ -6062,6 +6062,348 @@ test_echo_review_regressions() {
   test_echo_batch_config_window_and_disable
 }
 
+# --- control park: a worker stopped by fm-control exit stays quiet -----------
+# Leave the park record fm-control exit writes, and set the opt-in switch the
+# watcher's park bound needs (on) or leave it absent (off).
+park_fixture() {  # <dir> <on|off>
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$1/state/held-merge.control-parked"
+  [ "$2" = off ] || : > "$1/config/control-park-stale-bound"
+}
+
+# One stopped-worker fixture home behind test:fm-held-merge, with its status
+# line primed as already seen so the signal scan does not pre-empt the park
+# stale path.
+make_park_home() {  # <name> <status-line>
+  local name=$1 line=$2 dir state
+  dir=$(make_case "$name"); state="$dir/state"
+  mkdir -p "$dir/data" "$dir/config"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$dir/data/backlog.md"
+  printf 'window=test:fm-held-merge\nkind=ship\nharness=grok\nbackend=tmux\n' > "$state/held-merge.meta"
+  printf '%s\n' "$line" > "$state/held-merge.status"
+  printf '%s' "$(seen_sig "$state/held-merge.status")" > "$state/.seen-held-merge_status"
+  printf '%s\n' "$dir"
+}
+
+PARK_WATCH_PID=
+park_watch_launch() {  # <dir> <out> <capture> [current-command]
+  local dir=$1 out=$2 capture=$3 cmd=${4-${HOLD_PANE_COMMAND-zsh}}
+  PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW=test:fm-held-merge \
+    FM_FAKE_TMUX_CAPTURE="$capture" FM_FAKE_TMUX_CURRENT_COMMAND="$cmd" \
+    FM_FAKE_CREW_STATE='state: stopped · source: pane · bare shell' \
+    FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_HOME="$dir" FM_DATA_OVERRIDE="$dir/data" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_STATE_OVERRIDE="$dir/state" FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
+    FM_PAUSE_RESURFACE_SECS="${FM_HOLD_PAUSE_RESURFACE_SECS:-999}" FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" >> "$out" 2>&1 &
+  PARK_WATCH_PID=$!
+}
+
+# One sighting that must surface and exit the cycle.
+park_watch_surface() {  # <dir> <out> <capture> <pane-text>
+  local dir=$1 out=$2 capture=$3 text=$4
+  printf '%s\n' "$text" > "$capture"
+  park_watch_launch "$dir" "$out" "$capture"
+  wait_for_exit "$PARK_WATCH_PID" 100 || { reap "$PARK_WATCH_PID"; return 1; }
+  return 0
+}
+
+# <count> successive pane changes driven through ONE watcher, each given three
+# poll cycles: one to see the new hash, one to count it stable and classify, one
+# to prove the classification held. The watcher must stay in the loop throughout.
+park_watch_churn() {  # <dir> <out> <capture> <label> <count>
+  local dir=$1 out=$2 capture=$3 label=$4 count=$5 i=1 c state
+  state="$dir/state"
+  printf '%s 0\n' "$label" > "$capture"
+  park_watch_launch "$dir" "$out" "$capture"
+  while [ "$i" -le "$count" ]; do
+    printf '%s %s\n' "$label" "$i" > "$capture"
+    c=0
+    while [ "$c" -lt 3 ]; do
+      wait_poll_cycle "$state" "$PARK_WATCH_PID" 300 \
+        || { reap "$PARK_WATCH_PID"; return 1; }
+      c=$((c + 1))
+    done
+    i=$((i + 1))
+  done
+  reap "$PARK_WATCH_PID"
+  return 0
+}
+
+park_stale_wakes() {  # <state>
+  awk -F '\t' '$3 == "stale" && $4 == "test:fm-held-merge" { n++ } END { print n + 0 }' \
+    "$1/.wake-queue" 2>/dev/null || echo 0
+}
+
+# The park bound is opt-in through config/control-park-stale-bound. Without it a
+# park record changes nothing: the stopped worker's churn alarms on every new
+# hash on both stale branches, and in away mode each new hash is handed off as
+# before, all with the plain wording.
+test_control_park_bound_is_off_without_the_switch() {
+  local spec name rest line away dir state out capture round wakes
+  for spec in \
+    'park-off-worker-line|working: implementing the fix|' \
+    'park-off-delivery|done: PR https://example.invalid/pull/6 checks green|' \
+    'park-off-away|working: implementing the fix|afk'
+  do
+    name=${spec%%|*}; rest=${spec#*|}; line=${rest%%|*}; away=${rest#*|}
+    dir=$(make_park_home "$name" "$line") || fail "[$name] could not build a parked fixture"
+    state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+    park_fixture "$dir" off
+    [ "$away" != afk ] || date '+%s' > "$state/.afk"
+    round=1
+    while [ "$round" -le 2 ]; do
+      park_watch_surface "$dir" "$out" "$capture" "prompt clock $round" \
+        || fail "[$name] without the switch a parked worker stopped alarming on round $round"
+      wakes=$(park_stale_wakes "$state")
+      [ "$wakes" -eq 1 ] || fail "[$name] round $round produced $wakes wakes instead of one"
+      grep -q 'by fm-control exit' "$state/.wake-queue" \
+        && fail "[$name] without the switch the wake used park wording: $(cat "$state/.wake-queue")"
+      ack_stopped_cycle "$state" || fail "[$name] could not acknowledge round $round"
+      round=$((round + 1))
+    done
+    grep -q 'parked by fm-control exit' "$state/.watch-triage.log" 2>/dev/null \
+      && fail "[$name] without the switch the triage log recorded a park absorb"
+  done
+  pass "without config/control-park-stale-bound a parked worker alarms on every new hash as before"
+}
+
+# A worker firstmate stopped with fm-control exit sits at a shell whose prompt
+# can still churn, and its last line is whatever the worker wrote before the
+# stop. The park record that exit leaves makes that deliberate stop quiet on
+# both stale branches, then re-surfaces it once when the park outlives the long
+# cadence; the same fixtures without the record keep alarming on every new hash.
+test_control_parked_worker_churn_stays_quiet() {
+  local spec name line dir state out capture park wakes
+  for spec in \
+    'parked-worker-line|working: implementing the fix' \
+    'parked-delivery|done: PR https://example.invalid/pull/3 checks green'
+  do
+    name=${spec%%|*}; line=${spec#*|}
+    dir=$(make_park_home "$name" "$line") || fail "[$name] could not build a parked fixture"
+    state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+    park="$state/held-merge.control-parked"
+    park_fixture "$dir" on
+
+    park_watch_churn "$dir" "$out" "$capture" 'prompt clock' 2 \
+      || fail "[$name] watcher exited on the idle display of a parked worker: $(cat "$out")"
+    wakes=$(park_stale_wakes "$state")
+    [ "$wakes" -eq 0 ] || fail "[$name] a parked worker alarmed $wakes time(s)"
+
+    set_mtime "$(( $(date +%s) - 5000 ))" "$park"
+    park_watch_surface "$dir" "$out" "$capture" 'prompt clock, much later' \
+      || fail "[$name] a park past the recheck cadence did not re-surface"
+    [ "$(park_stale_wakes "$state")" -eq 1 ] || fail "[$name] the park recheck did not queue exactly one wake"
+    grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
+      || fail "[$name] the park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
+    ack_stopped_cycle "$state" || fail "[$name] could not acknowledge the park recheck"
+
+    park_watch_churn "$dir" "$out" "$capture" 'prompt clock again' 2 \
+      || fail "[$name] watcher exited on churn after the park recheck: $(cat "$out")"
+    wakes=$(park_stale_wakes "$state")
+    [ "$wakes" -eq 0 ] || fail "[$name] churn after the park recheck alarmed $wakes time(s)"
+  done
+  pass "a worker parked by fm-control exit stays quiet through display churn and rechecks once per cadence"
+}
+
+# A park absorbed on a pane that then never redraws must still resurface on the
+# park's long cadence: the forgotten park cannot go quiet for good just because
+# its shell prompt stopped changing.
+test_control_parked_quiet_pane_still_rechecks() {
+  local dir state out capture park
+  dir=$(make_park_home parked-quiet 'done: PR https://example.invalid/pull/4 checks green') \
+    || fail "could not build a parked fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  park="$state/held-merge.control-parked"
+  park_fixture "$dir" on
+
+  park_watch_churn "$dir" "$out" "$capture" 'quiet prompt' 1 \
+    || fail "watcher exited on the first sight of a parked worker: $(cat "$out")"
+  [ "$(park_stale_wakes "$state")" -eq 0 ] || fail "a fresh park alarmed"
+
+  set_mtime "$(( $(date +%s) - 5000 ))" "$park"
+  park_watch_surface "$dir" "$out" "$capture" 'quiet prompt 1' \
+    || fail "a park past the recheck cadence on an unchanged pane never re-surfaced"
+  [ "$(park_stale_wakes "$state")" -eq 1 ] || fail "the quiet park recheck did not queue exactly one wake"
+  grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
+    || fail "the quiet park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
+  pass "a parked worker whose pane never redraws still rechecks on the park cadence"
+}
+
+# While .afk exists the daemon owns stale triage, but a control park is still
+# bounded before that handoff: a stopped worker's churning prompt queues nothing.
+test_control_parked_churn_stays_quiet_in_away_mode() {
+  local dir state out capture
+  dir=$(make_park_home parked-afk 'working: implementing the fix') \
+    || fail "could not build a parked fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  park_fixture "$dir" on
+  date '+%s' > "$state/.afk"
+
+  park_watch_churn "$dir" "$out" "$capture" 'prompt clock' 2 \
+    || fail "watcher handed a parked worker's churn to the away daemon: $(cat "$out")"
+  [ "$(park_stale_wakes "$state")" -eq 0 ] || fail "a parked worker queued stale wakes in away mode"
+  pass "a worker parked by fm-control exit stays quiet through churn while .afk exists"
+}
+
+# A park first absorbed while .afk exists keeps its long-cadence recheck on a
+# pane that never redraws, both while the away record stands and after it goes.
+park_away_quiet_recheck() {  # <name> <keep-afk: 0|1>
+  local name=$1 keep_afk=$2 dir state out capture park
+  dir=$(make_park_home "$name" 'done: PR https://example.invalid/pull/5 checks green') \
+    || fail "[$name] could not build a parked fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  park="$state/held-merge.control-parked"
+  park_fixture "$dir" on
+  date '+%s' > "$state/.afk"
+
+  park_watch_churn "$dir" "$out" "$capture" 'quiet prompt' 1 \
+    || fail "[$name] watcher exited on the first sight of a parked worker in away mode: $(cat "$out")"
+  [ "$(park_stale_wakes "$state")" -eq 0 ] || fail "[$name] a fresh park alarmed in away mode"
+
+  [ "$keep_afk" -eq 1 ] || rm -f "$state/.afk"
+  set_mtime "$(( $(date +%s) - 5000 ))" "$park"
+  park_watch_surface "$dir" "$out" "$capture" 'quiet prompt 1' \
+    || fail "[$name] a park past the recheck cadence on an unchanged pane never re-surfaced"
+  [ "$(park_stale_wakes "$state")" -eq 1 ] || fail "[$name] the quiet park recheck did not queue exactly one wake"
+  grep -q 'parked .* by fm-control exit' "$state/.wake-queue" \
+    || fail "[$name] the quiet park recheck did not say the worker was parked: $(cat "$state/.wake-queue")"
+}
+
+test_control_parked_quiet_pane_rechecks_in_away_mode() {
+  park_away_quiet_recheck parked-afk-quiet 1
+  pass "a park absorbed in away mode on a pane that never redraws still rechecks on the park cadence"
+}
+
+test_control_parked_quiet_pane_rechecks_after_away_mode() {
+  park_away_quiet_recheck parked-afk-back 0
+  pass "a park absorbed in away mode still rechecks on an unchanged pane after .afk is removed"
+}
+
+# While .afk exists an unchanged parked pane whose endpoint cannot be classified
+# as dead or missing must not escalate as a wedge.
+test_control_parked_unreadable_endpoint_never_escalates_in_away_mode() {
+  local dir state out capture c=0
+  dir=$(make_park_home parked-afk-unreadable 'done: PR https://example.invalid/pull/7 checks green') \
+    || fail "could not build a parked fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  park_fixture "$dir" on
+  date '+%s' > "$state/.afk"
+
+  park_watch_churn "$dir" "$out" "$capture" 'quiet prompt' 1 \
+    || fail "watcher exited on the first sight of a parked worker in away mode: $(cat "$out")"
+  [ "$(park_stale_wakes "$state")" -eq 0 ] || fail "a fresh park alarmed in away mode"
+
+  printf '%s\n' 'quiet prompt 1' > "$capture"
+  park_watch_launch "$dir" "$out" "$capture" ""
+  while [ "$c" -lt 6 ]; do
+    wait_poll_cycle "$state" "$PARK_WATCH_PID" 300 \
+      || { reap "$PARK_WATCH_PID"; fail "watcher left the loop for an unreadable parked endpoint in away mode: $(cat "$out")"; }
+    c=$((c + 1))
+  done
+  reap "$PARK_WATCH_PID"
+  [ "$(park_stale_wakes "$state")" -eq 0 ] \
+    || fail "an unreadable parked endpoint queued a stale wake in away mode: $(cat "$state/.wake-queue")"
+  pass "an unchanged parked pane whose endpoint reads unreadable never escalates while .afk exists"
+}
+
+# Negative: once an agent is live again at the recorded endpoint, the park record
+# does not silence it and the ordinary stale path still alarms.
+test_control_parked_live_agent_alarms_normally() {
+  local dir state out capture wakes
+  dir=$(make_park_home parked-live-agent 'working: implementing the fix') \
+    || fail "could not build a parked fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  park_fixture "$dir" on
+  printf '%s\n' 'idle live worker' > "$capture"
+  park_watch_launch "$dir" "$out" "$capture" grok
+  wait_for_exit "$PARK_WATCH_PID" 100 \
+    || fail "a parked endpoint whose agent is live again did not alarm"
+  wakes=$(park_stale_wakes "$state")
+  [ "$wakes" -eq 1 ] || fail "a live agent at a parked endpoint produced $wakes wakes instead of one"
+  grep -q 'by fm-control exit' "$state/.wake-queue" \
+    && fail "a live agent at a parked endpoint used park wording: $(cat "$state/.wake-queue")"
+
+  # The same endpoint after the watcher first absorbed it as parked: the park
+  # record still stands, the agent is live again on the same stable pane, and
+  # the stale path must re-arm rather than stay silenced by the park absorb.
+  dir=$(make_park_home parked-live-after-absorb 'working: implementing the fix') \
+    || fail "could not build a parked fixture for the live-again case"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  park_fixture "$dir" on
+  park_watch_churn "$dir" "$out" "$capture" 'idle pane' 1 \
+    || fail "watcher exited while absorbing a freshly parked endpoint"
+  [ "$(park_stale_wakes "$state")" -eq 0 ] || fail "a fresh park alarmed before the agent returned"
+  park_watch_launch "$dir" "$out" "$capture" grok
+  wait_for_exit "$PARK_WATCH_PID" 100 \
+    || fail "a live agent on a parked endpoint the watcher had absorbed never re-alarmed"
+  wakes=$(park_stale_wakes "$state")
+  [ "$wakes" -eq 1 ] || fail "a live agent after park absorb produced $wakes wakes instead of one"
+  grep -q 'by fm-control exit' "$state/.wake-queue" \
+    && fail "a live agent after park absorb used park wording: $(cat "$state/.wake-queue")"
+  pass "a live agent at a parked endpoint alarms normally instead of being absorbed"
+}
+
+# Fork-specific: the completion-boundary idle-with-open-work probe runs before
+# the pane-stable stale path, so a parked endpoint whose board row is still In
+# flight must also be absorbed there.
+test_control_parked_idle_with_open_work_stays_quiet() {
+  local dir state data fakebin out capture window statusf sig pid rounds probe
+  dir=$(make_case control-parked-idle-open-work)
+  state="$dir/state"; fakebin="$dir/fakebin"; data="$dir/data"
+  out="$dir/watch.out"; capture="$dir/pane.txt"
+  window="test:fm-parked"
+  printf 'idle parked pane\n' > "$capture"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\nmode=direct-PR\n' "$window" > "$state/parked.meta"
+  statusf="$state/parked.status"
+  printf 'working: mid-implementation\n' > "$statusf"
+  write_backlog "$data" parked
+  set_mtime "$(( $(date +%s) - 3600 ))" "$statusf"
+  set_mtime "$(( $(date +%s) - 3600 ))" "$state/parked.meta"
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-parked_status"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$state/parked.control-parked"
+  : > "$dir/config/control-park-stale-bound"
+  probe=$(idle_probe_marker "$state" "$window" parked)
+
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
+    FM_FAKE_TMUX_CURRENT_COMMAND=zsh \
+    FM_FAKE_CREW_STATE='state: unknown · source: none · idle pane' \
+    FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
+    FM_IDLE_OPEN_WORK_SECS=60 FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" &
+  pid=$!
+  rounds=0
+  while [ "$rounds" -lt 3 ]; do
+    wait_poll_cycle "$state" "$pid" 300 \
+      || { reap "$pid"; fail "a parked endpoint with an in-flight board row raised a wake: $(cat "$out")"; }
+    rounds=$((rounds + 1))
+  done
+  reap "$pid"
+  [ ! -s "$state/.wake-queue" ] || fail "a parked endpoint with an in-flight board row queued a wake: $(cat "$state/.wake-queue")"
+  [ ! -e "$probe" ] || fail "the idle-with-open-work probe ran while the endpoint was parked"
+  [ -s "$state/.watch-triage.log" ] || fail "the parked absorb wrote no triage evidence"
+
+  # The same fixture without the park record proves the probe was armed: the
+  # quietness came from the park, not from an inert idle-open-work probe.
+  rm -f "$state/parked.control-parked"
+  : > "$out"
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
+    FM_FAKE_TMUX_CURRENT_COMMAND=zsh \
+    FM_FAKE_CREW_STATE='state: unknown · source: none · idle pane' \
+    FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
+    FM_IDLE_OPEN_WORK_SECS=60 FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" &
+  pid=$!
+  wait_for_exit "$pid" 100 \
+    || fail "without the park record the in-flight row did not raise idle-with-open-work"
+  grep -F 'idle-with-open-work' "$out" >/dev/null \
+    || fail "the unparked escalation did not name idle-with-open-work: $(cat "$out")"
+  pass "a parked endpoint whose board row is still In flight raises no idle-with-open-work stale"
+}
+
 # CI's stock macOS Bash lane sets FM_TEST_ONLY to run just the bash-3.2
 # churn-deferral regression. The rest of this file is not a 3.2 snapshot suite.
 # FM_TEST_ONLY feeds the single-test selector below.
@@ -6302,3 +6644,12 @@ test_idle_open_work_queued_row_is_not_probed
 test_idle_open_work_recent_status_is_not_probed
 test_idle_open_work_paused_and_terminal_skip_the_probe
 test_idle_open_work_provably_working_is_absorbed
+test_control_park_bound_is_off_without_the_switch
+test_control_parked_worker_churn_stays_quiet
+test_control_parked_quiet_pane_still_rechecks
+test_control_parked_churn_stays_quiet_in_away_mode
+test_control_parked_quiet_pane_rechecks_in_away_mode
+test_control_parked_quiet_pane_rechecks_after_away_mode
+test_control_parked_unreadable_endpoint_never_escalates_in_away_mode
+test_control_parked_live_agent_alarms_normally
+test_control_parked_idle_with_open_work_stays_quiet

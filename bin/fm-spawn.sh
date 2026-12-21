@@ -5228,6 +5228,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: could not retire task $ID's busy generation before relaunch" >&2
     exit 1
   }
+  # A replacement agent ends any fm-control exit park, so its own later death
+  # is reported rather than absorbed as that earlier deliberate stop.
+  rm -f "$STATE/$ID.control-parked"
 fi
 # Agent-trailer strip (bin/fm-git-strip-ai-trailers.sh owns the identities and
 # the layering): every ship and scout commits through state/<id>.git-hooks,
