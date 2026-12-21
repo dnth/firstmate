@@ -240,6 +240,7 @@ Claude and Grok use the slash form shown here, Codex uses the same names with `$
 | `/bearings`        | Generate a concise four-section chat digest from bounded local fleet and registered-secondmate state; use `/bearings file` to also replace today's dated report in `data/`, and add `include PRs` when live PR enrichment is wanted |
 | `/bro`             | Restate the last message in plain human language, with no jargon |
 | `/cleanup`         | Run an on-demand, report-first review of finished work, leftover resources, and reclaimable disk space; use [`/cleanup sweep`](.agents/skills/cleanup/SKILL.md#sweep-mode) for a quick pooled-copy report followed by one approved clean-tier pass, never forcing |
+| `/patch-review`    | Review one project's last 7 days of merged main, rank the patched-over hotspots, and propose structural fixes as before/after SVG diagrams with one button set for which proposals to ship; weekly when configured |
 | `/implicit-state-audit` | Audit a project module's implicit state machines with a Fable-only read-only scout, then review ranked before/after fixes visually |
 | `/test-audit` | Sample a project's test value, review mutation-proven pruning batches visually, and ship only captain-picked batches; subsystem campaigns require an explicit request |
 | `/updatefirstmate` | Self-update firstmate and its secondmates with fast-forward-only pulls, persist-gated restarts for every live home left on the target commit, and fallback nudges when replacement cannot be proven, then safely refresh an installed machine-wide `omp` |

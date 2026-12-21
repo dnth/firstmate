@@ -138,6 +138,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-check-register.sh`   | Bind an intentional custom watcher check to its current bytes                       |
 | `fm-check-unregister.sh` | Retire a custom watcher check and its trust binding by validated task id            |
 | `fm-check-lib.sh`        | Validate custom-check registrations and prepare private execution snapshots          |
+| `fm-patch-review-reminder.sh` | Arm, run, and acknowledge the weekly patch-review reminder custom check from `config/patch-review-reminder` |
 | `fm-pr-lib.sh`           | Own canonical task and PR validation plus private atomic PR-poll publication and identity-bound retirement |
 | `fm-pr-poll.sh`          | Poll for PR and MR outcomes using validated sidecar data |
 | `fm-pr-check.sh`         | Arm a [merge poll that stays registered across template updates](../bin/fm-pr-lib.sh) and atomically record validated PR-path metadata, including the review-manifest and PR-body gate; refuses a GitHub draft and a direct-PR head that exists only in the worker copy |

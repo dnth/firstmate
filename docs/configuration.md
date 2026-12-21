@@ -1568,6 +1568,26 @@ The published `lavish-axi poll` clears feedback destructively before returning i
 Never describe this path as at-least-once, no-loss, or lossless.
 `docs/verification/process-event-sources.md` holds the measurements and `.agents/skills/process-event-sources/SKILL.md` owns the handling procedure.
 
+## Patch review reminder (config/patch-review-reminder, data/patch-review/)
+
+`config/patch-review-reminder` is an optional local, gitignored file under the effective home's `config/` directory (`FM_CONFIG_OVERRIDE` overrides the directory for tests) that opts the home into the weekly patch-pattern review.
+Each non-empty, non-comment line is one directive: `weekday <monday..sunday>` or `project <name>`.
+
+- `weekday` accepts a full day name or its three-letter abbreviation, case-insensitively; it defaults to `monday` when omitted, and two conflicting weekday lines are invalid.
+- `project` is repeatable and names the project a reminder run covers; duplicates are ignored, a name containing `|`, a tab, or a carriage return is invalid, and at least one project is required for any weekly run.
+- An absent file, or one with no `project` line, runs nothing and prints nothing.
+
+`bin/fm-patch-review-reminder.sh install` writes `state/patch-review-reminder.check.sh` as a single-link mode-0700 shim that forwards to the script, then binds its bytes through `bin/fm-check-register.sh` as custom check `patch-review-reminder`, the same arming pattern as the backlog-sweep reminder.
+`bin/fm-patch-review-reminder.sh check` queues `patch-review:<YYYY-Www>` in `state/patch-review-reminder.pending` on the first check at or after 09:00 on the configured weekday in `Asia/Kuala_Lumpur` (`FM_PATCH_REVIEW_REMINDER_TZ` overrides the zone), once per ISO week, and prints one reminder line naming every configured project while pending is non-empty.
+A malformed line, a bad weekday, a conflicting weekday, a symlinked or unreadable config, or any other invalid directive queues one `config-error:<sha12>` key and prints one deduplicated error line instead of a weekly reminder.
+`state/patch-review-reminder.check.sh --ack` after relaying moves pending keys to `state/patch-review-reminder.seen` and empties pending.
+Retire an armed reminder with `bin/fm-check-unregister.sh patch-review-reminder` rather than hand-removing its files.
+
+`data/patch-review/ledger.md` is the home-local decided-proposals ledger.
+Each line is `- <YYYY-MM-DD> | <project> | <proposal title> | <taken|skipped> | <task-id or ->`, and the ledger is carried into the next scout brief so decided proposals are skipped.
+Each review keeps its report and diagram artifacts in `data/patch-review/<YYYY-MM-DD>-<project-slug>/`.
+The `patch-review` skill owns the review procedure, the scout brief template, the report and diagram layout, and the Discord presentation and decision flow.
+
 ## Environment variables
 
 Runtime tuning via environment variables (defaults shown):

@@ -165,6 +165,7 @@ When the captain invokes `/reflect`, load the `reflect` skill for post-run syste
 When the captain invokes `/cleanup`, load the `cleanup` skill for a report-first review of finished work, leftover resources, and reclaimable disk space, or `/cleanup sweep` for its quick clean-tier copy sweep; it removes only what the captain names.
 When the captain invokes `/implicit-state-audit`, load `implicit-state-audit` for a read-only module audit and visual review of concrete fixes.
 When the captain invokes `/test-audit`, load `test-audit` for a sample-first test audit, captain-picked pruning batches, or an explicitly requested subsystem campaign.
+When the captain invokes `/patch-review` or asks to review repeated patches, load `patch-review` for the read-only project review, its before/after proposal diagrams, and the weekly reminder wake it owns.
 
 ## 7. Task lifecycle
 

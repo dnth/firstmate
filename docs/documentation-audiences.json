@@ -215,6 +215,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/patch-review/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/process-event-sources/SKILL.md",
       "audience": "agent-runtime"
     },

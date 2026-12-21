@@ -42,3 +42,4 @@ These skills run only when the captain invokes them; this index records their lo
 - `cleanup` - load when the captain invokes `/cleanup` or `/cleanup sweep`, or asks to list or clean up finished scouts, merged or done work, stale working copies (including remote second-mate pool copies), leftover resources, or disk space.
 - `implicit-state-audit` - load when the captain invokes `/implicit-state-audit` to audit a project module's implicit state machines.
 - `test-audit` - load when the captain invokes `/test-audit` for a project test audit, selected pruning batches, or an explicit subsystem campaign.
+- `patch-review` - load when the captain invokes `/patch-review` or asks to review repeated patches, or on a `patch-review` weekly reminder check wake.
