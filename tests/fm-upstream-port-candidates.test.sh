@@ -7,7 +7,8 @@
 #       whose subject only embeds an area word inside a longer word;
 #   (b) already-ported commits are excluded by an upstream SHA marker of 7, 8,
 #       12, or 40 hex characters (including a `git cherry-pick -x` trailer) and
-#       by normalized subject, while a SHA prefix buried inside a longer hex
+#       by normalized fork-only subject (a subject repeating inherited pre-fork
+#       history stays a candidate), while a SHA prefix buried inside a longer hex
 #       string does not hide its commit;
 #   (c) candidates are ranked deterministically: multi-area source+test above
 #       multi-area source above single-area source+test above source-only above
@@ -45,6 +46,7 @@ build_fixture() {
   fm_git_init_commit "$REPO"
   git -C "$REPO" branch -M main
   git -C "$REPO" remote add upstream https://github.com/example/upstream.git
+  commit_on main "fix(watcher): fix flaky test" tests/fm-watch-old.test.sh >/dev/null
   git -C "$REPO" checkout -q -b upstream-main
   U_MULTI=$(commit_on upstream-main "fix: cover herdr and agy worker paths (#7004)" \
     bin/backends/herdr.sh bin/fm-agy-state.sh tests/fm-herdr.test.sh)
@@ -62,6 +64,7 @@ build_fixture() {
   U_MARKER_FULL=$(commit_on upstream-main "fix: cherry-picked marker target (#7009)" bin/fm-watch.sh)
   U_MARKER_7=$(commit_on upstream-main "fix: seven-char marker target (#7010)" bin/fm-watch.sh)
   U_MARKER_12=$(commit_on upstream-main "fix: twelve-char marker target (#7011)" bin/fm-watch.sh)
+  U_FLAKY=$(commit_on upstream-main "fix(watcher): fix flaky test (#7014)" tests/fm-watch-flaky.test.sh)
   U_DECOY=$(commit_on upstream-main "fix: buried prefix stays a candidate (#7012)" \
     bin/fm-quota-probe.sh bin/fm-runpod-pool.sh)
   git -C "$REPO" update-ref refs/remotes/upstream/main "$U_DECOY"
@@ -81,12 +84,12 @@ test_filter_rank_and_ported_exclusion() {
   out=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "candidate script failed"
   printf '%s' "$out" | jq -e '.schema == "fm-upstream-port-candidates.v1"' >/dev/null \
     || fail "output did not name the expected schema"
-  printf '%s' "$out" | jq -e '.examined == 12' >/dev/null \
+  printf '%s' "$out" | jq -e '.examined == 13' >/dev/null \
     || fail "examined count did not cover all upstream commits: $(printf '%s' "$out" | jq .examined)"
   printf '%s' "$out" | jq -e '.excluded.already_ported == 5 and .excluded.already_shown == 0 and .excluded.off_area == 2' >/dev/null \
     || fail "excluded counts were wrong: $(printf '%s' "$out" | jq .excluded)"
-  printf '%s' "$out" | jq -e '.total == 5 and (.candidates | length) == 5' >/dev/null \
-    || fail "expected five candidates: $(printf '%s' "$out" | jq .candidates)"
+  printf '%s' "$out" | jq -e '.total == 6 and (.candidates | length) == 6' >/dev/null \
+    || fail "expected six candidates: $(printf '%s' "$out" | jq .candidates)"
 
   printf '%s' "$out" | jq -e --arg sha "$U_MULTI" '
     .candidates[0].sha == $sha and
@@ -108,9 +111,13 @@ test_filter_rank_and_ported_exclusion() {
     .candidates[3].sha == $sha and .candidates[3].rank == 4 and
     .candidates[3].score == 6 and .candidates[3].areas == ["watcher"]
   ' >/dev/null || fail "source-only commit did not rank fourth: $(printf '%s' "$out" | jq .candidates)"
-  printf '%s' "$out" | jq -e --arg sha "$U_DISCORD_DOC" '
+  printf '%s' "$out" | jq -e --arg sha "$U_FLAKY" '
     .candidates[4].sha == $sha and .candidates[4].rank == 5 and
-    .candidates[4].score == 2 and .candidates[4].areas == ["ext-bridge-discord"]
+    .candidates[4].score == 3 and .candidates[4].areas == ["watcher"]
+  ' >/dev/null || fail "test-only commit whose subject repeats inherited pre-fork history did not rank fifth: $(printf '%s' "$out" | jq .candidates)"
+  printf '%s' "$out" | jq -e --arg sha "$U_DISCORD_DOC" '
+    .candidates[5].sha == $sha and .candidates[5].rank == 6 and
+    .candidates[5].score == 2 and .candidates[5].areas == ["ext-bridge-discord"]
   ' >/dev/null || fail "doc-only matching commit did not rank last: $(printf '%s' "$out" | jq .candidates)"
 
   printf '%s' "$out" | jq -e --arg off "$U_OFF" --arg embedded "$U_OFF_EMBEDDED" --arg marker "$U_MARKER" --arg subject "$U_SUBJECT" \
@@ -147,9 +154,9 @@ test_record_keeps_unpresented_candidates() {
   added=$(commit_on upstream-main "fix(herdr): new after digest (#7008)" bin/backends/herdr.sh)
   git -C "$REPO" update-ref refs/remotes/upstream/main "$added"
   second=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "next-week run failed"
-  printf '%s' "$second" | jq -e --arg watch "$U_WATCH" --arg doc "$U_DISCORD_DOC" --arg added "$added" '
-    .excluded.already_shown == 3 and .total == 3 and
-    ([.candidates[].sha] | sort) == ([$watch, $doc, $added] | sort)
+  printf '%s' "$second" | jq -e --arg watch "$U_WATCH" --arg flaky "$U_FLAKY" --arg doc "$U_DISCORD_DOC" --arg added "$added" '
+    .excluded.already_shown == 3 and .total == 4 and
+    ([.candidates[].sha] | sort) == ([$watch, $flaky, $doc, $added] | sort)
   ' >/dev/null || fail "unpresented candidates did not return beside the new commit: $(printf '%s' "$second" | jq '{excluded, candidates: [.candidates[].subject]}')"
   pass "--record stores only presented candidates and the fourth-ranked one returns in the next digest"
 }

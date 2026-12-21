@@ -26,7 +26,7 @@ The upstream remote is `upstream`.
 Before writing code, prove the change is absent from the fork:
 
 - Grep the fork for its behavior and markers - flags, strings, filenames, or the observable behavior - not only its upstream PR number.
-- Check the fork log for an earlier port, including the candidate script's marker and normalized-subject matches and a hand check with `git log main --grep=<upstream-sha-prefix>`.
+- Check the fork log for an earlier port, including the candidate script's marker and normalized-subject matches against fork-only commits (`main ^upstream/main`) and a hand check with `git log main --grep=<upstream-sha-prefix>`.
   A marker is the upstream full SHA or any abbreviation of 7 or more hex characters, bounded by non-hex characters, so cite the upstream SHA that way in a port's commit message.
 
 If an equivalent change already exists, stop and report it with the evidence instead of duplicating it.
