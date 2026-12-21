@@ -57,10 +57,12 @@ Run this survey both on demand - when the captain invokes `/upstream-port`, asks
    - With the local Communication Officer bridge enabled (`config/ext-bridge`), load `ext-respond` and follow its decision-button and thread procedure: on the weekly wake open or reuse the captain's Firstmate thread with `bin/fm-ext-open.sh` keyed `upstream-port-reminder`, on demand reply in the captain's request thread, and post the choice through `bin/fm-ext-ask.sh` with one `--option` per candidate, marking the top-value candidate `--recommended`.
    - Without the bridge, report the same top three in chat and ask the captain which to port.
    - File any board hold the decision needs through `captain-hold-lifecycle`.
-5. After the post or report, record each newly presented candidate with `bin/fm-upstream-port-candidates.sh --record <sha>` (one per SHA; an already recorded SHA is not duplicated).
+5. After the post or report, record each presented candidate and each candidate dropped as already present with `bin/fm-upstream-port-candidates.sh --record <sha>` (one per SHA; an already recorded SHA is skipped, with or without `--include-seen`).
+   - Record a candidate dropped as already present only with its presence evidence cited in the post or report, so it leaves later digests on that evidence.
+   - Do not record a candidate dropped only for low value; it stays eligible so a later change in this fork's needs can surface it.
    - On the weekly reminder wake, acknowledge it with `state/upstream-port-reminder.check.sh --ack` so the week settles.
    - On an on-demand run, leave the reminder's pending state untouched.
-   - Candidates left unpresented stay unrecorded, so a candidate ranked fourth or lower returns in a later digest.
+   - Other unpresented candidates stay unrecorded, so a candidate ranked fourth or lower returns in a later digest.
 
 ## Map hunks onto the fork
 

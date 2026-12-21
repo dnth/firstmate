@@ -43,9 +43,10 @@
 # them as already_shown.
 # --record <sha> (repeatable) appends each presented candidate's full SHA to
 # state/upstream-port-candidates.last-digest (mode 0600) after the printed
-# digest is computed.  Each SHA must name a candidate of this run; any other
-# value fails before writing.  A SHA already in the record is not appended
-# again.  Candidates never recorded stay in later digests.
+# digest is computed.  A SHA already in the record is skipped, with or
+# without --include-seen; any other SHA must name a candidate of this run, and
+# any other value fails before writing.  Candidates never recorded stay in
+# later digests.
 # --presence <sha> prints one JSON document (schema
 # fm-upstream-port-presence.v1) for an upstream commit instead of the digest:
 # the SHA and normalized-subject marker verdicts, every touched file with
@@ -521,8 +522,8 @@ if [ "${#RECORD_ARGS[@]}" -gt 0 ]; then
   for arg in "${RECORD_ARGS[@]}"; do
     sha=$(git -C "$REPO" rev-parse --verify --quiet "${arg}^{commit}") \
       || die "record ref '$arg' is unavailable"
-    [ -n "${is_candidate[$sha]:-}" ] || die "record ref '$arg' is not a candidate of this digest"
     [ -z "${shown[$sha]:-}" ] || continue
+    [ -n "${is_candidate[$sha]:-}" ] || die "record ref '$arg' is not a candidate of this digest"
     duplicate=0
     for existing in "${record_shas[@]}"; do
       if [ "$existing" = "$sha" ]; then

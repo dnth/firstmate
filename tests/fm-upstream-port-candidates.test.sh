@@ -19,7 +19,9 @@
 #       newer upstream commit;
 #   (e) an unavailable ref fails loudly;
 #   (f) --include-seen returns previously recorded candidates and marks them,
-#       and --record does not duplicate already recorded SHAs;
+#       --record skips already recorded SHAs with or without --include-seen,
+#       a recorded unpresented candidate (judged present) leaves later
+#       digests, and an unrecorded one (judged low value) stays;
 #   (g) --presence reports marker verdicts, fork file existence, and fork
 #       matches for added flags, uppercase identifiers, and function names,
 #       and refuses a non-upstream ref or a combination with --record.
@@ -239,6 +241,18 @@ EOF
   after=$(cat "$record")
   expected=$(printf '%s\n%s' "$before" "$U_TOKEN")
   assert_equals "$expected" "$after" "re-recording a seen candidate duplicated or dropped digest record lines"
+
+  before=$(cat "$record")
+  "$SCRIPT" --repo "$REPO" --state-dir "$state" \
+    --record "$U_DECOY" --record "$U_WATCH" >/dev/null \
+    || fail "recording a seen candidate beside a new one without --include-seen failed"
+  expected=$(printf '%s\n%s' "$before" "$U_WATCH")
+  assert_equals "$expected" "$(cat "$record")" "a plain --record of a seen SHA rejected or duplicated the record"
+  out=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "digest after recording a present candidate failed"
+  printf '%s' "$out" | jq -e --arg watch "$U_WATCH" --arg flaky "$U_FLAKY" '
+    ([.candidates[].sha] | index($watch) == null) and
+    ([.candidates[].sha] | index($flaky) != null)
+  ' >/dev/null || fail "a recorded present candidate returned or an unrecorded low-value one vanished: $(printf '%s' "$out" | jq '[.candidates[].sha]')"
 
   out=$("$SCRIPT" --repo "$REPO" --presence "$U_TOKEN") || fail "presence report failed"
   printf '%s' "$out" | jq -e --arg sha "$U_TOKEN" '
