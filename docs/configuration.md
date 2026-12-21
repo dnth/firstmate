@@ -312,7 +312,7 @@ A remote second mate, such as the Mac home, opts in by creating `<its FM_HOME>/c
 Create it on that host under the remote account, for example `ssh <alias> 'mkdir -p <remote-home>/config && : > <remote-home>/config/treehouse-sweep-clean'`.
 On a remote second mate, run the approved pass through the existing transport on the host that owns the pool: `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --apply-clean --captain-approved`.
 Classification, measurements, the stop marker, and every refusal then run against that remote home's own pool, state, and config.
-Each remote job removes at most one clean slot within the default 360-second remote job timeout and exits 4 while clean slots remain, so the caller repeats the same approved command once per slot.
+Each remote job removes at most one clean slot under the default 360-second remote job timeout and exits 4 while clean slots remain, so the caller repeats the same approved command once per slot.
 A remote job skips a clean slot larger than 8 GiB, reporting it as too large for a remote pass to remove manually.
 The remote job worker runs one job at a time, so a remote `--stop` cannot interrupt a running remote job; it stops the next apply job in that home before it removes anything.
 `bin/fm-treehouse-sweep.sh`'s header and `--help` own the exact flags, tier classification, and refusal cases.

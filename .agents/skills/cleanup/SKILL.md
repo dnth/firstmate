@@ -73,7 +73,7 @@ This section is the single owner of the local and remote slot-clearing procedure
 - Measure remote clean rows on the remote host before approval: `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --measure <path>`, repeating `--measure <path>` for every named path and never measuring a local copy of a remote path.
 - Remote clean slots follow the clean-tier procedure on the host that owns the pool: report them first, the captain approves that pass wholesale, and the pass runs through `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --apply-clean --captain-approved`.
   The pass executes on the remote host against that remote home's own pool, opt-in flag, stop marker, and measurements.
-  Each remote job removes at most one clean slot, so a pass never holds that home's remote job queue longer than an ordinary job.
+  Each remote job removes at most one clean slot under the ordinary remote job timeout, so other remote commands to that home wait for one slot at a time.
   Exit 4 means one slot was removed and clean slots remain: repeat the same approved command, one remote job per slot, until it exits 0 (nothing left for this route), 3 (stopped), or any refusal or failure.
   A remote job skips a clean slot larger than 8 GiB or with an unmeasurable size and lists it as too large for a remote pass, remove manually; report those paths to the captain and never retry them through this route.
   It refuses unless the remote home has its own `config/treehouse-sweep-clean` flag and the invocation carries the per-pass `--captain-approved`, and it prints before and after existence and size measurements for every slot it removes.

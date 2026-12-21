@@ -84,8 +84,8 @@
 # before it removes anything.
 #
 # Under the remote job worker (FM_REMOTE_JOB_ACTIVE=1), --apply-clean removes
-# at most ONE clean slot per job, so a remote pass never holds the job queue
-# longer than the default 360 s job timeout. After removing one slot with clean
+# at most ONE clean slot per job, so one destroy never has to share the
+# default 360 s job timeout with others. After removing one slot with clean
 # slots still untried, the job lists the removed and untouched slots and exits
 # 4; the caller repeats the same approved command, one remote job per slot,
 # until it exits 0 (nothing left for this route) or 3 (stopped). A remote job
@@ -93,8 +93,10 @@
 # unmeasurable and reports it as too large for a remote pass, remove manually.
 # Ceiling derivation: measured local destroy throughput was about 32 GB in
 # 292 s over 20 slots (about 112 MB/s), so 8 GiB takes about 75 s, leaving
-# roughly 4x headroom inside 360 s for a slower disk, classification, and the
-# before and after du -sk.
+# room inside 360 s for a slower disk and the before and after du -sk. Each
+# job classifies every pool twice (report, then one revalidation per pool);
+# that cost grows with the pool's slot count and the host's lsof speed and is
+# unmeasured, so the ceiling bounds only the destroy.
 #
 # Measurement requires an absolute normalized <pool>/<slot>/<worktree> path,
 # a surviving pool treehouse-state.json with a worktrees array, and no symlink
@@ -839,25 +841,31 @@ if [ "$apply_clean" = 1 ]; then
   if sweep_stop_marker_present; then
     sweep_stop_report 0
   fi
-  for i in "${!clean_paths[@]}"; do
-    repo=${clean_repos[$i]}
-    canon=${clean_paths[$i]}
+  for repo in "${pools[@]}"; do
+    has_clean=0
+    for i in "${!clean_repos[@]}"; do
+      [ "${clean_repos[$i]}" != "$repo" ] || { has_clean=1; break; }
+    done
+    [ "$has_clean" = 1 ] || continue
     sweep_classify_pool "$repo" \
       || die "pool $repo could not be revalidated; nothing was changed"
     [ "$SWEEP_UNSAFE_CLAIM" = 0 ] \
       || die "an unreadable slot-owner claim exists in pool $repo; nothing was changed"
     [ "$SWEEP_UNPROVABLE" = 0 ] \
       || die "slot occupancy is unprovable in pool $repo; nothing was changed"
-    still_clean=0
+    fresh_clean=$'\n'
     for j in "${!SWEEP_PATHS[@]}"; do
+      [ "${SWEEP_CLASSES[$j]}" = clean ] || continue
       check=$(canonical_existing_dir "${SWEEP_PATHS[$j]}" 2>/dev/null || true)
-      if [ "$check" = "$canon" ] && [ "${SWEEP_CLASSES[$j]}" = clean ]; then
-        still_clean=1
-        break
-      fi
+      [ -z "$check" ] || fresh_clean+="$check"$'\n'
     done
-    [ "$still_clean" = 1 ] \
-      || die "clean slot $canon changed state during validation; nothing was changed"
+    for i in "${!clean_paths[@]}"; do
+      [ "${clean_repos[$i]}" = "$repo" ] || continue
+      canon=${clean_paths[$i]}
+      case "$fresh_clean" in *$'\n'"$canon"$'\n'*) ;; *)
+        die "clean slot $canon changed state during validation; nothing was changed" ;;
+      esac
+    done
   done
   for i in "${!clean_paths[@]}"; do
     if sweep_stop_marker_present; then
