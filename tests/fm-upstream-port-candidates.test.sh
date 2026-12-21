@@ -3,7 +3,8 @@
 #
 # Matrix:
 #   (a) only upstream commits outside main are considered, filtered to the
-#       fork-relevant areas, with an off-area commit excluded;
+#       fork-relevant areas, with off-area commits excluded, including one
+#       whose subject only embeds an area word inside a longer word;
 #   (b) already-ported commits are excluded by an upstream SHA marker of 7, 8,
 #       12, or 40 hex characters (including a `git cherry-pick -x` trailer) and
 #       by normalized subject, while a SHA prefix buried inside a longer hex
@@ -54,6 +55,7 @@ build_fixture() {
   U_DISCORD_DOC=$(commit_on upstream-main "docs: describe Discord thread titles (#7005)" \
     docs/configuration.md)
   U_OFF=$(commit_on upstream-main "docs: tidy readme copy (#7002)" README.md)
+  U_OFF_EMBEDDED=$(commit_on upstream-main "docs: compile watchful notes (#7013)" README.md)
   U_MARKER=$(commit_on upstream-main "fix: ported marker target (#7006)" bin/fm-watch.sh)
   U_SUBJECT=$(commit_on upstream-main "fix(herdr): Reuse upstream subject (#7007)" \
     bin/backends/herdr.sh)
@@ -79,9 +81,9 @@ test_filter_rank_and_ported_exclusion() {
   out=$("$SCRIPT" --repo "$REPO" --state-dir "$state") || fail "candidate script failed"
   printf '%s' "$out" | jq -e '.schema == "fm-upstream-port-candidates.v1"' >/dev/null \
     || fail "output did not name the expected schema"
-  printf '%s' "$out" | jq -e '.examined == 11' >/dev/null \
+  printf '%s' "$out" | jq -e '.examined == 12' >/dev/null \
     || fail "examined count did not cover all upstream commits: $(printf '%s' "$out" | jq .examined)"
-  printf '%s' "$out" | jq -e '.excluded.already_ported == 5 and .excluded.already_shown == 0 and .excluded.off_area == 1' >/dev/null \
+  printf '%s' "$out" | jq -e '.excluded.already_ported == 5 and .excluded.already_shown == 0 and .excluded.off_area == 2' >/dev/null \
     || fail "excluded counts were wrong: $(printf '%s' "$out" | jq .excluded)"
   printf '%s' "$out" | jq -e '.total == 5 and (.candidates | length) == 5' >/dev/null \
     || fail "expected five candidates: $(printf '%s' "$out" | jq .candidates)"
@@ -111,10 +113,10 @@ test_filter_rank_and_ported_exclusion() {
     .candidates[4].score == 2 and .candidates[4].areas == ["ext-bridge-discord"]
   ' >/dev/null || fail "doc-only matching commit did not rank last: $(printf '%s' "$out" | jq .candidates)"
 
-  printf '%s' "$out" | jq -e --arg off "$U_OFF" --arg marker "$U_MARKER" --arg subject "$U_SUBJECT" \
+  printf '%s' "$out" | jq -e --arg off "$U_OFF" --arg embedded "$U_OFF_EMBEDDED" --arg marker "$U_MARKER" --arg subject "$U_SUBJECT" \
     --arg full "$U_MARKER_FULL" --arg seven "$U_MARKER_7" --arg twelve "$U_MARKER_12" '
     [.candidates[].sha] as $shas |
-    all($off, $marker, $subject, $full, $seven, $twelve; . as $s | ($shas | index($s)) == null)
+    all($off, $embedded, $marker, $subject, $full, $seven, $twelve; . as $s | ($shas | index($s)) == null)
   ' >/dev/null || fail "off-area or already-ported commit leaked into candidates: $(printf '%s' "$out" | jq '[.candidates[].subject]')"
 
   pass "filters to fork areas, drops off-area and 7/8/12/40-char-marker or subject-ported commits, and ranks deterministically"

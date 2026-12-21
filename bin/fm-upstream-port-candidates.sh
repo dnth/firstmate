@@ -185,14 +185,14 @@ area_path_res=(
   '(^|/)fm-secondmate[^/]*|(^|/)fm-remote-[^/]*|(^|/)fm-home-seed\.sh$|(^|/)fm-runpod[^/]*|(^|/)fm-on[^/]*|(^|/)fm-ff-lib\.sh$|(^|/)fm-config-push\.sh$|(^|/)fm-config-inherit-lib\.sh$|(^|/)fm-pending-reply-lib\.sh$|(^|/)fm-procevent-remote-reply\.sh$|(^|/)fm-capacity\.sh$|(^|/)fm-parent-channel-lib\.sh$|(^|/)fm-secondmate-parent-lib\.sh$'
 )
 area_subject_res=(
-  '\bwatch(er|ers)?\b|\bwake\b|\bsupervisor\b'
-  '\bspawn(s|ed|ing)?\b|\bteardown\b|\brelaunch(es|ed|ing)?\b|\bfm-control\b'
-  '\bomp\b'
-  '\bherdr\b'
-  '\bagy\b|\bantigravity\b'
-  '\bdiscord\b|\bext[- ]bridge\b|\bcommunication officer\b|\bhermes gateway\b'
-  '\bquota\b|\bdispatch\b'
-  '\bsecondmate\b|\bsecond[- ]mate\b|\bremote job\b|\brunpod\b'
+  'watch(er|ers)?|wake|supervisor'
+  'spawn(s|ed|ing)?|teardown|relaunch(es|ed|ing)?|fm-control'
+  'omp'
+  'herdr'
+  'agy|antigravity'
+  'discord|ext[- ]bridge|communication officer|hermes gateway'
+  'quota|dispatch'
+  'secondmate|second[- ]mate|remote job|runpod'
 )
 
 examined=0
@@ -224,7 +224,7 @@ flush_commit() {
   area_count=0
   for area_i in "${!area_names[@]}"; do
     area_match=0
-    if [[ $subject_lower =~ ${area_subject_res[$area_i]} ]]; then
+    if [[ $subject_lower =~ (^|[^a-z0-9])(${area_subject_res[$area_i]})([^a-z0-9]|$) ]]; then
       area_match=1
     else
       for f in "${cur_files[@]}"; do
