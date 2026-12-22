@@ -523,6 +523,60 @@ test_12_force_push_flags_require_confirmation() {
   pass "12 force-push flags confirm with intervening targets while ordinary pushes take one click"
 }
 
+# --- 12b. confirmation keywords match whole words and skip narrow negation ---
+#
+# "kill" inside "skill" is not a kill, billing and budget move no money, and a
+# keyword directly governed by don't/do not/never/no/keep is a safe choice.
+# Deletion, discard, erasure, force-push, credentials, money, and kill still
+# confirm. The pattern comment in bin/fm-ext-lib.sh owns the exact rule.
+
+test_12b_confirm_keywords_match_whole_words_and_skip_negation() {
+  local home=$TMP_ROOT/c12b generation=0 label expected
+  setup_home "$home"
+  fm_write_meta "$home/state/$TASK.meta" "window=sess:fm-$TASK" "kind=ship"
+  printf 'needs-decision [key=route]: pick a route\n' >> "$home/state/$TASK.status"
+  while IFS=$'\t' read -r expected label; do
+    generation=$((generation + 1))
+    jq -n --arg key "key:$TASK:route" --arg option_label "$label" \
+      '{key:$key, options:[{label:$option_label, confirm:false, recommended:false}]}' > "$home/decision.json"
+    emit_text "$home" "$generation" 'Choose the action.' --decision-file "$home/decision.json"
+    [ "$RC" -eq 0 ] || fail "emit refused $label: $OUT"
+    jq -e --argjson expected "$expected" '.decision.options[0].confirm == $expected' \
+      "$(payload_of "$home" answer "$generation")" >/dev/null \
+      || fail "wrong confirmation for $label (expected $expected)"
+  done <<'LIST'
+false	B: Skill only
+false	C: accept empty further-skills
+false	Skill only, no weekly
+false	A: Skill + weekly digest
+false	A: keep legacy run for skills
+false	Don't delete
+false	Keep it, don't delete
+false	Do not delete the backups
+false	Never delete the backups
+false	No delete of the backups
+false	Don't force-push the branch
+false	A: I'll check billing, then retry
+false	A: raise the budget
+true	Delete exactly these 14
+true	B: delete the image
+true	Delete image, close lane
+true	⭐ A + B: remove these 2 backups and 9 images
+true	Reopen + delete comments
+true	Discard the copy
+true	A: keys on erase run only
+true	Force-push the branch
+true	git push --force
+true	Rotate the API key
+true	Rotate credentials
+true	Pay the invoice
+true	Kill the run
+true	Revoke the token
+true	Don't delete the old logs; delete the new ones
+LIST
+  pass "12b confirmation keywords match whole words and skip narrow negation"
+}
+
 # --- 13. --free-text asks a question in words and records a decision --------
 #
 # A question with no option list records the same captain-call decision, so
@@ -697,5 +751,6 @@ test_9_plural_choice_cues_require_buttons
 test_10_digit_choice_cues_and_headings_require_buttons
 test_11_bold_headings_allow_colons_inside_or_outside
 test_12_force_push_flags_require_confirmation
+test_12b_confirm_keywords_match_whole_words_and_skip_negation
 test_13_free_text_asks_a_question_without_buttons
 test_14_standard_defer_and_abandon_options

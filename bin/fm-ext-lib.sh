@@ -574,10 +574,24 @@ fm_ext_text_choice_shaped() {
 # declared. Merges, deploys, releases, and other reversible production changes
 # are deliberately absent: one click, or the same author's clear typed reply, is
 # the captain's word for that one decision, and docs/configuration.md's
-# decision-buttons contract owns that policy. Matched case-insensitively
-# anywhere in the label; only destruction still earns the extra click.
+# decision-buttons contract owns that policy.
+# Matching is case-insensitive and whole-word: \b boundaries are shared by
+# Oniguruma in jq and grep -E, with an optional trailing plural s so
+# "credentials" and "API keys" still match while "kill" no longer matches
+# "skill". Force-push flags keep their intervening-target and delimiter
+# pattern. Billing and budget are absent because naming a billing check moves
+# no money. A match is skipped when the label immediately negates it: "don't",
+# "do not", "never", "no", or "keep" directly before the keyword (for example
+# "Don't delete" or "Keep it, don't delete"), with a word start before the
+# negator so "piano" cannot negate "no". Any later unnegated destructive
+# keyword still confirms.
 # shellcheck disable=SC2034 # Read by the sourcing emit script.
-FM_EXT_DECISION_CONFIRM_PATTERN='delete|deletion|remove|destroy|discard|drop|wipe|purge|erase|reset|force ?-? ?push|push([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[vqund46]*[fd][^[:space:]]*|--?force(-with-lease)?|--(mirror|prune)|[+:][^[:space:]]+)([[:space:]=]|$)|overwrite|tear ?down|revoke|rotate|kill|money|pay|charge|refund|purchase|buy|invoice|billing|budget|credential|secret|token|password|api ?key'
+FM_EXT_DECISION_CONFIRM_PATTERN='\b(delete|deletion|remove|destroy|discard|drop|wipe|purge|erase|reset|force ?-? ?push|overwrite|tear ?down|revoke|rotate|kill|money|pay|charge|refund|purchase|buy|invoice|credential|secret|token|password|api ?key)s?\b|\bpush([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[vqund46]*[fd][^[:space:]]*|--?force(-with-lease)?|--(mirror|prune)|[+:][^[:space:]]+)([[:space:]=]|$)'
+# Prefix text ending in an immediate negator for the next destructive keyword;
+# readers test this against the label before each match so one negated keyword
+# cannot hide a separate unnegated one.
+# shellcheck disable=SC2034 # Read by the sourcing emit script.
+FM_EXT_DECISION_CONFIRM_NEGATION_PATTERN='(^|[^[:alnum:]_])(don'\''t|do not|never|no|keep)[[:space:]]+$'
 
 _fm_ext_decision_part_valid() {
   case "$1" in
