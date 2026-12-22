@@ -450,7 +450,10 @@ if [ -n "$DECISION_FILE" ]; then
        "confirm": ((.value.confirm // false) or (
          .value.label as $lbl
          | ([$lbl | match($pattern; "gi") as $m
-             | ($lbl[0:$m.offset] | test($negation; "i") | not)] | any)))}
+             | ([$lbl[0:$m.offset] | match($negation; "i")] | first) as $n
+             | ($n == null)
+               or (($n.captures[1].string | ascii_downcase) == "keep"
+                   and ($m.string | test("ing\\b"; "i")))] | any)))}
        + if (.value.recommended // false) then {recommended: true} else {} end)],
      text: (if ($text | length) > $text_max
             then ($text | .[0:$text_max]) + "…" else $text end)}

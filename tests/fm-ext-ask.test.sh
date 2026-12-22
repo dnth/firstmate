@@ -560,6 +560,9 @@ false	A: I'll check billing, then retry
 false	A: raise the budget
 false	Skill
 false	Skills
+false	Keep the backups
+false	No tokens
+false	A: keep tokenizer settings
 true	Delete exactly these 14
 true	B: delete the image
 true	Delete image, close lane
@@ -587,6 +590,17 @@ true	Force-pushed the branch
 true	Wiping the disk
 true	Purging old images
 true	Revoking the token
+true	Keep deleting old backups
+true	Keep wiping the cache
+true	Keep dropping stale tables
+true	Keep revoking tokens
+true	Keep tearing down old stacks
+true	Set NPM_TOKEN
+true	Replace DISCORD_BOT_TOKEN
+true	Update client_secret
+true	Paste access_token
+true	Rotate the api_key
+true	Rotate the API-key
 LIST
   pass "12b confirmation keywords match whole words and skip narrow negation"
 }
