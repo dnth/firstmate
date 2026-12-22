@@ -56,7 +56,8 @@ This section is the single owner of the local and remote slot-clearing procedure
 
 ### Removal tiers
 
-- Proven clean slots are removable locally only through the config-gated `--apply-clean` tier when the captain approves that clean-tier pass wholesale; clean slots are never removed per slot.
+- Proven clean slots are removable only through the config-gated `--apply-clean --captain-approved` tier when the captain approves that clean-tier pass wholesale; clean slots are never removed per slot.
+  The clean-tier pass runs on the host that owns the pool: locally directly, and on a remote second mate through `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh`; the "Remote second mates" section owns that route.
 - Dirty or unpushed slots are report-only until the captain names the exact path; then remove only through `--apply-slot <path> --captain-approved`.
   Claimed, meta-named, occupied, or damaged slots remain `not ready`.
 - Removal of a damaged or orphaned copy never goes through a sweep tier, because a broken copy can still hold a live foreign consumer.
@@ -69,24 +70,34 @@ This section is the single owner of the local and remote slot-clearing procedure
 ### Remote second mates
 
 - Report each remote pool through `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --all`, for each remote record in `data/secondmates.md`.
+- Measure remote clean rows on the remote host before approval: `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --measure <path>`, repeating `--measure <path>` for every named path and never measuring a local copy of a remote path.
+- Remote clean slots follow the clean-tier procedure on the host that owns the pool: report them first, the captain approves that pass wholesale, and the pass runs through `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --apply-clean --captain-approved`.
+  The pass executes on the remote host against that remote home's own pool, opt-in flag, stop marker, and measurements.
+  Each remote job removes at most one clean slot under the ordinary remote job timeout, so other remote commands to that home wait for one slot at a time.
+  Exit 4 means one slot was removed and clean slots remain: repeat the same approved command, one remote job per slot, until it exits 0 (nothing left for this route), 3 (stopped), or any refusal or failure.
+  A remote job skips a clean slot larger than 8 GiB or with an unmeasurable size and lists it as too large for a remote pass, remove manually; report those paths to the captain and never retry them through this route.
+  It refuses unless the remote home has its own `config/treehouse-sweep-clean` flag and the invocation carries the per-pass `--captain-approved`, and it prints before and after existence and size measurements for every slot it removes.
+  A remote home, such as the Mac second mate, opts in by creating `<its FM_HOME>/config/treehouse-sweep-clean` on that host; the flag is local to that home and is never inherited from the primary.
 - A remote dirty slot is removed only when the captain names its exact path, through `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --apply-slot <path> --captain-approved`.
   Run one named path per invocation; never send the removal as a free-text steer to the remote agent.
-  Remote clean slots remain report-only; there is no remote bulk removal route.
 - A remote damaged or orphaned slot is `not ready` for the tracked route, because `--apply-slot` refuses it.
   Report the exact host commands from the removal tiers for the captain to approve and run on that host; never send them as a free-text steer.
+- Never pass `--include-*` or a pool-wide prune to a remote invocation, and never touch a dirty, damaged, claimed, or leased slot in the remote clean-tier pass.
 
 ### Stopping an in-flight removal
 
-- A running local `--apply-clean` pass checks the home's `state/treehouse-sweep-stop` marker before the first slot and between every slot.
+- A running `--apply-clean` pass checks the owning home's `state/treehouse-sweep-stop` marker before the first slot and between every slot.
   Request the local stop with `bin/fm-treehouse-sweep.sh --stop`.
   The pass consumes the marker, names the slots it removed and the slots it did not attempt, and exits with its stopped status; its header owns the exact output and code.
   A marker left by a crashed pass makes the next apply pass stop before removing anything; it is consumed once, and the pass is re-run only after the captain's approval still stands.
 - A single-slot `--apply-slot` pass consumes a marker before it removes anything and refuses with nothing changed.
 - The marker is honored only between slots.
   A slot already inside `treehouse destroy` finishes, or an external kill can leave it partly removed; the marker cannot interrupt it.
-- A remote invocation is synchronous and not preemptible through `bin/fm-on.sh`.
-  On a stop request, issue no further per-path invocation; the in-flight path finishes or is left partial and must be measured.
-  Do not queue `--stop` behind the remote invocation as an interruption mechanism.
+- A remote invocation is synchronous and not preemptible through `bin/fm-on.sh`: the remote job worker runs one job at a time, so a remote `--stop` runs only after the in-flight remote job ends.
+  Do not issue `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --stop` as an interruption mechanism for the in-flight job, and never report a remote job as stopped because of one.
+  A remote `--stop` only writes that remote home's marker, never the primary home's, so the next remote apply job there stops before removing anything.
+  To stop a remote pass, stop repeating the one-slot apply command; the in-flight job finishes its single slot or is left partial and must be measured.
+- A remote job that times out or fails can leave its slot partly removed; measure every clean path the pass named before reporting.
 - After any stop, before saying "stopped", "paused", or naming what survived, re-measure every named path on the host that owns the pool: path existence, `du -sk`, and a fresh read-only classification.
   Use `bin/fm-treehouse-sweep.sh --measure <path>` locally, repeating `--measure <path>` for every named path.
   On a remote host, use `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --measure <path>` with the same repeated arguments, never a local copy of the paths.
@@ -97,20 +108,20 @@ This section is the single owner of the local and remote slot-clearing procedure
 
 ## Sweep mode
 
-`/cleanup sweep` is the narrow on-demand mode: it reports only pooled working copies, then runs the approved local clean-tier pass once.
-Remote pools follow "Remote second mates" above; this mode runs a clean-tier removal pass only locally.
-It composes the "Pooled working copies (slots)" rules above and adds no authority; that section still owns the tiers, the ownership proof, and every guard.
+`/cleanup sweep` is the narrow on-demand mode: it reports only pooled working copies, then runs the approved clean-tier pass once on each host whose pass the captain approves.
+Local and remote pools both follow the "Pooled working copies (slots)" and "Remote second mates" rules above; this mode adds no authority, and those sections still own the tiers, the ownership proof, the remote transport, and every guard.
 
-- Check the opt-in flag first: when the `config/treehouse-sweep-clean` flag under the Firstmate home is absent, say so, name the flag, and stop, because `--apply-clean` refuses without it.
-- Run `bin/fm-treehouse-sweep.sh --all` for the read-only classification and keep its slot rows; its header owns the tier definitions, and no row's tier is re-decided here.
-- Measure each listed copy with `du -sk <path>`: the clean-tier reclaim figure is the sum of the measured clean rows, because treehouse's own reclaim line covers its whole stale set rather than this clean tier.
-- For each `clean` row, run `find <path> ! -user "$(id -u)" -print -quit 2>/dev/null`; flag a printed path as foreign-owned and a potential deletion obstacle, without predicting failure or recommending sudo removal before a failure occurs.
-- Show one short table with columns tier, path, measured size, and suggestion; the clean rows total is the reclaim figure for the pass.
-- Clean rows suggest the `--apply-clean` pass; every other row is report-only with the existing suggestion - `not ready` for skipped, damaged, claimed, leased, occupied, or unverifiable copies, and for a dirty slot only `bin/fm-treehouse-sweep.sh --apply-slot <path> --captain-approved` with the exact path, which this mode never runs.
-- Stop and wait for one word: that word approves the clean-tier pass wholesale, which is the approval the "Pooled working copies (slots)" rules already require, and it never authorizes a per-slot removal.
-- On that word, capture `df -h` and `df -k` for each filesystem holding pooled copies, then run `bin/fm-treehouse-sweep.sh --apply-clean` once and preserve its exit status and output.
-- If the pass stops between slots, follow "Stopping an in-flight removal" before reporting the partial result.
-- Whether the pass succeeds, refuses, or fails partway, repeat those filesystem measurements and the `--all` classification, then report which copies were removed and every copy left behind, comparing the before and after available blocks to report the observed filesystem space change, including partial deletion within surviving copies.
+- Check the opt-in flag first on each host: locally the `config/treehouse-sweep-clean` flag under the Firstmate home, and for a remote home its own `<remote FM_HOME>/config/treehouse-sweep-clean` flag; when absent, say so, name the flag and host, and use no clean-tier pass there, because `--apply-clean` refuses without it.
+- Run `bin/fm-treehouse-sweep.sh --all` locally and `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --all` for each remote record, and keep their slot rows; the script header owns the tier definitions, and no row's tier is re-decided here.
+- Measure each listed copy on the host that owns it: `du -sk <path>` locally and `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --measure <path>` for remote copies; the clean-tier reclaim figure is the sum of the measured clean rows, because treehouse's own reclaim line covers its whole stale set rather than this clean tier.
+- For each local `clean` row, run `find <path> ! -user "$(id -u)" -print -quit 2>/dev/null`; flag a printed path as foreign-owned and a potential deletion obstacle, without predicting failure or recommending sudo removal before a failure occurs.
+  For a remote clean row, report foreign ownership as unverified until the remote pass reports a deletion failure.
+- Show one short table with columns tier, host, path, measured size, and suggestion; the clean rows total is the reclaim figure for the approved pass on each host.
+- Clean rows suggest the clean-tier pass on their own host - `bin/fm-treehouse-sweep.sh --apply-clean --captain-approved` locally and `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --apply-clean --captain-approved` for a remote home; every other row is report-only with the existing suggestion - `not ready` for skipped, damaged, claimed, leased, occupied, or unverifiable copies, and for a dirty slot only `bin/fm-treehouse-sweep.sh --apply-slot <path> --captain-approved` or its `fm-on.sh` remote form with the exact path, which this mode never runs.
+- Stop and wait for one word: that word approves the clean-tier pass wholesale on each host, which is the approval the "Pooled working copies (slots)" rules already require, and it never authorizes a per-slot removal.
+- On that word, capture before measurements on every approved host: `df -h` and `df -k` for each local filesystem holding pooled copies, and `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --measure <path>` for each remote clean row, then run the approved local `bin/fm-treehouse-sweep.sh --apply-clean --captain-approved` once and remote `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --apply-clean --captain-approved` repeated per the one-slot jobs in "Remote second mates" for each approved home, preserving each exit status and output, including its before and after per-slot measurements.
+- If a pass stops between slots, follow "Stopping an in-flight removal" before reporting the partial result.
+- Whether each pass succeeds, refuses, or fails partway, repeat those filesystem measurements, the remote `--measure` calls, and the `--all` classification on each host, then report which copies were removed and every copy left behind, comparing the before and after measurements to report the observed space change, including partial deletion within surviving copies.
 - Report a refusal or a failed slot plainly and stop: no retry, no second pass, no `--force`, no workaround.
 - When a failed or partly deleted copy holds paths the current user does not own, list each one as an exact `sudo rm -rf <path>` line for the captain to run; firstmate never runs sudo.
 
@@ -148,8 +159,8 @@ Buckets and their owning commands:
 
 - Output one short table per category with columns: item, evidence, what removal costs, and a suggestion of `remove`, `keep for now`, or `not ready`.
 - Then stop and wait for the captain's word; the report itself changes nothing.
-- Execute only the removals the captain names: task teardowns through guarded `bin/fm-teardown.sh`, the approved clean tier through `bin/fm-treehouse-sweep.sh --apply-clean`, dirty or unpushed slots through `--apply-slot <path> --captain-approved`, and each named disk item through the owning command its row names, each under its own existing checks.
-  A remote second mate's removal follows "Remote second mates" above, one exact captain-named dirty path per tracked invocation.
+- Execute only the removals the captain names: task teardowns through guarded `bin/fm-teardown.sh`, the approved clean tier through `bin/fm-treehouse-sweep.sh --apply-clean --captain-approved`, dirty or unpushed slots through `--apply-slot <path> --captain-approved`, and each named disk item through the owning command its row names, each under its own existing checks.
+  A remote second mate's removal follows "Remote second mates" above: the approved clean tier through `bin/fm-on.sh <secondmate-id> fm-treehouse-sweep.sh --apply-clean --captain-approved`, and one exact captain-named dirty path per tracked invocation.
 - After the named removals, re-run `bin/fm-todo-project.sh --emit` to refresh the session projection.
 
 ## What this skill is not
