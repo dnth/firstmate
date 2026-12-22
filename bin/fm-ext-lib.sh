@@ -576,9 +576,10 @@ fm_ext_text_choice_shaped() {
 # the captain's word for that one decision, and docs/configuration.md's
 # decision-buttons contract owns that policy.
 # Matching is case-insensitive and whole-word: \b boundaries are shared by
-# Oniguruma in jq and grep -E, with an optional trailing plural s so
-# "credentials" and "API keys" still match while "kill" no longer matches
-# "skill". Force-push flags keep their intervening-target and delimiter
+# Oniguruma in jq and grep -E. Verbs also match their -s/-es, -ed, and -ing
+# forms (deleting, dropped, resetting, force-pushing), and nouns an optional
+# plural s, so "credentials" and "API keys" still match while "kill" no longer
+# matches "skill". Force-push flags keep their intervening-target and delimiter
 # pattern. Billing and budget are absent because naming a billing check moves
 # no money. A match is skipped when the label immediately negates it: "don't",
 # "do not", "never", "no", or "keep" directly before the keyword (for example
@@ -586,7 +587,7 @@ fm_ext_text_choice_shaped() {
 # negator so "piano" cannot negate "no". Any later unnegated destructive
 # keyword still confirms.
 # shellcheck disable=SC2034 # Read by the sourcing emit script.
-FM_EXT_DECISION_CONFIRM_PATTERN='\b(delete|deletion|remove|destroy|discard|drop|wipe|purge|erase|reset|force ?-? ?push|overwrite|tear ?down|revoke|rotate|kill|money|pay|charge|refund|purchase|buy|invoice|credential|secret|token|password|api ?key)s?\b|\bpush([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[vqund46]*[fd][^[:space:]]*|--?force(-with-lease)?|--(mirror|prune)|[+:][^[:space:]]+)([[:space:]=]|$)'
+FM_EXT_DECISION_CONFIRM_PATTERN='\b((delet|remov|wip|purg|eras|overwrit|revok|rotat|charg|purchas|invoic)(e|es|ed|ing)|(destroy|discard|drop|reset|kill|pay|refund|buy|force ?-? ?push)(s|es|ed|ing)?|dropp(ed|ing)|resetting|tear(s|ing)? ?down|(deletion|payment|credential|secret|token|password|api ?key)s?|money)\b|\bpush([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[vqund46]*[fd][^[:space:]]*|--?force(-with-lease)?|--(mirror|prune)|[+:][^[:space:]]+)([[:space:]=]|$)'
 # Prefix text ending in an immediate negator for the next destructive keyword;
 # readers test this against the label before each match so one negated keyword
 # cannot hide a separate unnegated one.

@@ -528,7 +528,7 @@ test_12_force_push_flags_require_confirmation() {
 # "kill" inside "skill" is not a kill, billing and budget move no money, and a
 # keyword directly governed by don't/do not/never/no/keep is a safe choice.
 # Deletion, discard, erasure, force-push, credentials, money, and kill still
-# confirm. The pattern comment in bin/fm-ext-lib.sh owns the exact rule.
+# confirm, including their -ed and -ing forms. The pattern comment in bin/fm-ext-lib.sh owns the exact rule.
 
 test_12b_confirm_keywords_match_whole_words_and_skip_negation() {
   local home=$TMP_ROOT/c12b generation=0 label expected
@@ -558,6 +558,8 @@ false	No delete of the backups
 false	Don't force-push the branch
 false	A: I'll check billing, then retry
 false	A: raise the budget
+false	Skill
+false	Skills
 true	Delete exactly these 14
 true	B: delete the image
 true	Delete image, close lane
@@ -573,6 +575,18 @@ true	Pay the invoice
 true	Kill the run
 true	Revoke the token
 true	Don't delete the old logs; delete the new ones
+true	Proceed with force-pushing main
+true	Dropping the prod table
+true	Resetting the branch to origin
+true	Destroying the bucket
+true	Killing the run
+true	Deleted rows stay gone
+true	Refunding the order
+true	Dropped the stale cache
+true	Force-pushed the branch
+true	Wiping the disk
+true	Purging old images
+true	Revoking the token
 LIST
   pass "12b confirmation keywords match whole words and skip narrow negation"
 }
