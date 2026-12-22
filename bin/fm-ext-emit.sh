@@ -85,9 +85,10 @@
 # the key must fit Discord's 100-byte custom_id as fmd:<key>:d, the Discuss
 # button ID. An option needs a confirmation
 # click when it declares confirm, and always when its label matches
-# FM_EXT_DECISION_CONFIRM_PATTERN in bin/fm-ext-lib.sh - the deletion, money,
-# credential, and irreversible-destruction labels. A merge, a deploy, or another
-# reversible production label takes one click. The post text and labels
+# FM_EXT_DECISION_CONFIRM_PATTERN in bin/fm-ext-lib.sh as a whole word unless
+# the label immediately negates it - the deletion, money, credential, and
+# irreversible-destruction labels. A merge, a deploy, or another reversible
+# production label takes one click. The post text and labels
 # are refused when they name the key or its task id, because only the button
 # custom_ids may carry the key. The payload's decision field also carries
 # the mode, numbered options, post text cut to its first 1000 characters,
@@ -437,6 +438,7 @@ if [ -n "$DECISION_FILE" ]; then
   fi
   DECISION_JSON=$(jq -c \
     --arg pattern "$FM_EXT_DECISION_CONFIRM_PATTERN" \
+    --arg negation "$FM_EXT_DECISION_CONFIRM_NEGATION_PATTERN" \
     --arg mode "$DECISION_MODE" \
     --arg occurrence "$DECISION_OCCURRENCE" \
     --arg text "$TEXT" \
@@ -445,7 +447,13 @@ if [ -n "$DECISION_FILE" ]; then
     {key, mode: $mode, occurrence: $occurrence, sections: $sections,
      options: [.options | to_entries[] | ({"id": (.key + 1),
        "label": (if (.value.recommended // false) and ((.value.label | startswith("⭐")) | not) then ("⭐ " + .value.label) else .value.label end),
-       "confirm": ((.value.confirm // false) or (.value.label | test($pattern; "i")))}
+       "confirm": ((.value.confirm // false) or (
+         .value.label as $lbl
+         | ([$lbl | match($pattern; "gi") as $m
+             | ([$lbl[0:$m.offset] | match($negation; "i")] | first) as $n
+             | ($n == null)
+               or (($n.captures[1].string | ascii_downcase) == "keep"
+                   and ($m.string | test("ing\\b"; "i")))] | any)))}
        + if (.value.recommended // false) then {recommended: true} else {} end)],
      text: (if ($text | length) > $text_max
             then ($text | .[0:$text_max]) + "…" else $text end)}

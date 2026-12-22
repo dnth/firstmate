@@ -574,10 +574,28 @@ fm_ext_text_choice_shaped() {
 # declared. Merges, deploys, releases, and other reversible production changes
 # are deliberately absent: one click, or the same author's clear typed reply, is
 # the captain's word for that one decision, and docs/configuration.md's
-# decision-buttons contract owns that policy. Matched case-insensitively
-# anywhere in the label; only destruction still earns the extra click.
+# decision-buttons contract owns that policy.
+# Matching is case-insensitive and whole-word: \b boundaries are shared by
+# Oniguruma in jq and grep -E. Verbs also match their -s/-es, -ed, and -ing
+# forms (deleting, dropped, resetting, force-pushing), and nouns an optional
+# plural s, so "credentials" and "API keys" still match while "kill" no longer
+# matches "skill". Credential nouns also accept _ as a boundary, so NPM_TOKEN,
+# client_secret, api_key, and API-key match. Force-push flags keep their
+# intervening-target and delimiter pattern. Billing and budget are absent
+# because naming a billing check moves no money. A match is skipped when the
+# label immediately negates it: "don't", "do not", "never", "no", or "keep"
+# directly before the keyword (for example "Don't delete" or "Keep it, don't
+# delete"), with a word start before the negator so "piano" cannot negate "no".
+# "keep" before an -ing form means continue doing it, so it does not negate
+# "Keep deleting old backups". Any later unnegated destructive keyword still
+# confirms.
 # shellcheck disable=SC2034 # Read by the sourcing emit script.
-FM_EXT_DECISION_CONFIRM_PATTERN='delete|deletion|remove|destroy|discard|drop|wipe|purge|erase|reset|force ?-? ?push|push([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[vqund46]*[fd][^[:space:]]*|--?force(-with-lease)?|--(mirror|prune)|[+:][^[:space:]]+)([[:space:]=]|$)|overwrite|tear ?down|revoke|rotate|kill|money|pay|charge|refund|purchase|buy|invoice|billing|budget|credential|secret|token|password|api ?key'
+FM_EXT_DECISION_CONFIRM_PATTERN='\b((delet|remov|wip|purg|eras|overwrit|revok|rotat|charg|purchas|invoic)(e|es|ed|ing)|(destroy|discard|drop|reset|kill|pay|refund|buy|force ?-? ?push)(s|es|ed|ing)?|dropp(ed|ing)|resetting|tear(s|ing)? ?down|(deletion|payment)s?|money)\b|(\b|_)(credential|secret|token|password|api[ _-]?key)s?(\b|_)|\bpush([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[vqund46]*[fd][^[:space:]]*|--?force(-with-lease)?|--(mirror|prune)|[+:][^[:space:]]+)([[:space:]=]|$)'
+# Prefix text ending in an immediate negator for the next destructive keyword;
+# readers test this against the label before each match so one negated keyword
+# cannot hide a separate unnegated one.
+# shellcheck disable=SC2034 # Read by the sourcing emit script.
+FM_EXT_DECISION_CONFIRM_NEGATION_PATTERN='(^|[^[:alnum:]_])(don'\''t|do not|never|no|keep)[[:space:]]+$'
 
 _fm_ext_decision_part_valid() {
   case "$1" in
