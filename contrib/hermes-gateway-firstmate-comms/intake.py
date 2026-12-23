@@ -8,6 +8,7 @@ to one of Firstmate's own posted messages anywhere the gateway listens.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -45,6 +46,13 @@ _SKIP = {"action": "skip", "reason": "firstmate-comms request"}
 # allowlisted and a denied author, never share a destination. No
 # process-global cache keyed by text is used here.
 _current_event_dest: ContextVar = ContextVar("FM_CURRENT_EVENT_DEST", default=None)
+# Discord's per-message cap. Lengths are counted in UTF-16 code units, which is
+# never fewer than the characters Discord counts, so a fitted reply always fits.
+_DISCORD_MESSAGE_MAX = 2000
+_ACCEPTED = "Aye, captain - Firstmate has it."
+# Zero-width space put after every "@" of an echo Hermes posts, which Discord
+# would otherwise parse as a ping under Hermes's own mention settings.
+_ZWSP = "\u200b"
 
 
 def firstmate_root() -> Path:
@@ -480,9 +488,10 @@ def resolve_destination(raw_args: str, context: dict | None = None) -> dict[str,
 
 
 def handle_fm_command(raw_args: str, context: dict | None = None) -> str:
-    """Slash-command handler. Returns a fast ack without waiting for Firstmate work.
+    """Slash-command handler. Acknowledges without waiting for Firstmate work.
     A slash command is a Discord interaction, not a message, so it cannot take
-    the delivery reactions; this short text is its only acknowledgement.
+    the delivery reactions and leaves nothing in the channel showing what was
+    asked; ``_command_intake`` owns the reply that shows it.
     The allowlist decision is not made here. bin/fm-ext-intake.sh owns the rule
     grammar and the authority it grants, and it is the gate that actually
     protects the home, so a second copy in this file could only ever drift away
@@ -507,8 +516,12 @@ def handle_skill_command(skill: str, raw_args: str, context: dict | None = None)
 
 def _command_intake(request_text: str, context: dict | None, invocation: str) -> str:
     """The one slash-command intake shared by /fm and every skill command.
-    ``invocation`` is the command as the captain invoked it, which the poster
-    shows in the channel because an interaction leaves no message there.
+    ``invocation`` is the command as the captain invoked it. Hermes deletes the
+    interaction's own response, so an admitted command's reply is a channel
+    post showing that invocation plus the acknowledgement; see
+    ``post_command_reply``. A refusal or local failure returns its sentence
+    alone for Hermes to post: it never echoes text the allowlist did not admit
+    and never reads as accepted.
     """
     dest = resolve_destination(request_text, context)
     if not destination_valid(dest):
@@ -532,7 +545,71 @@ def _command_intake(request_text: str, context: dict | None, invocation: str) ->
         return "Firstmate refused this request: it is not on the local allowlist."
     if code != 0:
         return "Firstmate could not record that request locally. Try again from this thread."
-    return "Aye, captain - Firstmate has it."
+    return post_command_reply(dest, home, invocation)
+
+
+def _utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def command_reply_text(invocation: str, status: str, author: str = "") -> str:
+    """``<@author>: <invocation>`` (or the invocation alone), then ``status``.
+
+    The invocation shows exactly as invoked unless the whole reply would pass
+    Discord's 2,000-character cap; then it is cut and ends with an ellipsis,
+    so the cut is visible. The request record keeps the full text either way.
+    """
+    head = f"<@{author}>: " if author else ""
+    tail = f"\n{status}"
+    room = _DISCORD_MESSAGE_MAX - _utf16_units(head + tail)
+    shown = invocation
+    if _utf16_units(shown) > room:
+        kept, used = [], 1  # the ellipsis takes one unit
+        for char in shown:
+            used += 2 if ord(char) > 0xFFFF else 1
+            if used > room:
+                break
+            kept.append(char)
+        shown = "".join(kept) + "\u2026"
+    return head + shown + tail
+
+
+def post_command_reply(dest: dict[str, str], home: Path, invocation: str) -> str:
+    """Show an admitted command and its acknowledgement; return what Hermes posts.
+
+    The plugin posts ``<@author>: <invocation>`` and the acknowledgement as one
+    message where the command was used, parsing no mentions, so the echo pings
+    nobody, and returns "" so Hermes posts nothing more. For a top-level
+    command in the dedicated channel that post is recorded as the request's
+    slash starter, so the topic thread starts on it and the command shows once.
+    When the post fails, Hermes posts the returned fallback instead: the same
+    text without the attribution and with every "@" followed by a zero-width
+    space, because Hermes's own mention settings may let a user mention ping.
+    A post whose answer from Discord was lost may have landed, so that rare
+    case can show the reply twice rather than not at all.
+    """
+    text = command_reply_text(invocation, _ACCEPTED, dest["author"])
+    try:
+        poster = _poster()
+        receipt = poster.discord_send({
+            "guild_id": dest["guild_id"], "channel_id": dest["channel_id"],
+            "thread_id": dest["thread_id"], "text": text, "quiet": True,
+        })
+    except Exception:
+        return command_reply_text(invocation.replace("@", "@" + _ZWSP), _ACCEPTED)
+    message_id = str((receipt or {}).get("discord_message_id") or "")
+    top_level = dest["thread_id"] == dest["channel_id"]
+    if top_level and _SNOWFLAKE.fullmatch(message_id) and dest["channel_id"] == dedicated_channel(home):
+        request_id = request_id_for(dest)
+        slug = hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+        try:
+            poster.save_thread_record(
+                poster.request_progress_path({"slug": slug}, home), request_id, "",
+                starter={"texts": [text], "message_id": message_id},
+            )
+        except Exception:
+            pass  # the poster then shows the command itself before the thread
+    return ""
 
 
 def _write_temp(text: str) -> str:

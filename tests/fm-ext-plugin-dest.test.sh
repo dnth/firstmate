@@ -121,10 +121,12 @@ def wake_rows(home, slug):
 
 
 class Edge:
-    """Local stand-in for Discord's REST edge; records each reaction PUT."""
+    """Local stand-in for Discord's REST edge; records each reaction PUT and
+    each message POST, answering a POST with a fresh message id."""
 
     def __init__(self, status=204):
         self.seen = []
+        self.posts = []
         edge = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -133,6 +135,18 @@ class Edge:
                 self.send_response(status)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                channel = self.path.split("/")[-2]
+                message_id = str(900000000000000000 + len(edge.posts) + 1)
+                edge.posts.append({"channel": channel, "id": message_id, "body": body})
+                reply = json.dumps({"id": message_id, "channel_id": channel}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
 
             def log_message(self, *_args):
                 pass
@@ -432,7 +446,8 @@ for name, event in cases:
 PY
   )
   for name in text-thread slash-thread slash-top; do
-    assert_contains "$out" "$name=Aye, captain" "/fm $name under the allowlisted channel must be accepted"
+    assert_contains "$out" "$name=/fm status please"$'\n'"Aye, captain - Firstmate has it." \
+      "/fm $name under the allowlisted channel must be accepted"
   done
   for name in stranger-text-thread stranger-slash-thread other-channel; do
     assert_contains "$out" "$name=Firstmate refused this request: it is not on the local allowlist." \
@@ -509,7 +524,10 @@ assert all(agent.startswith("DiscordBot (") for _path, agent in edge.seen), edge
 
 # The same authority as /fm from the same author and channel.
 assert intake.pre_gateway_dispatch_hook(ev.slash("810000000000000003", "/fm ship it")) is None
-print("slash=" + intake.handle_fm_command("ship it"))
+assert intake.handle_fm_command("ship it") == "", "a posted reply leaves Hermes nothing to post"
+assert [p["body"]["content"] for p in edge.posts] == [
+    "<@%s>: /fm ship it\nAye, captain - Firstmate has it." % A], edge.posts
+print("slash=accepted")
 records = ev.inbox(home)
 assert records["810000000000000003"]["authority"] == record["authority"] == "standing", records
 
@@ -533,7 +551,7 @@ assert ev.reaction_path(T, "810000000000000007", SEEN) in edge.wait(5), edge.see
 print("dedicated-channel-ok")
 PY
   ) || fail "dedicated-channel request case failed: $out"
-  assert_contains "$out" "slash=Aye, captain" "the /fm comparison request must be accepted"
+  assert_contains "$out" "slash=accepted" "the /fm comparison request must be accepted"
   assert_contains "$out" "dedicated-channel-ok" "the dedicated channel must record one request per message"
   pass "8 a dedicated-channel message is one request with the same authority as /fm"
 }
@@ -622,7 +640,7 @@ def hook(event):
 
 # Firstmate answers a /fm request; the poster keeps the Discord id it posted.
 intake.pre_gateway_dispatch_hook(ev.slash("830000000000000001", "/fm docs status"))
-assert intake.handle_fm_command("docs status").startswith("Aye, captain")
+assert intake.handle_fm_command("docs status") == ""
 rid = "discord:%s:%s:%s:830000000000000001" % (G, C, C)
 Path(home, "ans.txt").write_text("Docs fix is ready. Shall I merge it?")
 subprocess.run([os.path.join(root, "bin", "fm-ext-emit.sh"), "--request-id", rid,
@@ -1180,7 +1198,7 @@ PY
   assert_contains "$out" "hermes-skill=/grill-with-docs" "the fixture must give Hermes its own grill-with-docs skill"
   assert_contains "$out" "plugin-command=True" "the global skill must register as a plugin command"
   assert_contains "$out" "gateway-known=True" "the busy path must treat the plugin command as a known command"
-  assert_contains "$out" "dispatch=(True, 'Aye, captain - Firstmate has it.')" \
+  assert_contains "$out" "dispatch=(True, '/grill-with-docs hello\\nAye, captain - Firstmate has it.')" \
     "Hermes must dispatch /grill-with-docs to the Firstmate command"
   assert_contains "$out" "event-text='/grill-with-docs hello'" \
     "Hermes must not rewrite /grill-with-docs into its own skill prompt"
@@ -1362,6 +1380,119 @@ PY
   pass "a top-level slash command records the command exactly as invoked"
 }
 
+# --- an admitted slash command's reply shows the command as invoked ----------
+#
+# Hermes deletes the interaction's own response, so the plugin's reply is the
+# only place the command shows: it carries the command exactly as invoked plus
+# the acknowledgement, at top level and in a thread, pings nobody, fits one
+# Discord message, and a refused command gets its refusal alone.
+
+test_slash_replies_show_the_command_as_invoked() {
+  local home out
+  home="$TMP_ROOT/slash-echo"
+  setup_home "$home"
+  printf '%s\n' "$CHANNEL" > "$home/config/ext-channel"
+  out=$(THREAD=777777777777777777 plugin_env "$home" <<'PY'
+import hashlib, json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+sys.path.insert(0, os.environ["FM_EVENTS_DIR"])
+import fmevents as ev
+home, root = sys.argv[1], sys.argv[2]
+edge = ev.setup(home, root)
+import intake, skill_commands
+G, C, A, T, D = ev.G, ev.C, ev.A, os.environ["THREAD"], os.environ["DENIED"]
+ACK = "Aye, captain - Firstmate has it."
+REFUSED = "Firstmate refused this request: it is not on the local allowlist."
+ctx = Mock()
+skill_commands.register_skill_commands(ctx)
+bearings = {c.args[0]: c.kwargs["handler"] for c in ctx.register_command.call_args_list}["bearings"]
+
+def in_thread(msgid, text, author=A):
+    """A slash command used inside a thread under the channel."""
+    source = SimpleNamespace(platform=SimpleNamespace(value="discord"), chat_id=T,
+        chat_type="thread", user_id=author, user_name="u", thread_id=T, message_id=None)
+    raw = SimpleNamespace(id=int(msgid), guild_id=int(G), channel_id=int(T),
+        channel=SimpleNamespace(id=int(T), parent_id=int(C)), type=SimpleNamespace(value=2),
+        user=SimpleNamespace(id=int(author)))
+    return SimpleNamespace(text=text, source=source, raw_message=raw, message_id=None)
+
+def run(event, handler, args):
+    intake.pre_gateway_dispatch_hook(event)
+    before = len(edge.posts)
+    return handler(args), edge.posts[before:]
+
+def starter(where, msgid):
+    rid = "discord:%s:%s:%s:%s" % (G, C, where, msgid)
+    path = Path(home, "state", "ext-outbox", hashlib.sha256(rid.encode()).hexdigest() + ".thread.json")
+    return json.loads(path.read_text()).get("starter") if path.exists() else None
+
+for name, event, handler, args, where, shown in [
+        ("fm-top", ev.slash("751111111111111111", "/fm ship the login fix"),
+         intake.handle_fm_command, "ship the login fix", C, "/fm ship the login fix"),
+        ("skill-top", ev.slash("752222222222222222", "/bearings lavish"), bearings, "lavish", C,
+         "/bearings lavish"),
+        ("fm-thread", in_thread("753333333333333333", "/fm and the notes"),
+         intake.handle_fm_command, "and the notes", T, "/fm and the notes"),
+        ("skill-thread", in_thread("754444444444444444", "/bearings"), bearings, "", T, "/bearings")]:
+    reply, posts = run(event, handler, args)
+    assert reply == "", (name, reply)
+    assert [p["channel"] for p in posts] == [where], (name, posts)
+    body = posts[0]["body"]
+    assert body["content"] == "<@%s>: %s\n%s" % (A, shown, ACK), (name, body)
+    assert body["allowed_mentions"] == {"parse": []}, (name, body)
+    recorded = starter(where, event.raw_message.id)
+    if where == C:
+        assert recorded == {"texts": [body["content"]], "message_id": posts[0]["id"]}, (name, recorded)
+    else:
+        assert recorded is None, (name, recorded)
+    print("%s=shown" % name)
+
+# Long and mention-laden: one silenced message within Discord's cap, cut
+# visibly, while the request keeps every character.
+long_args = "check <@999999999999999999> and @everyone " + "\U0001F600" * 1000 + " tail"
+reply, posts = run(ev.slash("755555555555555555", "/fm " + long_args), intake.handle_fm_command, long_args)
+body = posts[0]["body"]
+assert reply == "" and len(posts) == 1, (reply, posts)
+assert len(body["content"].encode("utf-16-le")) // 2 <= 2000, len(body["content"])
+assert body["content"].startswith("<@%s>: /fm check <@999999999999999999> and @everyone \U0001F600" % A), body
+assert body["content"].endswith("\U0001F600\u2026\n" + ACK), body["content"][-60:]
+assert body["allowed_mentions"] == {"parse": []}, body
+assert ev.inbox(home)["755555555555555555"]["text"] == long_args
+print("long=cut")
+
+# Refused, at top level and in a thread: the refusal alone, nothing posted.
+for msgid, event, handler, args in [
+        ("756666666666666666", ev.slash("756666666666666666", "/fm let me in", author=D),
+         intake.handle_fm_command, "let me in"),
+        ("757777777777777777", in_thread("757777777777777777", "/bearings", author=D), bearings, "")]:
+    reply, posts = run(event, handler, args)
+    assert (reply, posts) == (REFUSED, []), (msgid, reply, posts)
+    assert msgid not in ev.inbox(home)
+print("refused=alone")
+
+# When the plugin cannot post, Hermes posts the fallback: no attribution and
+# a zero-width space after every "@", so no mention can parse.
+os.environ.pop("DISCORD_BOT_TOKEN")
+args = "ping <@999999999999999999> and @everyone please"
+reply, posts = run(ev.slash("758888888888888888", "/fm " + args), intake.handle_fm_command, args)
+assert posts == [], posts
+assert reply == "/fm ping <@\u200b999999999999999999> and @\u200beveryone please\n" + ACK, repr(reply)
+reply, posts = run(ev.slash("759999999999999999", "/fm " + long_args), intake.handle_fm_command, long_args)
+assert len(reply.encode("utf-16-le")) // 2 <= 2000 and reply.endswith("\u2026\n" + ACK), repr(reply[-60:])
+assert all(reply[i + 1] == "\u200b" for i, char in enumerate(reply) if char == "@"), reply[:80]
+assert starter(C, "758888888888888888") is None
+print("fallback=silenced")
+PY
+  ) || fail "slash reply case failed: $out"
+  for line in fm-top=shown skill-top=shown fm-thread=shown skill-thread=shown long=cut \
+    refused=alone fallback=silenced; do
+    assert_contains "$out" "$line" "slash reply case $line must hold"
+  done
+  pass "an admitted slash command's reply shows the command as invoked, silenced and within Discord's cap"
+}
+
 test_attachment_injection_never_becomes_trusted_text
 
 
@@ -1370,6 +1501,7 @@ test_profile_cache_home_admits_the_profile_cache
 test_skill_commands_come_from_user_invocable_frontmatter
 test_skill_command_files_the_same_request_as_fm
 test_top_level_slash_commands_record_their_invocation
+test_slash_replies_show_the_command_as_invoked
 test_skill_commands_past_discords_cap_are_logged
 test_hermes_dispatches_a_shared_skill_name_to_firstmate
 test_gateway_records_its_systemd_unit

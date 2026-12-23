@@ -32,9 +32,11 @@ For a request that arrived as an ordinary Discord message (payload origin
 ``final`` reply has posted and ``⚠️`` when any reply fails terminally. A
 reaction is best effort and runs only after the delivery outcome is durable,
 so a failed reaction can neither block nor repeat a reply. A slash-command
-request has no message to react to, and none to show what was asked or to
-start a topic thread on: ``slash_starter`` posts the command in the channel
-once and the request's topic thread starts on that post.
+request has no message to react to or to start a topic thread on: the plugin's
+own reply showing the command (``intake.post_command_reply``) is recorded as
+its slash starter, and the request's topic thread starts on that post;
+``slash_starter`` posts the command itself only when that reply was not
+recorded.
 Each chunk-progress record keeps the Discord ids Firstmate posted for its
 request, which is how ``firstmate_post_for`` recognises a reply to one of
 Firstmate's own messages.
@@ -1341,7 +1343,7 @@ def ensure_topic_thread(
     request-wide record, or create a thread only for a top-level message or
     slash request in the dedicated channel. A message request's thread starts
     on its own message; a slash request has none, so its thread starts on the
-    post ``slash_starter`` makes to show the captain's command, and the rest of
+    post ``slash_starter`` returns showing the captain's command, and the rest of
     that post, when it needed more than one message, leads this generation's
     chunks. Discord error 160004 identifies an existing thread by the source
     message id, including when concurrent creators race.
@@ -1457,9 +1459,11 @@ def slash_starter(payload: dict, home: Path, send: SendFn | None = None) -> dict
     """Show a top-level slash request in the channel, posting it at most once.
 
     A slash command is an interaction, so Discord leaves no message showing
-    what the captain asked and nothing to start a topic thread on. The first
-    reply that needs the thread posts ``<@author>: <invocation>`` - the
-    command exactly as invoked, with mentions silenced - split like a reply.
+    what the captain asked and nothing to start a topic thread on. The plugin's
+    reply to the command normally shows it and is recorded here as the
+    starter, which is returned as is. Without that record, the first reply
+    that needs the thread posts ``<@author>: <invocation>`` - the command
+    exactly as invoked, with mentions silenced - split like a reply.
     Its first message goes to the channel and the thread starts on it; the
     caller posts the rest into the thread ahead of its reply.
 
