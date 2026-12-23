@@ -1273,7 +1273,7 @@ A reply that would pass Discord's 2,000-character cap cuts the command and ends 
 If the plugin cannot post, Hermes posts the same text without the attribution and with a zero-width space after every `@`, so even Hermes's own mention settings cannot turn the echo into a ping.
 A refused slash command, or one that could not be recorded, is answered with only its refusal or failure sentence, never with the echo or the acknowledgement.
 For a top-level slash command in the dedicated channel, the plugin records that post as the request's starter in its thread record, and the thread starts on it, so the command shows once.
-When that post was not recorded, the request's first reply first posts `<@author>: <command>` itself, silenced the same way, and the thread starts on that post; the command then shows twice, once in Hermes's fallback acknowledgement and once in that post.
+When that post was not recorded, the request's first reply first posts `<@author>: <command>` itself, silenced the same way, and the thread starts on that post; the command then shows twice, once in the acknowledgement reply and once in that post.
 A command too long for one Discord message starts that post's thread on its first part, and the rest posts into the thread ahead of the reply.
 The poster's command post happens once per request: the poster records the post in the request's thread record, and a send with an unknown outcome is found again by its nonce before any second try.
 A failed post of the command retries the reply when Discord's refusal is temporary or its outcome is unknown, and otherwise leaves the reply to post in place like a failed thread create.
