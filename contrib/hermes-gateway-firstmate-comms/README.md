@@ -98,6 +98,11 @@ At registration the plugin reads the frontmatter of every `SKILL.md` one folder 
 3. The global skill folders, registering each skill with `user-invocable: true` or `disable-model-invocation: true`.
    `FM_EXT_GLOBAL_SKILL_DIRS` in the gateway environment lists them, separated like `PATH`; unset means `~/.agents/skills`, and an empty value turns global skills off.
 
+`FM_EXT_HIDDEN_SKILLS` in the gateway environment lists skill names, separated like `PATH`, that get no slash command from any of those places.
+A hidden skill's place in the registration order goes to the next skill.
+Hiding changes only the command list: `/fm /<name> <text>` and `/<name> <text>` typed in the dedicated channel still reach Firstmate, and the skill's frontmatter is unchanged.
+Unset or empty hides nothing, and a name that matches no skill is logged as a warning.
+
 When two places hold a skill of the same name, the earlier one wins and the gateway log names the shadowed copy.
 Each command takes optional text, and `/<skill> <text>` files the request `/<skill> <text>` through the same intake, allowlist, authority, and fast acknowledgement as `/fm`, so it is exactly what `/fm /<skill> <text>` would file.
 A command's Discord description is the skill's `description`, cut on a word boundary to Discord's 100-character limit.
@@ -109,12 +114,12 @@ A skill whose name is not a valid Discord command name, or is already taken by a
 Discord accepts at most 100 slash commands per bot.
 Hermes fills them with its own commands first, keeps one for `/skill`, then lists plugin commands in registration order, so skill commands past the cap are dropped from Discord's command picker, global skills first.
 A dropped command still reaches Firstmate as `/fm /<name> <text>`, or as `/<name> <text>` typed in the dedicated channel.
-At registration the gateway log lists each skill command as registered, dropped at the cap, or skipped, with the reason, under `firstmate-comms: skill command`.
+At registration the gateway log lists each skill command as registered, dropped at the cap, or skipped, with the reason, hidden skills in their own group, and a warning for any hidden name that matches no skill, under `firstmate-comms: skill command`.
 
 The commands are read once at registration, so the gateway must restart after this plugin or any qualifying skill changes.
 `/updatefirstmate` restarts it after Firstmate fast-forwards, and the owner can ask Firstmate in Discord to refresh skills, for example after editing a global skill; both run `bin/fm-ext-gateway.sh`, whose header owns when it restarts.
 A restart cuts any Hermes chat that is mid-reply.
-[The destination regression test](../../tests/fm-ext-plugin-dest.test.sh) covers the derived list, the precedence, the clash skips, the cap, the description cut, the matching inbox records, and, when the installed Hermes is available, the name takeover through Hermes's real dispatch.
+[The destination regression test](../../tests/fm-ext-plugin-dest.test.sh) covers the derived list, the precedence, the clash skips, the cap, hidden skills, the description cut, the matching inbox records, and, when the installed Hermes is available, the name takeover through Hermes's real dispatch.
 
 ## Dedicated Firstmate channel
 
