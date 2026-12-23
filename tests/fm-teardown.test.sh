@@ -5088,6 +5088,153 @@ SH
   pass "teardown refuses post-terminal session or pane activity, and --force archives first then proceeds"
 }
 
+# Build a landed local-only ship case with a terminal boundary at
+# 2026-01-01 00:00 local time and an empty omp-sessions directory.
+make_finished_omp_activity_case() {  # <case-name> -> echoes case dir
+  local case_dir
+  case_dir=$(make_case "$1")
+  write_meta "$case_dir" local-only ship
+  printf 'tasktmp=%s\n' "$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" update-ref refs/heads/main "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'done: ready in branch fm/task-x1\n' > "$case_dir/state/task-x1.status"
+  : > "$case_dir/state/task-x1.turn-ended"
+  touch -t 202601010000 "$case_dir/state/task-x1.status" "$case_dir/state/task-x1.turn-ended"
+  mkdir -p "$case_dir/tasktmp/omp-sessions"
+  printf '%s\n' "$case_dir"
+}
+
+# Write an OMP JSONL session with pre-boundary entries followed by one raw line,
+# then set its mtime after the boundary.
+write_omp_session_with_after() {  # <case-dir> <after-line> -> echoes session path
+  local case_dir=$1 after=$2 session
+  session="$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf '%s\n%s\n%s\n' \
+    '{"type":"session","version":3,"id":"test","timestamp":"2025-12-30T00:00:00.000Z"}' \
+    '{"type":"message","id":"pre","timestamp":"2025-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}' \
+    "$after" > "$session"
+  touch -t 202601010005 "$session"
+  printf '%s\n' "$session"
+}
+
+assert_omp_bookkeeping_teardown_succeeds() {  # <case-name> <label> <after-line>
+  local case_dir session rc
+  case_dir=$(make_finished_omp_activity_case "$1")
+  session=$(write_omp_session_with_after "$case_dir" "$3")
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "$2: plain teardown should proceed after bookkeeping-only entries: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/data/task-x1/sessions/omp-sessions/s.jsonl" "$2: teardown did not archive the session file"
+  assert_absent "$case_dir/tasktmp" "$2: teardown left tasktmp behind"
+  assert_absent "$case_dir/state/task-x1.meta" "$2: teardown kept the task record"
+}
+
+assert_omp_post_boundary_refusal() {  # <case-dir> <session-file> <label>
+  local case_dir=$1 session=$2 label=$3 rc
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "$label: teardown should refuse post-boundary activity"
+  assert_grep 'REFUSED' "$case_dir/stderr" "$label: refusal did not print REFUSED"
+  assert_grep "$session" "$case_dir/stderr" "$label: refusal did not name the session file"
+  assert_grep 'after its terminal status' "$case_dir/stderr" \
+    "$label: refusal did not say the activity came after the terminal status"
+  assert_present "$case_dir/state/task-x1.meta" "$label: refusal dropped the task record"
+  assert_present "$session" "$label: refusal removed the session file"
+  assert_absent "$case_dir/data/task-x1/sessions" "$label: refusal archived sessions instead of leaving everything intact"
+}
+
+test_teardown_allows_omp_bookkeeping_after_boundary() {
+  assert_omp_bookkeeping_teardown_succeeds teardown-omp-model-usage \
+    "omp-model-usage" \
+    '{"type":"model_usage","id":"usage1","parentId":"pre","timestamp":"2026-01-02T00:00:00.000Z","purpose":"recap"}'
+  assert_omp_bookkeeping_teardown_succeeds teardown-omp-session-exit \
+    "omp-session-exit" \
+    '{"type":"custom","customType":"session_exit","id":"exit1","parentId":"pre","timestamp":"2026-01-02T00:00:00.000Z","data":{"reason":"dispose","kind":"normal"}}'
+  assert_omp_bookkeeping_teardown_succeeds teardown-omp-todo-hud \
+    "omp-todo-hud-state" \
+    '{"type":"custom","customType":"todo_hud_state","id":"hud1","parentId":"pre","timestamp":"2026-01-02T00:00:00.000Z","data":{}}'
+  pass "teardown proceeds when only known OMP bookkeeping entries follow the terminal boundary"
+}
+
+test_teardown_refuses_omp_activity_after_boundary() {
+  local case_dir session
+  local -a names after_lines labels
+  names=(user assistant tool-result tool-start unknown-entry missing-timestamp)
+  labels=("user message" "assistant message" "tool result" "tool start" "unknown entry type" "missing timestamp")
+  after_lines=(
+    '{"type":"message","id":"a1","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}'
+    '{"type":"message","id":"a2","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}'
+    '{"type":"message","id":"a3","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"ok"}]}}'
+    '{"type":"custom","customType":"tool_execution_start","timestamp":"2026-01-02T00:00:00.000Z","data":{"toolName":"bash"}}'
+    '{"type":"unexpected_worker_entry","timestamp":"2026-01-02T00:00:00.000Z","data":{}}'
+    '{"type":"model_usage","id":"no-timestamp"}'
+  )
+  local i
+  for i in "${!names[@]}"; do
+    case_dir=$(make_finished_omp_activity_case "teardown-omp-refuse-${names[$i]}")
+    session=$(write_omp_session_with_after "$case_dir" "${after_lines[$i]}")
+    assert_omp_post_boundary_refusal "$case_dir" "$session" "${labels[$i]}"
+  done
+
+  # An unparseable/truncated last line is never ignorable, even when the file
+  # has valid entries before it.
+  case_dir=$(make_finished_omp_activity_case teardown-omp-refuse-truncated)
+  session="$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf '%s\n%s\n%s' \
+    '{"type":"session","version":3,"id":"test","timestamp":"2025-12-30T00:00:00.000Z"}' \
+    '{"type":"message","id":"pre","timestamp":"2025-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}' \
+    '{"type":"model_usage","timestamp":"2026-01-02T00:00:00.000Z"' > "$session"
+  touch -t 202601010005 "$session"
+  assert_omp_post_boundary_refusal "$case_dir" "$session" "truncated last line"
+
+  # A non-OMP session format keeps the old mtime refusal even when its content
+  # looks like OMP bookkeeping.
+  case_dir=$(make_finished_omp_activity_case teardown-omp-refuse-non-omp)
+  mkdir -p "$case_dir/tasktmp/pi-sessions"
+  session="$case_dir/tasktmp/pi-sessions/p.jsonl"
+  printf '%s\n%s\n%s\n' \
+    '{"type":"session","version":3,"id":"test","timestamp":"2025-12-30T00:00:00.000Z"}' \
+    '{"type":"message","id":"pre","timestamp":"2025-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}' \
+    '{"type":"model_usage","id":"usage1","timestamp":"2026-01-02T00:00:00.000Z"}' > "$session"
+  touch -t 202601010005 "$session"
+  assert_omp_post_boundary_refusal "$case_dir" "$session" "non-OMP session file"
+  pass "teardown refuses messages, tool starts, unknown types, malformed lines, missing timestamps, and non-OMP sessions after the boundary"
+}
+
+test_teardown_refuses_activity_before_omp_bookkeeping() {
+  local case_dir session nested
+  # Main session: real activity, then bookkeeping.
+  case_dir=$(make_finished_omp_activity_case teardown-omp-activity-then-bookkeeping)
+  session="$case_dir/tasktmp/omp-sessions/s.jsonl"
+  printf '%s\n%s\n%s\n%s\n' \
+    '{"type":"session","version":3,"id":"test","timestamp":"2025-12-30T00:00:00.000Z"}' \
+    '{"type":"message","id":"pre","timestamp":"2025-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}' \
+    '{"type":"message","id":"live","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"still working"}]}}' \
+    '{"type":"model_usage","id":"usage1","timestamp":"2026-01-02T00:01:00.000Z","purpose":"recap"}' > "$session"
+  touch -t 202601010005 "$session"
+  assert_omp_post_boundary_refusal "$case_dir" "$session" "activity before main-session bookkeeping"
+
+  # Nested subagent session: main session is bookkeeping-only, the nested file
+  # carries real activity followed by session_exit.
+  case_dir=$(make_finished_omp_activity_case teardown-omp-nested-activity)
+  session=$(write_omp_session_with_after "$case_dir" \
+    '{"type":"model_usage","id":"usage1","timestamp":"2026-01-02T00:00:00.000Z","purpose":"recap"}')
+  mkdir -p "$case_dir/tasktmp/omp-sessions/sess1"
+  nested="$case_dir/tasktmp/omp-sessions/sess1/Reviewer.jsonl"
+  printf '%s\n%s\n%s\n%s\n' \
+    '{"type":"session","version":3,"id":"nested","timestamp":"2025-12-30T00:00:00.000Z"}' \
+    '{"type":"message","id":"pre","timestamp":"2025-12-30T00:00:01.000Z","message":{"role":"assistant","content":[]}}' \
+    '{"type":"message","id":"live","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"still working"}]}}' \
+    '{"type":"custom","customType":"session_exit","timestamp":"2026-01-02T00:01:00.000Z","data":{"reason":"dispose"}}' > "$nested"
+  touch -t 202601010005 "$nested"
+  assert_omp_post_boundary_refusal "$case_dir" "$nested" "activity before nested-session bookkeeping"
+  pass "teardown still refuses real activity followed by OMP bookkeeping in main and nested session files"
+}
+
 test_ordinary_teardown_still_retires_its_own_poll_and_refuses_an_unsafe_one
 test_second_mate_pr_ready_teardown_leaves_main_tracking_the_pr
 test_close_window_closes_endpoint_and_keeps_records
@@ -5097,3 +5244,6 @@ test_teardown_archives_sessions_and_inbox
 test_teardown_archives_writes_after_first_snapshot
 test_secondmate_teardown_skips_post_terminal_activity_refusal
 test_teardown_refuses_post_terminal_activity_and_force_archives
+test_teardown_allows_omp_bookkeeping_after_boundary
+test_teardown_refuses_omp_activity_after_boundary
+test_teardown_refuses_activity_before_omp_bookkeeping

@@ -88,6 +88,7 @@ make_fake_root() {
   ln -s "$ROOT/bin/fm-secondmate-registry-lib.sh" "$fake/bin/fm-secondmate-registry-lib.sh"
   ln -s "$ROOT/bin/fm-secondmate-parent-lib.sh" "$fake/bin/fm-secondmate-parent-lib.sh"
   ln -s "$ROOT/bin/fm-secondmate-nudge-lib.sh" "$fake/bin/fm-secondmate-nudge-lib.sh"
+  ln -s "$ROOT/bin/fm-session-activity-lib.sh" "$fake/bin/fm-session-activity-lib.sh"
   # fm-backlog-transition-lib.sh + fm-timeout-lib.sh: teardown sources the
   # transition library for the fused backlog close; it sources the timeout
   # library itself.
@@ -183,6 +184,7 @@ test_teardown_skips_gracefully_without_tasktmp() {
   ln -s "$ROOT/bin/fm-secondmate-registry-lib.sh" "$fake/bin/fm-secondmate-registry-lib.sh"
   ln -s "$ROOT/bin/fm-secondmate-parent-lib.sh" "$fake/bin/fm-secondmate-parent-lib.sh"
   ln -s "$ROOT/bin/fm-secondmate-nudge-lib.sh" "$fake/bin/fm-secondmate-nudge-lib.sh"
+  ln -s "$ROOT/bin/fm-session-activity-lib.sh" "$fake/bin/fm-session-activity-lib.sh"
   cat > "$fake/bin/fm-guard.sh" <<'SH'
 #!/usr/bin/env bash
 exit 0

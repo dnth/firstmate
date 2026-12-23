@@ -65,7 +65,11 @@
 # additionally refuses before touching anything when the pane is busy or a
 # worker session file was modified after the newest turn-ended marker or
 # terminal status line, naming the activity and leaving the pane, tasktmp, and
-# records intact. --force still archives first and proceeds.
+# records intact. For a newer OMP JSONL session file, the decision reads the
+# content tail instead of trusting mtime: only the known bookkeeping entries
+# owned by bin/fm-session-activity-lib.sh are ignorable, and any other entry,
+# unparseable line, missing timestamp, or unknown session format still refuses.
+# --force still archives first and proceeds.
 # Before destructive cleanup, teardown validates task check artifacts as
 # ordinary single-link files on the state device. It refuses and preserves
 # task state when that proof fails; otherwise it removes the task's check,
@@ -299,6 +303,10 @@ SUB_HOME_MARKER=".fm-secondmate-home"
 . "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# Content-based post-terminal session activity decision; owns the OMP
+# ignorable bookkeeping entry list.
+# shellcheck source=bin/fm-session-activity-lib.sh
+. "$SCRIPT_DIR/fm-session-activity-lib.sh"
 # shellcheck source=bin/fm-nm-run-lib.sh
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 if [ "$#" -lt 1 ] || ! fm_task_id_path_safe "$1"; then
@@ -680,8 +688,12 @@ MODE=$(grep '^mode=' "$META" | cut -d= -f2- || true)
 
 if [ "$(uname)" = Darwin ]; then
   teardown_path_mtime() { stat -f %m "$1" 2>/dev/null; }
+  teardown_path_mtime_precise() { teardown_path_mtime "$1"; }
 else
   teardown_path_mtime() { stat -c %Y "$1" 2>/dev/null; }
+  teardown_path_mtime_precise() {
+    stat -c '%.9Y' "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null
+  }
 fi
 
 teardown_session_dirs() {  # <task-tmp>
@@ -690,22 +702,18 @@ teardown_session_dirs() {  # <task-tmp>
   find "$root" -mindepth 1 -maxdepth 1 -type d \( -name 'sessions' -o -name 'sessions-*' -o -name '*sessions' \) 2>/dev/null
 }
 
-teardown_session_files() {  # <task-tmp>
-  local dir
-  while IFS= read -r dir; do
-    [ -n "$dir" ] || continue
-    find "$dir" -type f 2>/dev/null
-  done < <(teardown_session_dirs "$1")
-}
-
 # Plain teardown must not erase a pane's activity that arrived after the worker
 # reported a terminal status. The semantic busy verdict is authoritative for a
 # live pane; separately, a harness session file whose mtime is newer than the
-# newest turn-ended marker or terminal status line proves the worker touched
+# newest turn-ended marker or terminal status line may prove the worker touched
 # its session after that boundary. Refuse naming the activity before any
 # mutation; --force archives first and proceeds (caller gates this call).
+teardown_mtime_gt() {  # <decimal-a> <decimal-b>
+  awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'
+}
+
 teardown_refuse_post_terminal_activity() {
-  local busy_verdict marker m ref_mtime='' f fm
+  local busy_verdict marker tp ref_mtime='' ref_precise='' f fm reason dir
   # Secondmates are exempt: their retirement is owned by the secondmate
   # provisioning path with its own idle and handoff checks, and a persistent
   # supervision pane is routinely busy, so this refusal would block legitimate
@@ -713,35 +721,40 @@ teardown_refuse_post_terminal_activity() {
   [ "$KIND" != secondmate ] || return 0
   for marker in "$STATE/$ID.turn-ended" "$STATE/$ID".turn-ended.*; do
     [ -e "$marker" ] || continue
-    m=$(teardown_path_mtime "$marker" || true)
-    [ -n "$m" ] || continue
-    if [ -z "$ref_mtime" ] || [ "$m" -gt "$ref_mtime" ]; then
-      ref_mtime=$m
+    tp=$(teardown_path_mtime_precise "$marker" 2>/dev/null || true)
+    [ -n "$tp" ] || continue
+    if [ -z "$ref_precise" ] || teardown_mtime_gt "$tp" "$ref_precise"; then
+      ref_precise=$tp
     fi
   done
   if status_is_terminal_verb "$(last_status_line "$STATE/$ID.status")"; then
-    m=$(teardown_path_mtime "$STATE/$ID.status" || true)
-    if [ -n "$m" ] && { [ -z "$ref_mtime" ] || [ "$m" -gt "$ref_mtime" ]; }; then
-      ref_mtime=$m
+    tp=$(teardown_path_mtime_precise "$STATE/$ID.status" 2>/dev/null || true)
+    if [ -n "$tp" ] && { [ -z "$ref_precise" ] || teardown_mtime_gt "$tp" "$ref_precise"; }; then
+      ref_precise=$tp
     fi
   fi
   # No terminal boundary means no post-terminal activity to protect; skip the
   # live probe so a fresh task's launch turn does not block teardown.
-  [ -n "$ref_mtime" ] || return 0
+  [ -n "$ref_precise" ] || return 0
+  ref_mtime=${ref_precise%%.*}
   busy_verdict=$(fm_busy_classify_live "$BACKEND" "$T" "$(fm_meta_get "$META" harness)" "$ID" "$STATE" "fm-$ID" 2>/dev/null || true)
   if [ "${busy_verdict%% *}" = busy ]; then
     echo "REFUSED: task $ID's pane is still busy after its terminal status ($busy_verdict); leave it running or pass --force after explicit approval to archive and tear down" >&2
     return 1
   fi
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    fm=$(teardown_path_mtime "$f" || true)
-    [ -n "$fm" ] || continue
-    if [ "$fm" -gt "$ref_mtime" ]; then
-      echo "REFUSED: task $ID's session file $f was modified at $fm, after its terminal status boundary at $ref_mtime; leave it intact or pass --force after explicit approval to archive and tear down" >&2
-      return 1
-    fi
-  done < <(teardown_session_files "$TASK_TMP")
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      fm=$(teardown_path_mtime "$f" || true)
+      [ -n "$fm" ] || continue
+      [ "$fm" -gt "$ref_mtime" ] || continue
+      if ! reason=$(fm_session_post_boundary_activity "${dir##*/}" "$f" "$ref_precise"); then
+        echo "REFUSED: task $ID's session file $f was modified at $fm, after its terminal status boundary at $ref_mtime (${reason:-unverified session activity}); leave it intact or pass --force after explicit approval to archive and tear down" >&2
+        return 1
+      fi
+    done < <(find "$dir" -type f 2>/dev/null)
+  done < <(teardown_session_dirs "$TASK_TMP")
   return 0
 }
 
