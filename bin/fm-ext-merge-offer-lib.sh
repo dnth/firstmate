@@ -7,11 +7,14 @@
 #
 # Which labels. An option offers a merge when its label has the word merge,
 # merges, merging, or auto-merge, not directly negated ("don't merge"), followed
-# by a pull request number: "Merge PR 107", "Merge #107", "Merge 107 now",
-# "Merge owner/name#107", "Merge PRs 107 and 108", or a /pull/107 URL. A bare
-# number or "#N" counts only directly after the merge word or within a list after
-# PR, PRs, or pull request(s), so "Merge PR 5 after #12 lands" checks only 5.
-# Every number named that way is checked. A label that names no number
+# by a list of pull request references. A reference is N, #N, owner/name#N, or
+# https://github.com/owner/name/pull/N, optionally preceded by PR, PRs, or pull
+# request(s); references are joined by a comma, "and", "&", "+", or "/". The list
+# counts only when it starts directly after the merge word or directly after PR,
+# PRs, or pull request(s): "Merge PR 107", "Merge #107", "Merge 107 now",
+# "Merge PR owner/name#107", "Merge PRs 107 and 108", "Merge KCC PR 1561". A
+# reference elsewhere is ignored, so "Merge PR 5 after #12 lands" checks only 5.
+# Every reference in a counted list is checked. A label that names no number
 # ("Merge it") cannot be checked and is not refused.
 #
 # Which repository. A label that names its repository ("owner/name#107" or a
@@ -49,23 +52,21 @@ _FM_EXT_MERGE_OFFER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/nul
 # when the label names its repository. Returns 1 when unreadable.
 fm_ext_merge_offer_prs() {
   jq -r --arg negation "$FM_EXT_DECISION_CONFIRM_NEGATION_PATTERN" '
-    def number: "#?[0-9]+\\b(?![.][0-9])";
-    def more: "(?:\\s*(?:,\\s*and\\b|,|and\\b|&|\\+|/)\\s*" + number + ")*";
-    def name: "([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)";
-    def numbers: scan("[0-9]+") | tonumber | select(. > 0);
+    def name: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
+    def pr: "(?:PRs?|pull requests?)";
+    def ref: "(?:(?:https?://)?(?:www[.])?github[.]com/" + name + "/pull/[0-9]+\\b|" + name + "#[0-9]+\\b"
+      + "|#?[0-9]+\\b(?![.][0-9])(?!\\s+(?:" + pr + "|commits?|branch(?:es)?|files?|docs?)\\b))";
+    def item: "(?:" + pr + "\\s*)?" + ref;
+    def sep: "\\s*(?:,\\s*and\\b|,|and\\b|&|\\+|/)\\s*";
     [ .[].label as $lbl
       | first($lbl
           | match("\\b(?:auto-?)?merg(?:e|es|ing)\\b"; "gi") as $m
           | select($lbl[0:$m.offset] | test($negation; "i") | not)
-          | $lbl[$m.offset + $m.length:]) as $tail
-      | ($tail | match("^\\s*" + number + "(?!\\s+(?:PRs?|pull requests?|commits?|branch(?:es)?|files?|docs?)\\b)" + more; "gi")
-           | {repo: null, n: (.string | numbers)}),
-        ($tail | match("\\b(?:PRs?|pull requests?)\\s*" + number + more; "gi")
-           | {repo: null, n: (.string | numbers)}),
-        ($tail | match("^\\s*" + name + "#[0-9]+\\b(?![.][0-9])" + more; "g")
-           | {repo: .captures[0].string, n: (.string | sub("^[^#]*#"; "") | numbers)}),
-        ($tail | match("(?:github[.]com/" + name + ")?/pull/" + number + more; "gi")
-           | {repo: .captures[0].string, n: (.string | sub("^.*/pull/"; "") | numbers)}) ]
+          | $lbl[$m.offset + $m.length:])
+      | match("(?:^\\s*|\\b" + pr + "\\s*)" + item + "(?:" + sep + item + ")*"; "gi").string
+      | match("(?:github[.]com/(" + name + ")/pull/|(" + name + ")#)?#?([0-9]+)\\b"; "gi")
+      | {repo: (.captures[0].string // .captures[1].string), n: (.captures[2].string | tonumber)}
+      | select(.n > 0) ]
     | unique | .[] | "\(.n)" + (if .repo then "\t\(.repo)" else "" end)
   ' <<<"$1" 2>/dev/null
 }

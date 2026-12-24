@@ -997,14 +997,16 @@ LIST
 
   # Only the pull requests the label offers are read, not a "#N" it mentions.
   : > "$home/gh.log"
-  ask_merge mention-call --repo octo/widget --option "Merge PR 5 after #12 lands" --option "Merge other/repo#388 and 389" \
+  ask_merge mention-call --repo octo/widget --option "Merge PR 5 after #12 lands" --option "Merge other/repo#388 and other/repo#389, PR other/repo#390 and 6" \
     --option "Merge https://github.com/third/app2/pull/77" --no-standard-options
   [ "$rc" -eq 0 ] || fail "ask refused labels naming green pull requests: $out"
   assert_grep "pr checks 5 --repo octo/widget" "$home/gh.log" "the offered PR 5 was not read"
   assert_grep "pr checks 388 --repo other/repo" "$home/gh.log" "PR 388 was not read from the repository its label names"
-  assert_grep "pr checks 389 --repo other/repo" "$home/gh.log" "PR 389 was not read from the repository its label names"
+  assert_grep "pr checks 389 --repo other/repo" "$home/gh.log" "the second qualified PR 389 was not read from its repository"
+  assert_grep "pr checks 390 --repo other/repo" "$home/gh.log" "a qualified PR after 'PR' was not read from its repository"
+  assert_grep "pr checks 6 --repo octo/widget" "$home/gh.log" "a plain number beside a qualified one was not read from --repo"
   assert_grep "pr checks 77 --repo third/app2" "$home/gh.log" "PR 77 was not read from the repository its URL names"
-  if grep -qE "pr checks (12|2) |pr checks (388|389|77) --repo octo/widget" "$home/gh.log"; then
+  if grep -qE "pr checks (12|2) |pr checks (388|389|390|77) --repo octo/widget" "$home/gh.log"; then
     fail "a mentioned number was read, or a named PR was read from --repo: $(cat "$home/gh.log")"
   fi
 
