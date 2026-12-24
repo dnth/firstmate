@@ -12,6 +12,9 @@ set -u
 
 BEARINGS="$ROOT/bin/fm-bearings-snapshot.sh"
 TMP_ROOT=$(fm_test_tmproot fm-bearings)
+# The product's 8s per-home summary bound races slow CI runners (stock Bash 3.2
+# on macOS Intel). Only the timeout test exercises that bound, and it sets its own.
+export FM_SNAPSHOT_SECONDMATE_TIMEOUT=${FM_SNAPSHOT_SECONDMATE_TIMEOUT:-120}
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 
@@ -1991,8 +1994,11 @@ EOF
         and (.reason | contains("unreadable-child"))))
   ' >/dev/null || fail "end-to-end mixed-domain projection was wrong: $json"
 
+  # End sed's appended text with a newline: macOS 15 sed adds none itself, so the
+  # next backlog line would be joined onto the inserted item.
   sed '/unreadable-child/a\
-- [ ] ordinary-orphan - Unowned release task (repo: sshhip) (kind: ship)' \
+- [ ] ordinary-orphan - Unowned release task (repo: sshhip) (kind: ship)
+' \
     "$sshhip/data/backlog.md" > "$sshhip/data/backlog.next"
   mv "$sshhip/data/backlog.next" "$sshhip/data/backlog.md"
   canonical=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_NOW=2026-07-11T18:00:00Z \
@@ -2030,7 +2036,8 @@ EOF
       and [.landed[].id] == ["prior-release"]
   ' >/dev/null || fail "an unowned unknown child discarded the readable home: $canonical"
   sed '/## In flight/a\
-- [ ] unreadable-child - Submit App Store build (repo: sshhip) (kind: ship)' \
+- [ ] unreadable-child - Submit App Store build (repo: sshhip) (kind: ship)
+' \
     "$sshhip/data/backlog.md" > "$sshhip/data/backlog.next"
   mv "$sshhip/data/backlog.next" "$sshhip/data/backlog.md"
 

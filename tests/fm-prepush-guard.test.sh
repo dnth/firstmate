@@ -483,7 +483,8 @@ test_teardown_retires_the_guard() {
   hooks_dir=$(send_log_hooks_dir "$CASE_DIR/send.log")
   assert_present "$hooks_dir/pre-push" "strip layer hooks dir missing after spawn"
   assert_present "/tmp/fm-$id/prepush-guard/pre-push" "guard hooks dir missing after spawn"
-  assert_grep "tasktmp=/tmp/fm-$id" "$HOME_DIR/state/$id.meta" \
+  # Spawn records the physical path; /tmp is a symlink to /private/tmp on macOS.
+  assert_grep "tasktmp=$(cd "/tmp/fm-$id" && pwd -P)" "$HOME_DIR/state/$id.meta" \
     "task meta did not record the task temp root the guard lives under"
 
   : > "$HOME_DIR/state/$id.allow-rewrite"
