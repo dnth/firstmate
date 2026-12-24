@@ -274,7 +274,17 @@ function argumentsOf(position) {
 }
 
 function quietGrep(name, args) {
-  return GREPS.has(name) && args.some(({ value }) => /^(?:-[A-Za-z]*[qclL][A-Za-z]*|--quiet|--silent|--count|--files-with-matches|--files-without-match)$/.test(value));
+  if (!GREPS.has(name)) return false;
+  const [quiet, valued] = name === "rg" ? ["qcl", "efmABCEgjMrtT"] : ["qclL", "efmABCdD"];
+  return args.some(({ value }) => {
+    if (/^--(?:quiet|silent|count|files-with-matches|files-without-match)$/.test(value)) return true;
+    if (!/^-[A-Za-z]/.test(value)) return false;
+    for (const letter of value.slice(1)) {
+      if (valued.includes(letter)) return false;
+      if (quiet.includes(letter)) return true;
+    }
+    return false;
+  });
 }
 
 // Where a command's own output ends up.

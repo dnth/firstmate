@@ -209,6 +209,10 @@ test_printed_secrets() {
     'cat data/secrets/*' \
     'cd data/secrets && cat key' \
     'grep TOKEN .env' \
+    'rg -L TOKEN .env' \
+    'rg -tc TOKEN .env' \
+    'grep -ecl .env' \
+    'cat .env | rg -L TOKEN' \
     'sed -n 1p .env' \
     'cat .env | grep TOKEN | cut -d= -f2' \
     'echo "$(cat .env)"' \
@@ -225,6 +229,11 @@ test_printed_secrets() {
     'grep -q TOKEN .env && echo set' \
     'grep -c = .env' \
     'grep -l TOKEN .env data/secrets/api.env' \
+    'rg -l TOKEN .env' \
+    'rg -c TOKEN .env' \
+    'rg -q TOKEN .env' \
+    'grep -rl TOKEN data/secrets' \
+    'grep -qi token .env' \
     'wc -l .env' \
     'ls data/secrets' \
     'cat .env.example' \
