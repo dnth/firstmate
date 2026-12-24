@@ -230,8 +230,10 @@ test_agy_teardown_preserves_dotted_sibling() {
   for suffix in meta status busy-gen; do
     printf 'sibling %s\n' "$suffix" > "$state/$sibling.$suffix"
   done
+  printf 'discard %s' "$id" | FM_DATA_OVERRIDE="$HOME_DIR/data" "$ROOT/bin/fm-captain-words.sh" record \
+    --channel terminal --author captain >/dev/null || fail "could not record the captain's discard words"
   out=$(FM_TEARDOWN_GUARD_DONE=1 AGY_TEST_COMMAND="$ROOT/bin/fm-teardown.sh" \
-    run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" --force) || fail "scout teardown failed: $out"
+    run_spawn "$id" "$FAKEBIN_DIR:$BASE_PATH" --force --captain-instruction "discard $id") || fail "scout teardown failed: $out"
   assert_absent "$state/$id.agy-conversation.$gen" "teardown left the scout's conversation pointer"
   assert_absent "$state/$id.agy-brief.md" "teardown left the scout's private brief"
   for suffix in meta status busy-gen; do
