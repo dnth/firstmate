@@ -137,7 +137,7 @@ family_for_basename() {
     fm-python-pretool-check.test.sh|\
     fm-classify-decision-key.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|\
-    fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
+    fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|fm-captain-words.test.sh|\
     fm-pane-autoclose.test.sh|\
     fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-grok-harness.test.sh|\
     fm-hermes-harness.test.sh|fm-hermes-sandbox.test.sh|fm-kimi-harness.test.sh|fm-agy-harness.test.sh|fm-herdr-lab.test.sh|fm-lint.test.sh|\

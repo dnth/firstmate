@@ -667,7 +667,7 @@ test_hermes_spawn_tui_skill_state_and_teardown() {
   [ "$interrupt_state" = 'idle fm-interrupt' ] || fail "Hermes Ctrl+C did not record the interrupt edge: $interrupt_state"
   fixture_env "$SEND" "$TEST_ID" /exit || fail "Hermes /exit did not stop the persistent TUI"
 
-  fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 || fail "Hermes teardown failed"
+  fixture_env "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$TEST_ID" >/dev/null 2>&1 || fail "Hermes teardown failed"
   assert_absent "$WORKTREE_DIR/.fm-hermes-turnend" "Hermes pointer survived teardown"
   assert_absent "$registry" "Hermes registry token survived teardown"
   assert_absent "$HOME_DIR/state/$TEST_ID.hermes-turnend-token" "Hermes state token survived teardown"
@@ -747,7 +747,7 @@ test_workers_and_scouts_preserve_raw_launch_commands() {
     fi
     assert_contains "$out" "spawned $TEST_ID harness=custom-agent" "raw $kind launch lost its executable identity"
     assert_contains "$(cat "$CASE_DIR/commands.log")" "custom-agent --flag" "raw $kind command was not submitted"
-    fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 || fail "raw $kind fixture teardown failed"
+    fixture_env "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$TEST_ID" >/dev/null 2>&1 || fail "raw $kind fixture teardown failed"
   done
   pass "workers and scouts preserve raw launch commands"
 }
@@ -785,7 +785,7 @@ test_hermes_ready_gate_survives_c_locale() {
     || fail "Hermes spawn failed under a C locale: $out"
   assert_contains "$out" "spawned $TEST_ID harness=hermes" "C-locale Hermes spawn lost its launch line"
   assert_grep "/reasoning low" "$CASE_DIR/commands.log" "C-locale Hermes spawn did not confirm its reasoning setup"
-  fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 \
+  fixture_env "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$TEST_ID" >/dev/null 2>&1 \
     || fail "C-locale Hermes fixture teardown failed"
   pass "the Hermes ready and reasoning launch gates match under a C locale"
 }
@@ -804,7 +804,7 @@ test_hermes_spawn_resumes_existing_tui_session() {
   assert_contains "$(cat "$CASE_DIR/commands.log")" "Resume the task from the brief at" \
     "Hermes resumed TUI did not receive the recovery-specific brief pointer"
   fixture_env "$SEND" "$TEST_ID" /exit >/dev/null || fail "Hermes resumed TUI did not exit cleanly"
-  fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 || fail "Hermes resumed fixture teardown failed"
+  fixture_env "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$TEST_ID" >/dev/null 2>&1 || fail "Hermes resumed fixture teardown failed"
   pass "Hermes persistent TUI resumes the exact task-bound session"
 }
 
@@ -836,7 +836,7 @@ test_hermes_spawn_refuses_unusable_session_sidecar() {
     --model gpt-5.6-sol --effort medium --mode no-mistakes --yolo off >/dev/null \
     || fail "Hermes spawn refused a clean first launch after the sidecar was removed"
   fixture_env "$SEND" "$TEST_ID" /exit >/dev/null || fail "stale-sidecar fixture did not exit cleanly"
-  fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 \
+  fixture_env "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$TEST_ID" >/dev/null 2>&1 \
     || fail "stale-sidecar fixture teardown failed"
   pass "an unusable Hermes session sidecar refuses the spawn by name instead of wedging it"
 }
@@ -961,7 +961,7 @@ test_hermes_busy_record_outranks_rendered_ready_footer() {
     _ "$ROOT" "$TEST_ID" "$HOME_DIR/state" "$working")
   [ "$busy" = 'busy hermes-tui' ] \
     || fail "the rendered busy footer was not consulted once no trusted record remained: $busy"
-  fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 \
+  fixture_env "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$TEST_ID" >/dev/null 2>&1 \
     || fail "Hermes record-precedence fixture teardown failed"
   pass "a trusted Hermes lifecycle record outranks the rendered footer in both directions"
 }
@@ -1443,7 +1443,7 @@ test_hermes_scout_defaults_model_and_preserves_every_effort() {
       "Hermes scout did not apply session-scoped reasoning effort $effort"
     assert_grep "model=gpt-5.6-sol" "$HOME_DIR/state/$TEST_ID.meta" "Hermes scout metadata lost the default model"
     assert_grep "effort=$effort" "$HOME_DIR/state/$TEST_ID.meta" "Hermes scout metadata lost effort $effort"
-    fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 || fail "Hermes scout fixture teardown failed"
+    fixture_env "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$TEST_ID" >/dev/null 2>&1 || fail "Hermes scout fixture teardown failed"
   done
   pass "Hermes scouts default to gpt-5.6-sol on openai-codex and apply low/medium/high/xhigh/max reasoning per session"
 }
@@ -1464,7 +1464,7 @@ test_hermes_spawn_selects_provider_from_qualified_model() {
   assert_grep '/reasoning high' "$CASE_DIR/commands.log" "Hermes spawn did not apply its session-scoped reasoning effort"
   assert_grep 'model=anthropic/claude-opus-5-5' "$HOME_DIR/state/$TEST_ID.meta" \
     "Hermes metadata lost the provider-qualified model a relaunch recovers"
-  fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 || fail "Hermes provider fixture teardown failed"
+  fixture_env "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$TEST_ID" >/dev/null 2>&1 || fail "Hermes provider fixture teardown failed"
 
   TEST_ID=hermes-provider-no-effort-x23
   rec=$(make_case provider-no-effort "$TEST_ID")
@@ -1473,7 +1473,7 @@ test_hermes_spawn_selects_provider_from_qualified_model() {
     --model anthropic/claude-opus-5-5 --mode no-mistakes --yolo off >/dev/null 2>&1 \
     || fail "Hermes spawn without an effort was refused"
   assert_no_grep '/reasoning ' "$CASE_DIR/commands.log" "Hermes spawn without an effort submitted a /reasoning command"
-  fixture_env "$TEARDOWN" "$TEST_ID" --force >/dev/null 2>&1 || fail "Hermes no-effort fixture teardown failed"
+  fixture_env "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$TEST_ID" >/dev/null 2>&1 || fail "Hermes no-effort fixture teardown failed"
 
   for bad in /claude-opus-5-5 anthropic/ 'bad provider/claude-opus-5-5'; do
     TEST_ID=hermes-provider-bad-x24

@@ -76,6 +76,7 @@ test_accepted_blocked_task_lands_under_captain_instruction() {
   local case_dir rc words
   words='Captain 2026-10-06: land task-l1 without the hardware check'
   case_dir=$(make_case override accepted-blocked)
+  fm_test_captain_said "$case_dir/data" "$words"
 
   run_merge_local "$case_dir" task-l1 --captain-instruction "$words" \
     > "$case_dir/stdout" 2> "$case_dir/stderr"
@@ -90,6 +91,26 @@ test_accepted_blocked_task_lands_under_captain_instruction() {
     "$case_dir/data/task-l1/captain-merge-instructions.jsonl" >/dev/null \
     || fail "override: the verbatim instruction was not recorded in the task's durable record"
   pass "fm-merge-local lands an accepted-blocked task under a recorded captain instruction"
+}
+
+# The words must be the captain's own (bin/fm-captain-words.sh): an expanded
+# version of what is on record refuses before the landing and writes nothing.
+test_unsaid_captain_instruction_is_refused() {
+  local case_dir rc before
+  case_dir=$(make_case unsaid accepted-blocked)
+  before=$(main_sha "$case_dir")
+  fm_test_captain_said "$case_dir/data" "Agree with recs"
+
+  run_merge_local "$case_dir" task-l1 --captain-instruction "Agree with recs: land task-l1" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+
+  expect_code 1 "$rc" "unsaid: words the captain never said authorized the landing"
+  assert_grep "own recorded words" "$case_dir/stderr" "unsaid: the refusal did not say the words must be the captain's own"
+  [ "$(main_sha "$case_dir")" = "$before" ] || fail "unsaid: main moved on unsaid words"
+  assert_absent "$case_dir/data/task-l1/captain-merge-instructions.jsonl" \
+    "unsaid: a refusal wrote an override record"
+  pass "fm-merge-local refuses a captain instruction that is not the captain's recorded words"
 }
 
 test_blank_captain_instruction_is_rejected() {
@@ -129,6 +150,7 @@ test_invalid_receipt_override_is_recorded() {
   words='Captain 2026-10-06: land task-l1 despite its malformed receipt evidence'
   case_dir=$(make_case invalid-override success)
   printf '%s\n' '{malformed receipt' > "$case_dir/data/task-l1/evidence.jsonl"
+  fm_test_captain_said "$case_dir/data" "$words"
 
   run_merge_local "$case_dir" task-l1 --captain-instruction "$words" \
     > "$case_dir/stdout" 2> "$case_dir/stderr"
@@ -197,6 +219,7 @@ test_missing_done_head_refuses
 
 test_accepted_blocked_task_is_refused
 test_accepted_blocked_task_lands_under_captain_instruction
+test_unsaid_captain_instruction_is_refused
 test_blank_captain_instruction_is_rejected
 test_invalid_receipt_evidence_is_refused
 test_invalid_receipt_override_is_recorded

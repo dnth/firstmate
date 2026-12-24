@@ -389,6 +389,15 @@ test_2_standing_click_files_one_request_for_a_worker_key() {
     || fail "the request lost the key, option, decision text, audit, or authority: $record"
   assert_grep "ext-request $(jq -r .slug <<<"$record")" "$home/state/.wake-queue" \
     "the click request must wake Firstmate like any other request"
+  # The decision path files the chosen label as the clicker's words; the
+  # button's intake request text never counts as words of its own.
+  jq -se --arg key "$KEY" --arg captain "$CAPTAIN" --arg rid "$(jq -r .request_id <<<"$record")" '
+    (map(select(.channel == "discord-button")) | length == 1
+      and .[0].text == "North" and .[0].author == $captain and .[0].decision_key == $key
+      and .[0].request_id == $rid and .[0].at == "2026-10-11T12:00:00Z")
+    and (map(select(.text | startswith("Decision answer by button"))) | length == 0)' \
+    "$home/data/captain-words.jsonl" >/dev/null \
+    || fail "the click did not file exactly its label as the captain's words: $(cat "$home/data/captain-words.jsonl" 2>&1)"
 
   # The post's buttons go off at once with the sent line.
   out=$(reconcile "$home" False)
@@ -1195,6 +1204,17 @@ test_13_published_requests_retry_the_original_identity() {
     [ "$record" = "$original" ] || fail "retry changed the original choice or audit"
     [ -f "$home/state/ext-context/$(jq -r '.slug' <<<"$record").offered.json" ] || fail "retry did not offer the original request"
     [ "$(resolved_lines "$home" pick)" = 0 ] || fail "retry recorded an answer itself"
+    if [ "$choice" = option ]; then
+      jq -se --arg request "$request" --arg captain "$CAPTAIN" '
+        map(select(.channel == "discord-button")) | length == 1
+        and .[0].text == "South" and .[0].request_id == $request and .[0].author == $captain' \
+        "$home/data/captain-words.jsonl" >/dev/null \
+        || fail "a published click whose notification failed did not record its label exactly once: $(cat "$home/data/captain-words.jsonl" 2>&1)"
+    else
+      [ ! -f "$home/data/captain-words.jsonl" ] \
+        || jq -se 'map(select(.channel == "discord-button")) | length == 0' "$home/data/captain-words.jsonl" >/dev/null \
+        || fail "a Discuss click recorded words as a button answer"
+    fi
   done
   pass "13 option and Discuss retries preserve published request identity and payload after notification failure"
 }

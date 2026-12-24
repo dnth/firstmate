@@ -65,7 +65,10 @@
 # acceptance criterion; a PR whose head is not the reviewed head; a PR whose
 # reported checks are not all green; and a PR missing a check its base branch
 # requires. A decision recorded on another task never qualifies, and neither
-# does an instruction naming neither this PR nor the task. Every approval used
+# does an instruction naming neither this PR nor the task. Any
+# --captain-instruction is refused first, before anything is recorded, unless
+# it quotes one whole captain message, sentence, or line in the captain's words
+# record within the last 24 hours (bin/fm-captain-words.sh). Every approval used
 # for a yolo-off merge is appended to the task's durable merge record
 # (data/<id>/captain-merge-instructions.jsonl) as an fm-merge-approval.v1 line
 # before the merge runs; a record that cannot be written refuses the merge.
@@ -260,6 +263,10 @@ META="$STATE/$ID.meta"
 if [ ! -f "$META" ] || [ -L "$META" ]; then
   echo "error: task metadata is unavailable" >&2
   exit 1
+fi
+if [ -n "$CAPTAIN_INSTRUCTION" ]; then
+  fm_merge_guard_instruction_recorded "${FM_DATA_OVERRIDE:-$FM_HOME/data}" \
+    "$CAPTAIN_INSTRUCTION" "$ID" "$URL" || exit 1
 fi
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 [ -n "$MODE" ] || MODE=$(grep '^custody_mode=' "$META" | tail -1 | cut -d= -f2- || true)

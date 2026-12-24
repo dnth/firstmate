@@ -296,7 +296,16 @@ EOF
 }
 
 run_pr_merge() {
-  local case_dir=$1 rc; shift
+  local case_dir=$1 rc arg prev=''; shift
+  # Every --captain-instruction a case passes is the captain's recorded words,
+  # unless the case is about words the captain never said
+  # (FM_TEST_UNSAID_WORDS=1); bin/fm-captain-words.sh owns that check.
+  if [ -z "${FM_TEST_UNSAID_WORDS:-}" ]; then
+    for arg in "$@"; do
+      [ "$prev" != --captain-instruction ] || fm_test_captain_said "$case_dir/data" "$arg" || true
+      prev=$arg
+    done
+  fi
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_HOME="${FM_TEST_HOME:-$ROOT}" \
   FM_STATE_OVERRIDE="$case_dir/state" \
@@ -2597,6 +2606,44 @@ CASES
   pass "with yolo off, an instruction naming the PR number or task id allows the merge and logs the approval"
 }
 
+# The PR 1548 incident: "Agree with recs" was on record, and the merge ran on
+# "Agree with recs (PR 1548)". Words the captain never said refuse before
+# anything is recorded or merged; the captain's verbatim words merge.
+test_captain_instruction_must_be_the_captains_recorded_words() {
+  local case_dir rc head=9393939393939393939393939393939393939393
+  local url=https://github.com/example/repo/pull/93
+  case_dir=$(make_case captain-words-unsaid)
+  write_yolo_meta "$case_dir" off
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  record_reviewed_head "$case_dir" "$url" "$head"
+  : > "$case_dir/gh-axi.log"
+  fm_test_captain_said "$case_dir/data" "Agree with recs"
+
+  set +e
+  FM_TEST_UNSAID_WORDS=1 run_pr_merge "$case_dir" task-x1 "$url" \
+    --captain-instruction "Agree with recs (PR 93)" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "captain-words-unsaid: words the captain never said authorized a merge"
+  assert_grep "own recorded words" "$case_dir/stderr" \
+    "captain-words-unsaid: the refusal did not say the words must be the captain's own"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "captain-words-unsaid: the forge merge ran on unsaid words"
+  assert_absent "$case_dir/$OVERRIDE_LOG" "captain-words-unsaid: a refusal wrote an approval record"
+
+  fm_test_captain_said "$case_dir/data" "Ok. Merge pr 93."
+  set +e
+  FM_TEST_UNSAID_WORDS=1 run_pr_merge "$case_dir" task-x1 "$url" \
+    --captain-instruction "merge pr 93" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "captain-words-unsaid: the captain's verbatim words were refused: $(cat "$case_dir/stderr")"
+  grep -qF "pr merge 93 --repo example/repo" "$case_dir/gh-axi.log" \
+    || fail "captain-words-unsaid: the captain's own words did not reach the forge merge"
+  pass "--captain-instruction merges only on the captain's recorded words, never on an expanded paraphrase"
+}
+
 test_yolo_off_instruction_with_coincidental_number_refuses() {
   local case_dir rc label pr head url words
   while IFS='|' read -r label pr head words; do
@@ -2819,6 +2866,7 @@ test_accepted_blocked_task_merges_under_recorded_captain_instruction
 test_yolo_off_refuses_without_named_approval
 test_yolo_off_ignores_decision_on_another_task_at_pr1554
 test_yolo_off_instruction_naming_pr_or_task_merges_and_logs_approval
+test_captain_instruction_must_be_the_captains_recorded_words
 test_yolo_off_instruction_with_coincidental_number_refuses
 test_yolo_off_same_task_recorded_decision_merges_and_logs_approval
 test_yolo_off_unrelated_or_wrong_pr_same_task_decision_refuses

@@ -256,6 +256,7 @@ test_main_merges_through_the_landing_record_and_settles_it() {
   report_custody_through_the_relay "$home" "$(make_mate_home "$home" no)"
   id=$(assert_one_landing "$home" "$URL7")
   # The mate's worker is gone, so only main's record can carry the merge.
+  fm_test_captain_said "$home/data" "captain: merge PR 7 despite unavailable local Pipeline evidence"
   out=$(home_env "$home" "$ROOT/bin/fm-pr-merge.sh" "$id" "$URL7" \
     --captain-instruction "captain: merge PR 7 despite unavailable local Pipeline evidence" -- --squash 2>&1) \
     || fail "fm-pr-merge refused the explicitly authorized landing: $out"
@@ -425,6 +426,7 @@ test_custody_survives_the_workers_release_and_the_guards_hold_at_merge() {
   fi
   assert_contains "$out" 'Pipeline digest is missing' 'remote custody did not require the ready digest'
   [ ! -s "$home/forge/gh-axi.log" ] || fail "missing Pipeline digest reached the forge"
+  fm_test_captain_said "$home/data" "captain: merge PR 7 despite unavailable local Pipeline record"
   out=$(merge_through_the_guards "$home" "$id" --captain-instruction "captain: merge PR 7 despite unavailable local Pipeline record" -- --squash) \
     || fail "explicit override could not merge after release: $out"
   grep -qxF 'pr merge 7 --repo acme/alpha --match-head-commit 0123456789abcdef0123456789abcdef01234567 --squash' "$home/forge/gh-axi.log" || fail "the guarded merge never reached the forge"
@@ -446,6 +448,7 @@ test_custody_survives_the_workers_release_and_the_guards_hold_at_merge() {
   case "$out" in *"accepted as blocked: AC2"*"--captain-instruction"*) ;; *) fail "the refusal did not name the criterion and the override: $out" ;; esac
   [ ! -s "$home/forge/gh-axi.log" ] || fail "a refused merge reached the forge"
   # Only the captain's explicit word merges it, and the override is recorded.
+  fm_test_captain_said "$home/data" "captain 2026-10-07: merge PR 7 despite AC2"
   out=$(merge_through_the_guards "$home" "$id" --captain-instruction "captain 2026-10-07: merge PR 7 despite AC2" -- --squash) \
     || fail "the captain's instruction did not merge the accepted-blocked landing: $out"
   grep -qxF 'pr merge 7 --repo acme/alpha --match-head-commit 0123456789abcdef0123456789abcdef01234567 --squash' "$home/forge/gh-axi.log" || fail "the overridden merge never reached the forge"

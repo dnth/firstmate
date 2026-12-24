@@ -638,6 +638,10 @@ SH
 # Run teardown with PATH mocking. Args: case_dir [extra args...]
 run_teardown() {
   local case_dir=$1; shift
+  # A forced teardown runs with the captain's "discard task-x1" on record; the
+  # authority check itself is pinned by the captain-words cases below.
+  local cmd=("$TEARDOWN" task-x1 "$@")
+  [ "$#:${1:-}" != 1:--force ] || cmd=("$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" task-x1)
   # FM_DATA_OVERRIDE is pinned to the case dir because teardown closes this
   # home's backlog item itself; without it $DATA would resolve to the real
   # repo's own home and a test could mutate live records.
@@ -646,7 +650,7 @@ run_teardown() {
   FM_DATA_OVERRIDE="$case_dir/data" \
   FM_CONFIG_OVERRIDE="$case_dir/config" \
   PATH="$case_dir/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
-    "$TEARDOWN" task-x1 "$@"
+    "${cmd[@]}"
 }
 
 
@@ -1716,6 +1720,79 @@ test_local_only_force_overrides_unpushed() {
   pass "local-only worktree with unpushed work is torn down under --force (escape hatch)"
 }
 
+# --force discards work, so it runs only on the captain's own recorded words
+# naming the task (bin/fm-captain-words.sh): words never said (even with
+# FM_CAPTAIN_WORDS_VERIFIED_UPSTREAM=1 set), a fragment of a longer sentence,
+# words said without naming the task, and a bare --force each refuse with the
+# unpushed work still in place; one whole recorded sentence naming the task
+# allows it.
+test_force_requires_recorded_captain_words() {
+  local case_dir rc
+  case_dir=$(make_case force-captain-words)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "unpushed work"
+  fm_test_captain_said "$case_dir/data" "Agree with recs"
+  fm_test_captain_said "$case_dir/data" "Ok. Discard task-x1."
+  fm_test_captain_said "$case_dir/data" "don't discard task-x1 yet"
+
+  set +e
+  FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
+    FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH" \
+    "$TEARDOWN" task-x1 --force > "$case_dir/stdout" 2> "$case_dir/stderr-bare"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "force-captain-words: a bare --force must refuse as bad usage"
+  assert_grep '--captain-instruction' "$case_dir/stderr-bare" \
+    "force-captain-words: the bare --force refusal did not name --captain-instruction"
+
+  set +e
+  run_teardown "$case_dir" --force --captain-instruction "Agree with recs (discard task-x1)" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr-unsaid"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "force-captain-words: words the captain never said must refuse"
+  assert_grep 'not in the captain' "$case_dir/stderr-unsaid" \
+    "force-captain-words: the refusal did not say the words are not on record"
+
+  set +e
+  FM_CAPTAIN_WORDS_VERIFIED_UPSTREAM=1 run_teardown "$case_dir" --force \
+    --captain-instruction "Agree with recs (discard task-x1)" > "$case_dir/stdout" 2> "$case_dir/stderr-env"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "force-captain-words: an environment setting skipped the recorded-words check"
+  assert_grep 'not in the captain' "$case_dir/stderr-env" \
+    "force-captain-words: the environment-set refusal did not say the words are not on record"
+
+  set +e
+  run_teardown "$case_dir" --force --captain-instruction "discard task-x1 yet" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr-fragment"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "force-captain-words: a fragment cut from \"don't discard task-x1 yet\" must refuse"
+  assert_grep 'not in the captain' "$case_dir/stderr-fragment" \
+    "force-captain-words: the fragment refusal did not say the words are not on record"
+
+  set +e
+  run_teardown "$case_dir" --force --captain-instruction "Agree with recs" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr-unnamed"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "force-captain-words: recorded words that do not name the task must refuse"
+  assert_grep 'do not name task task-x1' "$case_dir/stderr-unnamed" \
+    "force-captain-words: the refusal did not say the words miss the task"
+  assert_present "$case_dir/state/task-x1.meta" "force-captain-words: a refused --force removed the task record"
+  assert_present "$case_dir/wt" "force-captain-words: a refused --force removed the worktree"
+
+  set +e
+  run_teardown "$case_dir" --force --captain-instruction "discard task-x1" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr-allowed"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "force-captain-words: the captain's verbatim words naming the task must allow --force: $(cat "$case_dir/stderr-allowed")"
+  assert_absent "$case_dir/state/task-x1.meta" "force-captain-words: the allowed --force left the task record"
+  pass "teardown --force runs only on the captain's recorded words naming the task"
+}
+
 test_teardown_missing_busy_sidecar_completes() {
   local case_dir gen rc
   case_dir=$(make_case missing-busy-sidecar)
@@ -1974,7 +2051,7 @@ SH
     FM_FAKE_HERDR_LOG="$log" FM_FAKE_HERDR_CLOSED="$closed" \
     FM_FAKE_HERDR_SESSION_LIST_GARBAGE="$([ "$mode" = unresolvable-lock ] && printf 1 || printf 0)" \
     PATH="$case_dir/fakebin:$PATH" \
-    "$teardown_bin" task-x1 --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    "$FM_TEST_FORCE_TEARDOWN" "$teardown_bin" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   [ "$rc" -ne 0 ] || fail "herdr-preflight-$mode: teardown continued without its required preflight"
   assert_grep "nothing was changed" "$case_dir/stderr" \
     "herdr-preflight-$mode: the retryable pre-return refusal was not explained visibly"
@@ -4288,6 +4365,7 @@ test_local_only_merged_to_local_main_allows
 test_no_mistakes_origin_remote_allows
 test_no_mistakes_truly_unpushed_refuses
 test_local_only_force_overrides_unpushed
+test_force_requires_recorded_captain_words
 test_teardown_missing_busy_sidecar_completes
 test_herdr_teardown_clears_escalation_marker
 test_herdr_flat_teardown_refuses_orphaning_records_then_retry_completes

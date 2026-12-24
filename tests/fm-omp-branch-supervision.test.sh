@@ -298,7 +298,7 @@ test_role_partition_refuses_the_branch_actor() {
   FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-spawn.sh" task-x "$home" --secondmate >/dev/null 2>&1
   [ $? -eq 6 ] || fail "fm-spawn did not refuse a branch fresh spawn"
   # Forced teardown discards work and is refused for the branch.
-  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-teardown.sh" task-x --force 2>&1)
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$FM_TEST_FORCE_TEARDOWN" "$ROOT/bin/fm-teardown.sh" task-x 2>&1)
   [ $? -eq 6 ] || fail "forced teardown did not refuse the branch actor"
   assert_contains "$out" "cannot discard work" "forced-teardown refusal lost its diagnostic"
 
@@ -306,7 +306,7 @@ test_role_partition_refuses_the_branch_actor() {
   # reason (invalid args / missing task), never the lease refusal 6.
   FM_HOME="$home" "$ROOT/bin/fm-pr-merge.sh" >/dev/null 2>&1
   [ $? -ne 6 ] || fail "fm-pr-merge refused main"
-  FM_HOME="$home" "$ROOT/bin/fm-teardown.sh" task-x --force >/dev/null 2>&1
+  FM_HOME="$home" "$FM_TEST_FORCE_TEARDOWN" "$ROOT/bin/fm-teardown.sh" task-x >/dev/null 2>&1
   status=$?
   [ "$status" -ne 6 ] || fail "forced teardown refused main"
   pass "the role partition refuses the branch actor from merge, land, fresh spawn, and forced discard"
