@@ -91,3 +91,4 @@ If any dependency or unlanded work exists, stop and report it before changing an
 Never issue a raw removal command from Firstmate.
 Once that preflight confirms none of the above and the captain's approval is concrete, AGENTS.md hard rule 1's captain-approved project operation exception authorizes firstmate to remove the clone directly and update its registry entry to match.
 When a clone has already been removed through an approved removal, or the registry is provably stale because no clone exists, remove its registry line so navigation matches reality.
+A line naming the home's own firstmate checkout directory has no clone under `projects/` by design, because it only carries registry switches for firstmate-repo tasks; it is never stale for that reason.
