@@ -361,15 +361,27 @@ function unwrap(position) {
       let start = 0;
       while (args[start]?.value.startsWith("-")) start += /^(?:-[nq]|--interval|--equexit)$/.test(args[start].value) ? 2 : 1;
       const rest = args.slice(start);
-      if (rest.length > 0 && rest.every((word) => word.literal)) current.runPayloads.push(rest.map(({ value }) => value).join(" "));
-      break;
+      if (rest.length === 0) break;
+      if (rest.every((word) => word.literal)) {
+        current.runPayloads.push(rest.map(({ value }) => value).join(" "));
+        break;
+      }
+      const index = current.index + 1 + start;
+      current = { ...current, index, command: current.words[index] };
+      continue;
     }
-    const found = args.findIndex(({ value }) => WRAPPED.has(basename(value)));
-    const option = name === "flock" ? args.findIndex(({ value }, index) => (found === -1 || index < found) && /^(?:-c|--command)$/.test(value)) : -1;
-    if (option !== -1) {
-      if (args[option + 1]?.literal) current.runPayloads.push(args[option + 1].value);
-      break;
+    let from = 0;
+    if (name === "flock") {
+      while (args[from]?.value.startsWith("-") && !/^(?:-c|--command)$/.test(args[from].value)) {
+        from += /^(?:-[wE]|--wait|--timeout|--conflict-exit-code)$/.test(args[from].value) ? 2 : 1;
+      }
+      if (!/^(?:-c|--command)$/.test(args[from]?.value ?? "")) from += 1;
+      if (/^(?:-c|--command)$/.test(args[from]?.value ?? "")) {
+        if (args[from + 1]?.literal) current.runPayloads.push(args[from + 1].value);
+        break;
+      }
     }
+    const found = args.findIndex(({ value }, index) => index >= from && WRAPPED.has(basename(value)));
     if (found === -1) break;
     const index = current.index + 1 + found;
     current = { ...current, index, command: current.words[index] };
@@ -609,6 +621,24 @@ function globMatches(glob, name) {
   }
 }
 
+// Whether a path, whose components may be shell patterns, names an entry on
+// the way to target or at or below it. `*` and `?` never match a leading dot,
+// and a pattern this cannot read counts as a match.
+function onPathTo(path, target) {
+  const parts = path.split("/").filter(Boolean);
+  const goal = target.split("/").filter(Boolean);
+  return parts.slice(0, goal.length).every((part, index) => {
+    if (!GLOB.test(part)) return part === goal[index];
+    if (goal[index].startsWith(".") && !part.startsWith(".")) return false;
+    const pattern = part.replace(/[.+^$(){}|\\]/g, "\\$&").replace(/\[!/g, "[^").replace(/\*/g, ".*").replace(/\?/g, ".");
+    try {
+      return new RegExp(`^${pattern}$`).test(goal[index]);
+    } catch {
+      return true;
+    }
+  });
+}
+
 // A search tool's options as [name, value] pairs, and its file operands.
 function searchArguments(name, args) {
   const [valued, long] = name === "rg" ? ["efmABCEgjMrtT", RG_VALUED_LONG] : ["efmABCdD", GREP_VALUED_LONG];
@@ -658,9 +688,10 @@ function checkSearch(name, args, state, settings, report) {
     ? operands.flatMap((word) => expand(word, state, settings) ?? [word.value])
     : state.cwd === null ? [] : [state.cwd];
   for (const value of folders) {
-    const raw = absolute(state.cwd ?? settings.home, value);
-    const paths = [normalize(raw).replace(/(.)\/+$/, "$1"), physical(raw, true)];
-    const holds = (target) => paths.some((path) => settings.homes.some((home) => inside(path, join(home, target))));
+    const raw = normalize(absolute(state.cwd ?? settings.home, value));
+    const fixed = raw.slice(0, raw.search(GLOB) === -1 ? undefined : raw.lastIndexOf("/", raw.search(GLOB)));
+    const paths = [raw, physical(fixed || "/", true) + raw.slice(fixed.length)];
+    const holds = (target) => paths.some((path) => settings.homes.some((home) => onPathTo(path, join(home, target))));
     if ((reaches.env && holds(".env")) || (reaches.secrets && holds("data/secrets"))) report.deny("secret-search");
   }
 }

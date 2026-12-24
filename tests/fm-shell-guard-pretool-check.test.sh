@@ -112,7 +112,7 @@ test_project_git_writes() {
     'git -C projects/{web,api} fetch' \
     'cd projects/web && nice git push' \
     "watch 'git -C projects/web fetch'"
-  expect project-git-unresolved 'git -C "$SOMEWHERE" fetch' 'cd "$SOMEWHERE" && git fetch' \
+  expect project-git-unresolved 'git -C "$SOMEWHERE" fetch' 'watch git -C "$SOMEWHERE" fetch' 'cd "$SOMEWHERE" && git fetch' \
     'git -C {projects/web,projects/api} fetch'
   expect allow \
     'git -C projects/web log --oneline -5' \
@@ -176,7 +176,9 @@ test_unnamed_deletions() {
     'nice -n 10 rm -rf /srv/x' \
     'stdbuf -oL rm -rf /srv/x' \
     'flock /tmp/l rm -rf /srv/x' \
-    "flock /tmp/l -c 'rm -rf /srv/x'"
+    "flock /tmp/l -c 'rm -rf /srv/x'" \
+    'flock /tmp/git rm -rf /srv/x' \
+    'flock -w 5 /tmp/l rm -rf /srv/x'
   expect delete-unresolved \
     'rm -rf {a,b}/x' \
     'rm -rf /tmp/{1..3}' \
@@ -190,6 +192,7 @@ test_unnamed_deletions() {
     'rm -rf /tmp/build-x' \
     "rm -rf $WEB_TMP_LINK" \
     'nice rm -rf /tmp/x' \
+    'flock /tmp/git rm -rf /tmp/x' \
     'echo rm -rf /srv/x' \
     'rm -rf /tmp/build-*' \
     'rm -rf /tmp/{a,b}' \
@@ -265,7 +268,13 @@ test_printed_secrets() {
     'rg -uu TOKEN .' \
     'rg -u TOKEN data' \
     'rg --hidden --no-ignore TOKEN .' \
-    'nice grep -rn TOKEN .'
+    'nice grep -rn TOKEN .' \
+    'grep -rn TOKEN *' \
+    'grep -rn TOKEN data/*' \
+    'grep -rn TOKEN d*' \
+    'grep -rn TOKEN data/s*' \
+    'cd data && grep -r TOKEN *' \
+    'rg -u TOKEN *'
   expect allow \
     '. ./.env' \
     'set -a; source data/secrets/api.env; set +a; ./deploy.sh' \
@@ -298,6 +307,11 @@ test_printed_secrets() {
     'rg -n TOKEN .' \
     'rg --hidden TOKEN .' \
     'rg -u TOKEN bin' \
+    'grep -rn TOKEN bin/*' \
+    'grep -rn TOKEN docs/*.md' \
+    'grep -rn TOKEN *.md' \
+    'grep -rln TOKEN *' \
+    'grep -rn --exclude-dir=secrets TOKEN data/*' \
     'cat README.md' \
     'cat {README.md,AGENTS.md}' \
     'echo {a,b}'
