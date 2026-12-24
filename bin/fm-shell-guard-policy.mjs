@@ -185,6 +185,40 @@ function mktempValue(content, state) {
   return state.cwd ? [join(state.cwd, template)] : null;
 }
 
+// The words a comma-list brace expansion yields, innermost first. A strict
+// expansion is null for a range or an unmatched brace; a lenient one keeps them.
+function braceExpand(text, strict) {
+  const pending = [text.replace(/\$\{([^{}]*)\}/g, "\uE002$1\uE003")];
+  const done = [];
+  while (pending.length > 0) {
+    const item = pending.pop();
+    const match = /\{([^{}]*)\}/.exec(item);
+    if (!match) {
+      if (strict && item.includes("{")) return null;
+      done.push(item);
+      continue;
+    }
+    const [head, tail] = [item.slice(0, match.index), item.slice(match.index + match[0].length)];
+    if (!match[1].includes(",")) {
+      if (strict && match[1].includes("..")) return null;
+      pending.push(`${head}\uE000${match[1]}\uE001${tail}`);
+      continue;
+    }
+    pending.push(...match[1].split(",").map((alternative) => head + alternative + tail));
+    if (pending.length + done.length > MAX_VALUES) return null;
+  }
+  return done.map((item) => item.replace(/\uE000|\uE002/g, (mark) => (mark === "\uE000" ? "{" : "${")).replace(/[\uE001\uE003]/g, "}"));
+}
+
+// The texts a word's braces expand to: quoted braces stay literal, and a word
+// mixing quoted and unquoted parts cannot be split reliably.
+function braceShapes(word, text, strict) {
+  if (word.opaque) return strict ? null : braceExpand(text.replace(/['"\\]/g, ""), false);
+  if (!text.replace(/\$\{[^{}]*\}/g, "").includes("{")) return [text];
+  if (word.quoted) return word.unquotedExpansion ? (strict ? null : braceExpand(text, false)) : [text];
+  return braceExpand(text, strict);
+}
+
 // Every value a word can take, or null when it depends on something this
 // policy cannot read.
 function expand(word, state, settings, text = word.value) {
@@ -193,6 +227,18 @@ function expand(word, state, settings, text = word.value) {
     if (/^\s*pwd\s*$/.test(word.subs[0].content)) return state.cwd ? [state.cwd] : null;
     return mktempValue(word.subs[0].content, state);
   }
+  const shapes = braceShapes(word, text, true);
+  if (shapes === null) return null;
+  const values = [];
+  for (const shape of shapes) {
+    const found = expandText(word, state, settings, shape);
+    if (found === null) return null;
+    values.push(...found);
+  }
+  return values.length > MAX_VALUES ? null : values;
+}
+
+function expandText(word, state, settings, text) {
   let value = text;
   if (value.startsWith("~") && !word.firstProtected) {
     if (!settings.userHome || (value !== "~" && !value.startsWith("~/"))) return null;
@@ -246,9 +292,30 @@ function parse(source) {
     nodes: nodes.map((tokens) => {
       let start = 0;
       while (tokens[start]?.type === "word" && !tokens[start].quoted && SHELL_KEYWORDS.has(tokens[start].value)) start += 1;
-      return tokens.slice(start);
+      return braceArguments(tokens.slice(start));
     }),
   };
+}
+
+// The lexer reads every leading `{` as a command group, but after the first
+// word it is a brace-expansion argument, unless it opens a function body. The
+// lexer ends that word at its closing brace, so `{a,b}/x` arrives as two words:
+// `next` keeps the word that may have been joined to it.
+function braceArguments(tokens) {
+  const converted = tokens.map((token, index) => {
+    if (token.type !== "group" || token.kind !== "brace" || index === 0) return token;
+    const before = tokens[index - 1];
+    if ((before.type === "group" && before.kind === "subshell" && before.content.trim() === "") || tokens[0].value === "function") return token;
+    const dynamic = token.content.includes("$");
+    return {
+      type: "word", value: `{${token.content}}`, literal: !dynamic, subs: [], quoted: false, firstProtected: false,
+      unquotedVariable: dynamic, unquotedExpansion: true, opaque: /[\s'"\\`;&|<>()]/.test(token.content), braceContent: token.content,
+    };
+  });
+  converted.forEach((token, index) => {
+    if (token.braceContent !== undefined && converted[index + 1]?.type === "word") token.next = converted[index + 1];
+  });
+  return converted;
 }
 
 function redirections(tokens) {
@@ -357,7 +424,7 @@ function checkGit(position, state, settings, report) {
   let dirs = state.cwd === null ? null : [state.cwd];
   const extra = [];
   const move = (word, text) => {
-    const values = expand(word, state, settings, text);
+    const values = word.next ? null : expand(word, state, settings, text);
     if (values === null || dirs === null) {
       const fixed = values?.every((value) => isAbsolute(value));
       dirs = fixed ? values : null;
@@ -366,7 +433,7 @@ function checkGit(position, state, settings, report) {
     dirs = dirs.flatMap((dir) => values.map((value) => absolute(dir, value)));
   };
   const point = (word, text) => {
-    const values = expand(word, state, settings, text);
+    const values = word.next ? null : expand(word, state, settings, text);
     extra.push(...(values ?? [null]));
   };
   for (const word of position.words.slice(0, position.index)) {
@@ -404,6 +471,7 @@ function isRecursiveRm(words) {
 function checkTargets(words, state, settings, report) {
   for (const word of words) {
     const values = expand(word, state, settings);
+    if (word.next) report.deny("delete-unresolved");
     if (values === null) {
       report.deny("delete-unresolved");
       continue;
@@ -482,8 +550,9 @@ function checkSecret(tokens, position, output, state, settings, report) {
   const files = [...operands, ...redirections(tokens).filter(({ input, value }) => input && value === "<").map(({ target }) => target)];
   for (const word of files) {
     // An unreadable value still shows its literal text, such as "$X/data/secrets/key".
-    const values = expand(word, state, settings) ?? [word.value];
-    if (values.some((value) => value && isSecret(settings, state.cwd, value))) report.deny("secret-print");
+    const values = expand(word, state, settings) ?? braceShapes(word, word.value, false) ?? [word.value];
+    const joined = word.next ? values.map((value) => value + word.next.value) : [];
+    if ([...values, ...joined].some((value) => value && isSecret(settings, state.cwd, value))) report.deny("secret-print");
   }
 }
 
@@ -515,12 +584,13 @@ function walk(source, state, settings, output, report, depth = 0) {
     for (const token of tokens) {
       if (token.type === "group") walk(token.content, token.kind === "brace" ? local : copy(local), settings, out, report, depth + 1);
       if (token.type !== "word") continue;
+      if (token.opaque) walk(token.braceContent, copy(local), settings, CAPTURED, report, depth + 1);
       for (const sub of token.subs) walk(sub.content, copy(local), settings, sub.kind === "command" ? substituted : CAPTURED, report, depth + 1);
     }
     report.output = output;
 
     if (name === "for" && position.words[position.index + 2]?.value === "in") {
-      const values = position.words.slice(position.index + 3).map((word) => expand(word, local, settings));
+      const values = position.words.slice(position.index + 3).map((word) => (word.next ? null : expand(word, local, settings)));
       local.vars.set(position.words[position.index + 1].value, values.includes(null) ? null : values.flat());
       return;
     }

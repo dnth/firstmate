@@ -103,8 +103,12 @@ test_project_git_writes() {
     'git -C projects/web remote add up url' \
     'git -C projects/web config user.name x' \
     'git -C projects/web worktree remove x' \
-    'x=$(git -C projects/web fetch 2>&1)'
-  expect project-git-unresolved 'git -C "$SOMEWHERE" fetch' 'cd "$SOMEWHERE" && git fetch'
+    'x=$(git -C projects/web fetch 2>&1)' \
+    '{ git -C projects/web fetch; }' \
+    'f() { git -C projects/web fetch; }; f' \
+    'git -C projects/{web,api} fetch'
+  expect project-git-unresolved 'git -C "$SOMEWHERE" fetch' 'cd "$SOMEWHERE" && git fetch' \
+    'git -C {projects/web,projects/api} fetch'
   expect allow \
     'git -C projects/web log --oneline -5' \
     'git -C projects/web status --porcelain' \
@@ -155,8 +159,13 @@ test_unnamed_deletions() {
     'find -name node_modules -exec rm -rf {} +' \
     'find -L /srv/cache -name x -exec rm -rf {} +' \
     'find -O3 -P /srv/cache -exec rm -rf {} +' \
-    'find -- /srv/cache -exec rm -rf {} +'
+    'find -- /srv/cache -exec rm -rf {} +' \
+    'cd projects/web && rm -rf {node_modules,dist}' \
+    'rm -rf {a,b}' \
+    'rm -rf /srv/{a,b}'
   expect delete-unresolved \
+    'rm -rf {a,b}/x' \
+    'rm -rf /tmp/{1..3}' \
     'cd "$SOMEWHERE" && find -name x -exec rm -rf {} +' \
     'rm -rf "$SOMEWHERE"' \
     'rm -rf /srv/*' \
@@ -166,6 +175,7 @@ test_unnamed_deletions() {
   expect allow \
     'rm -rf /tmp/build-x' \
     'rm -rf /tmp/build-*' \
+    'rm -rf /tmp/{a,b}' \
     'cd /tmp && rm -rf build-x' \
     'cd /tmp/build-x && find -name obj -exec rm -rf {} +' \
     'find -- /tmp/build-x -exec rm -rf {} +' \
@@ -218,7 +228,12 @@ test_printed_secrets() {
     'echo "$(cat .env)"' \
     'cat "$SOMEWHERE/data/secrets/key"' \
     'cat .env > /dev/stderr' \
-    'bash -c "cat .env"'
+    'bash -c "cat .env"' \
+    'cat {.env,README.md}' \
+    'cat .env{,.local}' \
+    'head {.env,x}' \
+    'git status; cat {.e,x}nv' \
+    'cat data/{secrets/key,x}'
   expect allow \
     '. ./.env' \
     'set -a; source data/secrets/api.env; set +a; ./deploy.sh' \
@@ -238,7 +253,9 @@ test_printed_secrets() {
     'ls data/secrets' \
     'cat .env.example' \
     'grep -rn ".env" docs' \
-    'cat README.md'
+    'cat README.md' \
+    'cat {README.md,AGENTS.md}' \
+    'echo {a,b}'
   pass "printing a secrets file is denied; sourcing, capturing, and checking it pass"
 }
 

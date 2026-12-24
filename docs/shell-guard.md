@@ -29,7 +29,7 @@ It has no opt-in file and no environment setting that turns it off.
 | `project-git-write` | A git verb that is not a known read, aimed at a path under `projects/` or at a `worktree=` recorded in `state/*.meta` | Read verbs such as `log`, `show`, `diff`, `status`, and list forms of `branch`, `tag`, `remote`, `config`, `stash`, and `worktree`; the guarded `bin/fm-*.sh` scripts; git in the home itself |
 | `project-git-unresolved` | A git write whose folder comes from a value the guard cannot read | The same command with the literal path |
 | `unnamed-delete` | A recursive `rm` outside scratch, or a Docker `prune`, of items the captain has not named | The same command once the captain's words name every item |
-| `delete-unresolved` | A recursive `rm` outside scratch whose target is a glob, an unknown variable, or `xargs` input | Literal paths |
+| `delete-unresolved` | A recursive `rm` outside scratch whose target is a glob, a brace range, a brace word that opens a path such as `{a,b}/x`, an unknown variable, or `xargs` input | Literal paths; comma-list braces such as `/srv/{a,b}` count as their expanded paths |
 | `secret-print` | A printing command such as `cat`, `head`, `tail`, `less`, or `grep` that sends a file under `data/secrets/` or a `.env` file to the terminal | Sourcing the file, capturing a value into a variable, redirecting to a file, piping into a command that does not echo, `grep -q`, and `.env.example`-style templates |
 
 `git fetch` is a write, because it moves refs in the clone.
