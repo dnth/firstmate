@@ -722,7 +722,7 @@ for n in range(2):
     assert (intake.pre_gateway_dispatch_hook(fx.message(anchor, "status?", T, name="Aceh · durable")) or {}).get("action") == "skip"
     record = fx.inbox(home)[anchor]
     answer = home / "answer.txt"
-    answer.write_text("answer " + "x" * 3000)
+    answer.write_text("captain answer " + "x" * 3000)
     subprocess.run(["bash", str(root / "bin/fm-ext-emit.sh"),
                     "--request-id", record["request_id"], "--kind", "answer", "--generation", "1",
                     "--thread-state", "none", "--text-file", str(answer)], env=poster._env_for(home), check=True, capture_output=True)

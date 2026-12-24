@@ -463,7 +463,7 @@ PY
   done
   # The answer firstmate emits is what the outbox poster posts: it must target
   # the thread the captain asked in.
-  printf 'Aye, all shipshape.' > "$home/ans.txt"
+  printf 'Aye, all shipshape, captain.' > "$home/ans.txt"
   PATH="$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" "$ROOT/bin/fm-ext-emit.sh" \
     --request-id "discord:${GUILD}:${CHANNEL}:777777777777777777:700000000000000001" \
     --kind answer --generation 1 --thread-state none --text-file "$home/ans.txt" >/dev/null \
@@ -642,7 +642,7 @@ def hook(event):
 intake.pre_gateway_dispatch_hook(ev.slash("830000000000000001", "/fm docs status"))
 assert intake.handle_fm_command("docs status") == ""
 rid = "discord:%s:%s:%s:830000000000000001" % (G, C, C)
-Path(home, "ans.txt").write_text("Docs fix is ready. Shall I merge it?")
+Path(home, "ans.txt").write_text("Captain, the docs fix is ready. Shall I merge it?")
 subprocess.run([os.path.join(root, "bin", "fm-ext-emit.sh"), "--request-id", rid,
                 "--kind", "answer", "--generation", "1", "--thread-state", "none",
                 "--text-file", os.path.join(home, "ans.txt")], check=True, capture_output=True)
@@ -651,7 +651,7 @@ sent = outbox_poster.drain_outbox(
     send=lambda _payload: {"ok": True, "discord_message_id": POSTED}, home=Path(home))
 assert sent == ["sent"], sent
 
-quoted = "Docs fix is ready. Shall I merge it? " + "\u00e9" * 2000
+quoted = "Captain, the docs fix is ready. Shall I merge it? " + "\u00e9" * 2000
 assert hook(ev.message("830000000000000002", "yes", kind=ev.REPLY,
                        reply_to=POSTED, reply_text=quoted)) == "skip"
 record = ev.inbox(home)["830000000000000002"]

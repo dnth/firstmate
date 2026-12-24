@@ -91,7 +91,7 @@ emit_as() {
   local home=$1 kind=$2 generation=$3 state=$4 textfile
   shift 4
   textfile="$home/emit-$kind-$generation.txt"
-  write_text "$textfile" "Here is where that request stands."
+  write_text "$textfile" "Captain, here is where that request stands."
   local args=(--request-id "$RID" --kind "$kind" --generation "$generation" --text-file "$textfile")
   [ -z "$state" ] || args+=(--thread-state "$state")
   OUT=$(home_env "$home" "$EMIT" "${args[@]}" "$@" 2>&1)
@@ -102,7 +102,7 @@ open_as() {
   local home=$1 key=$2 state=$3 textfile
   shift 3
   textfile="$home/open-$key.txt"
-  write_text "$textfile" "Here is where that tracked item stands."
+  write_text "$textfile" "Captain, here is where that tracked item stands."
   OUT=$(home_env "$home" "$OPEN" --key "$key" --thread-title "InfoConnect · $key" \
     --text-file "$textfile" --thread-state "$state" "$@" 2>&1)
   RC=$?
@@ -202,7 +202,7 @@ test_3_ask_requires_a_recommendation_or_a_reason() {
   BASE_PATH="$(dirname "$(command -v tasks-axi)"):$BASE_PATH"
   setup_home "$home"
   setup_board "$home"
-  write_text "$home/body.txt" "The fix can go two ways."
+  write_text "$home/body.txt" "Captain, the fix can go two ways."
 
   # Refused before any hold or post.
   out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 1 \

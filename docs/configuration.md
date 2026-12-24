@@ -1151,7 +1151,8 @@ Removing the opt-in or the secret removes the shim.
 There is no cadence override: the doorbell rings within one watcher cycle, and the default slow-check interval covers restart recovery.
 
 `bin/fm-ext-emit.sh` writes idempotent `ack` / `answer` / `followup` / `final` payloads into `state/ext-outbox/<slug>.<kind>.<generation>.json`.
-Re-emitting the same identity is a no-op success.
+Re-emitting the same identity with the same content is a no-op success, and with different content it is refused, naming the next free generation; retiring a delivered payload keeps its content digest as `<stem>.digest` for that comparison.
+Emit also refuses a Markdown pipe table outside a code fence, and an `answer`, `followup`, or `final` that never says "captain"; its [header](../bin/fm-ext-emit.sh) owns both text rules and their exemptions.
 A posting marker without a receipt is refused as mid-delivery, matching public-follow-up delivery-posting behavior.
 That refuse covers an ambiguous crash or transport error after Discord may have accepted the post.
 `bin/fm-ext-outbox.sh begin` CAS-claims that posting marker and an exclusive per-generation inflight send marker before any send, so two posters cannot both send the same chunk.
@@ -1478,6 +1479,7 @@ Its `--mode done|release` is required and never inferred: `done` closes a questi
 Its `--recommended` marks the option Firstmate advises, and a post of two or more options is refused without one unless `--no-recommendation "<reason>"` records why the call is a genuine tie; the reason travels to the outbox payload as `no_recommendation_reason`, and a single-option ask needs neither.
 The [ask header](../bin/fm-ext-ask.sh) owns that refusal.
 Every choice post also carries the standard `Save and defer` and `Abandon` options; the [ask header](../bin/fm-ext-ask.sh) owns their flags and button-row fit, and [the hold lifecycle](captain-hold-lifecycle.md#standing-answers-defer-and-abandon) owns what answering them does.
+An option that offers to merge a numbered pull request posts only while that pull request's checks are green; the [merge-offer library header](../bin/fm-ext-merge-offer-lib.sh) owns the rule, how the repository is found, and the logged override.
 For a worker's existing keyed status decision, use `bin/fm-ext-emit.sh --decision-file` directly; its [header](../bin/fm-ext-emit.sh) owns the file format and validation.
 If its file omits `sections`, the whole post is treated as protected question text.
 The [emit header's choice guard](../bin/fm-ext-emit.sh) owns the matching rules, including digit-selection cues and standalone choice headings followed by at least two option lines, and routes refused plain-text choices to `bin/fm-ext-ask.sh`.

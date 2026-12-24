@@ -6,6 +6,7 @@
 #     --kind ack|answer|followup|final --generation <n>
 #     (--text-file <path> | --text-file -) [--decision-file <path>]
 #     [--no-buttons "<reason>"] [--no-recommendation "<reason>"]
+#     [--repo <project>|<owner>/<name>] [--merge-offer-override "<reason>"]
 #     [--media <path>]...
 #     [--thread-title <text>] [--thread-retitle <text>]
 #     [--thread-state needs-you|done|none]
@@ -48,8 +49,15 @@
 # Firstmate passes them.
 #
 # Writes state/ext-outbox/<slug>.<kind>.<generation>.json once. Re-emitting the
-# same identity is a no-op success. A posting marker without a receipt is
-# refused (mid-delivery), matching public-follow-up delivery-posting behavior.
+# same identity with the same content is a no-op success, before and after
+# delivery. The same identity with different content - text, options, media,
+# title, state, or recorded reason - is refused, naming the next free
+# generation, because that new message would otherwise never post.
+# fm_ext_outbox_content_digest in bin/fm-ext-lib.sh owns the comparison. A
+# generation delivered before digests were kept cannot be compared: it stays a
+# no-op, with a warning that nothing was posted. A posting marker without a
+# receipt is refused (mid-delivery), matching public-follow-up delivery-posting
+# behavior.
 # Destination fields come from the durable per-request context, so a delayed
 # follow-up still works after the inbox file is gone. The payload also carries
 # the request's origin (slash, message, button, or open for a thread
@@ -115,6 +123,25 @@
 # reminder. bin/fm-ext-open.sh passes both flags through for the first message
 # of a thread it opens.
 #
+# TEXT RULES (fm_ext_text_refusal in bin/fm-ext-lib.sh). Every kind is refused
+# when its text has a Markdown pipe table outside a ``` code fence - a row with
+# pipes followed by a |---| separator row - because Discord does not render
+# one; the same table inside a closed fence posts. Every answer, followup, and
+# final must contain the whole word "captain" in any case, media captions
+# included. Exempt from the captain rule is the ack kind, the receipt note
+# posted before the reply. Records that are not authored replies never pass
+# through this script, so the rule never sees them: the waiting-pin snapshot,
+# the button outcome lines that replace a decision post's buttons, the chunks
+# the poster splits a long reply into (only the whole reply needs the word),
+# and the poster's media failure note.
+#
+# GREEN-ONLY MERGE BUTTONS. A decision file whose option label offers to merge a
+# numbered pull request, such as "Merge PR 107", is refused unless that pull
+# request is green. bin/fm-ext-merge-offer-lib.sh owns which labels count, how
+# --repo and the recorded project pick the repository, what green means, the
+# warning for a cancelled check that is not required, and where
+# --merge-offer-override "<reason>" is logged.
+#
 # CHOICE GUARD. An answer, followup, or final whose text has the shape of a choice is refused unless --decision-file is given, so a choice cannot go out as plain text by mistake.
 # Detection is case-insensitive, cues match within one line, and it uses these rules:
 #   option line - a line, after optional indent and a "-", "*", or bullet marker, that starts with a 1-2 digit number ended by ".", ")", or ":" and optionally prefixed by "(" ("1." / "2)" / "(3)"), or a code of one letter plus 1-2 digits with an optional ".", ")", or ":" ("A1." / "B2:" / "B2 text"); the token must be followed by whitespace and non-whitespace text, or immediately by the end of the line.
@@ -138,6 +165,8 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # shellcheck source=bin/fm-ext-lib.sh
 . "$SCRIPT_DIR/fm-ext-lib.sh"
+# shellcheck source=bin/fm-ext-merge-offer-lib.sh
+. "$SCRIPT_DIR/fm-ext-merge-offer-lib.sh"
 
 usage() {
   cat >&2 <<'EOF'
@@ -145,6 +174,7 @@ usage: fm-ext-emit.sh --request-id discord:<guild>:<channel>:<thread>:<message>
          --kind ack|answer|followup|final --generation <n>
          (--text-file <path> | --text-file -) [--decision-file <path>]
          [--no-buttons "<reason>"] [--no-recommendation "<reason>"]
+         [--repo <project>|<owner>/<name>] [--merge-offer-override "<reason>"]
          [--media <path>]...
          [--thread-title <text>] [--thread-retitle <text>]
          [--thread-state needs-you|done|none]
@@ -166,6 +196,9 @@ NO_BUTTONS=
 NO_BUTTONS_SET=
 NO_RECOMMENDATION=
 NO_RECOMMENDATION_SET=
+REPO=
+MERGE_OVERRIDE=
+MERGE_OVERRIDE_SET=
 THREAD_TITLE=
 THREAD_RETITLE=
 THREAD_STATE=
@@ -185,6 +218,8 @@ while [ "$#" -gt 0 ]; do
     --decision-file) shift; DECISION_FILE=${1:-} ;;
     --no-buttons) shift; NO_BUTTONS=${1:-}; NO_BUTTONS_SET=1 ;;
     --no-recommendation) shift; NO_RECOMMENDATION=${1:-}; NO_RECOMMENDATION_SET=1 ;;
+    --repo) shift; REPO=${1:-} ;;
+    --merge-offer-override) shift; MERGE_OVERRIDE=${1:-}; MERGE_OVERRIDE_SET=1 ;;
     --thread-title) shift; THREAD_TITLE=${1:-} ;;
     --thread-retitle) shift; THREAD_RETITLE=${1:-} ;;
     --thread-state) shift; THREAD_STATE=${1:-} ;;
@@ -247,6 +282,7 @@ if [ -n "$NO_RECOMMENDATION_SET" ]; then
   esac
   [ "${#NO_RECOMMENDATION}" -le 200 ] || die "--no-recommendation reason must be at most 200 characters"
 fi
+[ -z "$MERGE_OVERRIDE_SET" ] || [ -n "$DECISION_FILE" ] || die "--merge-offer-override only applies to a decision post"
 fm_ext_active "$FM_HOME" || die "local ext-bridge is not active" 1
 command -v jq >/dev/null 2>&1 || die "jq is required" 1
 
@@ -257,19 +293,6 @@ PAYLOAD=$(fm_ext_outbox_basename "$SLUG" "$KIND" "$GENERATION") || die "invalid 
 RECEIPT=$(fm_ext_outbox_receipt_basename "$SLUG" "$KIND" "$GENERATION") || die "invalid receipt identity" 1
 POSTING=$(fm_ext_outbox_posting_basename "$SLUG" "$KIND" "$GENERATION") || die "invalid posting identity" 1
 
-if fm_ext_private_artifact_file_valid "$OUTBOX" "$RECEIPT" 600; then
-  printf '%s\n' "$SLUG"
-  exit 0
-fi
-if fm_ext_private_artifact_file_valid "$OUTBOX" "$POSTING" 600 \
-  && ! fm_ext_private_artifact_file_valid "$OUTBOX" "$RECEIPT" 600; then
-  die "mid-delivery: $KIND generation $GENERATION is posting and has no receipt; refusing a second emit" 1
-fi
-if fm_ext_private_artifact_file_valid "$OUTBOX" "$PAYLOAD" 600; then
-  printf '%s\n' "$SLUG"
-  exit 0
-fi
-
 if [ "$TEXT_FILE" = '-' ]; then
   TEXT=$(cat)
 else
@@ -277,6 +300,69 @@ else
   TEXT=$(cat -- "$TEXT_FILE")
 fi
 [ -n "$TEXT" ] || die "text is empty"
+
+# Digest of what this run asks to post, in the shape of the payload it would
+# publish, so it compares with a generation already queued or delivered.
+requested_digest() {
+  local decision=null media=null path sha
+  if [ -n "$DECISION_FILE" ]; then
+    decision=$(jq -c '{key, mode: (.mode // "done"),
+      options: [.options[] | (.recommended // false) as $star
+        | {label: (if $star and (.label | startswith("⭐") | not) then "⭐ " + .label else .label end),
+           recommended: $star}]}' "$DECISION_FILE" 2>/dev/null) || return 1
+  fi
+  if [ "${#MEDIA_PATHS[@]}" -gt 0 ]; then
+    media='{"files":[]}'
+    for path in "${MEDIA_PATHS[@]}"; do
+      sha=$(fm_ext_sha256 < "$path" 2>/dev/null) || return 1
+      media=$(jq -c --arg sha "$sha" '.files += [{screened_sha256: $sha}]' <<<"$media") || return 1
+    done
+  fi
+  jq -cn --arg text "$TEXT" --arg thread_title "$THREAD_TITLE" --arg thread_retitle "$THREAD_RETITLE" \
+    --arg thread_state "$THREAD_STATE" --arg no_buttons "$NO_BUTTONS" \
+    --arg no_recommendation "$NO_RECOMMENDATION" --argjson decision "$decision" --argjson media "$media" '
+    def given: if . == "" then null else . end;
+    {text: $text, thread_title: ($thread_title | given), thread_retitle: ($thread_retitle | given),
+     thread_state: ($thread_state | given), no_buttons_reason: ($no_buttons | given),
+     no_recommendation_reason: ($no_recommendation | given), decision: $decision, media: $media}' \
+    | fm_ext_outbox_content_digest
+}
+
+# Refuse when this used generation carries anything but what this run asks to
+# post; return when it carries the same content.
+refuse_different_content() {
+  local stored requested next
+  next=$(fm_ext_outbox_next_generation "$OUTBOX" "$SLUG" "$KIND" "$GENERATION")
+  if ! stored=$(fm_ext_outbox_stored_digest "$OUTBOX" "$SLUG" "$KIND" "$GENERATION"); then
+    printf 'fm-ext-emit: warning: %s generation %s of %s was already used and its content is no longer kept to compare; nothing was posted, so pass --generation %s if this is a new message\n' \
+      "$KIND" "$GENERATION" "$REQUEST_ID" "$next" >&2
+    return 0
+  fi
+  if requested=$(requested_digest) && [ "$requested" = "$stored" ]; then
+    return 0
+  fi
+  die "$KIND generation $GENERATION of $REQUEST_ID already carries a different message, so this one would never post; re-run with --kind $KIND --generation $next"
+}
+
+if fm_ext_private_artifact_file_valid "$OUTBOX" "$RECEIPT" 600; then
+  refuse_different_content
+  printf '%s\n' "$SLUG"
+  exit 0
+fi
+if fm_ext_private_artifact_file_valid "$OUTBOX" "$POSTING" 600 \
+  && ! fm_ext_private_artifact_file_valid "$OUTBOX" "$RECEIPT" 600; then
+  ! fm_ext_private_artifact_file_valid "$OUTBOX" "$PAYLOAD" 600 || refuse_different_content
+  die "mid-delivery: $KIND generation $GENERATION is posting and has no receipt; refusing a second emit" 1
+fi
+if fm_ext_private_artifact_file_valid "$OUTBOX" "$PAYLOAD" 600; then
+  refuse_different_content
+  printf '%s\n' "$SLUG"
+  exit 0
+fi
+FAILED=$(fm_ext_outbox_failed_basename "$SLUG" "$KIND" "$GENERATION") || die "invalid failure identity" 1
+if fm_ext_private_artifact_file_valid "$OUTBOX" "$FAILED" 600; then
+  refuse_different_content
+fi
 
 # Choice guard (see the header): a choice-shaped post needs buttons.
 if [ -z "$DECISION_FILE" ] && [ -z "$NO_BUTTONS_SET" ]; then
@@ -306,6 +392,8 @@ case "$KIND:$THREAD_STATE" in
     fi
     ;;
 esac
+
+text_refusal=$(fm_ext_text_refusal "$KIND" "$TEXT") || die "$text_refusal"
 
 # Public safety: Discord only ever sees generic media names, so the text must
 # not name a media file's path or filename either.
@@ -393,6 +481,7 @@ if [ -n "$DECISION_FILE" ]; then
     || die "$confirm_refusal"
   DECISION_KEY=$(jq -r '.key' "$DECISION_FILE")
   DECISION_MODE=$(jq -r '.mode // "done"' "$DECISION_FILE")
+  DECISION_LABELS=$(jq -c '.options' "$DECISION_FILE")
   DECISION_OPTIONS=$(jq '.options | length' "$DECISION_FILE")
   if [ "$DECISION_OPTIONS" -eq 0 ] && fm_ext_text_choice_shaped "$TEXT"; then
     die "a decision with no options records a free-text question, so its text cannot offer a choice; give the options in the decision file or post them with bin/fm-ext-ask.sh"
@@ -455,6 +544,12 @@ if [ -n "$DECISION_FILE" ]; then
     --argjson text_max "$FM_EXT_DECISION_TEXT_MAX" \
     --argjson sections "$DECISION_SECTIONS" \
     "$DECISION_FILE") || die "could not build the decision payload" 1
+  # Last of the decision checks, because it asks GitHub.
+  fm_ext_merge_offer_check "$DECISION_LABELS" "$REPO" "$DECISION_TASK" "$SLUG" \
+    "$MERGE_OVERRIDE_SET" "$MERGE_OVERRIDE" || die "$FM_EXT_MERGE_OFFER_REFUSAL"
+  while IFS= read -r warning; do
+    [ -z "$warning" ] || printf 'fm-ext-emit: warning: %s\n' "$warning" >&2
+  done <<<"$FM_EXT_MERGE_OFFER_WARNINGS"
 fi
 
 # Media is staged last, after every other refusal, so a refused emit stages
@@ -503,6 +598,12 @@ OUTBOX_JSON=$(jq -cn \
    + if $media == null then {} else {media:$media} end') \
   || die "could not build the outbox payload" 1
 
+if [ -n "$MERGE_OVERRIDE_SET" ] \
+  && ! fm_ext_merge_offer_log "$DECISION_TASK" "$REQUEST_ID" "$KIND" "$GENERATION" "$DECISION_LABELS" "$MERGE_OVERRIDE"; then
+  [ -z "$MEDIA_STAGED" ] || rm -rf -- "$MEDIA_STAGED"
+  die "could not log the --merge-offer-override reason, so nothing was posted" 1
+fi
+
 printf '%s\n' "$OUTBOX_JSON" \
   | fm_ext_private_artifact_publish_stdin_once "$OUTBOX" "$PAYLOAD" 600
 PUBLISH_RC=$?
@@ -510,6 +611,8 @@ PUBLISH_RC=$?
 if [ "$PUBLISH_RC" != 0 ] && [ -n "$MEDIA_STAGED" ]; then
   rm -rf -- "$MEDIA_STAGED"
 fi
+# A concurrent emit published this identity first.
+[ "$PUBLISH_RC" != 1 ] || refuse_different_content
 case "$PUBLISH_RC" in
   0|1)
     if ! fm_ext_outbox_schema_valid "$OUTBOX/$PAYLOAD"; then

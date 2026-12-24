@@ -4,11 +4,12 @@
 # Usage:
 #   fm-ext-ask.sh --request-id discord:<guild>:<channel>:<thread>:<message>
 #     --kind answer|followup|final --generation <n>
-#     --task <task-id> [--title <title>] [--repo <repo>] --reason <reason>
+#     --task <task-id> [--title <title>] [--repo <project>|<owner>/<name>] --reason <reason>
 #     (--text-file <path> | --text-file -) [--explanation-file <path>]
 #     --option <label> [--recommended] [--confirm]
 #     [--option <label> [--recommended] [--confirm]] ... (1-3 default, up to 5 with --no-standard-options)
 #     [--no-standard-options] [--no-recommendation "<reason>"]
+#     [--merge-offer-override "<reason>"]
 #     --mode done|release [--thread-title <text>] [--thread-retitle <text>]
 #   fm-ext-ask.sh ... --free-text [--thread-title <text>] [--thread-retitle <text>]
 #     (the same flags, with no --option, for a question answered in words)
@@ -23,6 +24,13 @@
 #   3. posts through bin/fm-ext-emit.sh --decision-file with
 #      --thread-state needs-you; --thread-title and --thread-retitle pass
 #      straight through to that post, and the emit header owns what each does.
+# The text rules for a pipe table and for the word "captain" are checked over
+# the whole post, and an option offering to merge a numbered pull request is
+# checked for green CI, all before any hold; the bin/fm-ext-emit.sh header owns
+# the text rules and bin/fm-ext-merge-offer-lib.sh the green check. --repo names
+# the repository for that check as well as the board item, which records only
+# the <name> of an <owner>/<name>. --merge-offer-override "<reason>" skips the
+# green check and logs the reason. Emit repeats the check when it posts.
 # --free-text asks a question the captain answers in words instead of picking
 # an option: no --option, --recommended, --confirm, or --no-recommendation may
 # be given, the decision file records an empty options list, and the post
@@ -74,10 +82,11 @@
 # equivalents "defer", "defer to <date>", and "abandon", to the deferral and
 # close mechanics owned by bin/fm-captain-hold.sh's answers intake.
 # Before mutating the hold, retries with the same request, kind, and generation
-# defer to emit's existing outbox identity: a receipt is a no-op success;
-# a posting marker without a receipt is refused as mid-delivery; otherwise an
-# existing payload is a no-op success. None of these retries changes the hold,
-# even after the captain has answered. See tests/fm-ext-ask.test.sh.
+# defer to emit's existing outbox identity: a posting marker without a receipt
+# is refused as mid-delivery, and a receipt or payload is a no-op success for
+# the same question and refused for a different one. None of these retries
+# changes the hold, even after the captain has answered. See
+# tests/fm-ext-ask.test.sh.
 #
 # Discord text is untrusted: pass it with --text-file or stdin.
 set -u
@@ -87,6 +96,8 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # shellcheck source=bin/fm-ext-lib.sh
 . "$SCRIPT_DIR/fm-ext-lib.sh"
+# shellcheck source=bin/fm-ext-merge-offer-lib.sh
+. "$SCRIPT_DIR/fm-ext-merge-offer-lib.sh"
 # The standing-answer vocabulary owner. It is shared so a caller option the
 # answer matcher would claim is refused here, before any hold, instead of
 # posting a button that can never be recorded.
@@ -97,10 +108,10 @@ usage() {
   cat >&2 <<'EOF'
 usage: fm-ext-ask.sh --request-id discord:<guild>:<channel>:<thread>:<message>
          --kind answer|followup|final --generation <n>
-         --task <task-id> [--title <title>] [--repo <repo>] --reason <reason>
+         --task <task-id> [--title <title>] [--repo <project>|<owner>/<name>] --reason <reason>
          (--text-file <path> | --text-file -) [--explanation-file <path>]
          --option <label> [--recommended] [--confirm] [--option <label> ...]
-         [--no-recommendation "<reason>"]
+         [--no-recommendation "<reason>"] [--merge-offer-override "<reason>"]
          --mode done|release [--thread-title <text>] [--thread-retitle <text>]
        fm-ext-ask.sh ... --free-text (the same flags, with no --option)
 EOF
@@ -127,6 +138,8 @@ THREAD_RETITLE=
 OPTIONS_JSON='[]'
 NO_RECOMMENDATION=
 NO_RECOMMENDATION_SET=
+MERGE_OVERRIDE=
+MERGE_OVERRIDE_SET=
 FREE_TEXT=0
 STANDARD_OPTIONS=1
 case "${1:-}" in
@@ -150,6 +163,7 @@ while [ "$#" -gt 0 ]; do
     --thread-title) shift; THREAD_TITLE=${1:-} ;;
     --thread-retitle) shift; THREAD_RETITLE=${1:-} ;;
     --no-recommendation) shift; NO_RECOMMENDATION=${1:-}; NO_RECOMMENDATION_SET=1 ;;
+    --merge-offer-override) shift; MERGE_OVERRIDE=${1:-}; MERGE_OVERRIDE_SET=1 ;;
     --free-text) FREE_TEXT=1 ;;
     --no-standard-options) STANDARD_OPTIONS=0 ;;
     --option)
@@ -327,10 +341,13 @@ emit=("$SCRIPT_DIR/fm-ext-emit.sh" --request-id "$REQUEST_ID" --kind "$KIND"
 [ -z "$THREAD_TITLE" ] || emit+=(--thread-title "$THREAD_TITLE")
 [ -z "$THREAD_RETITLE" ] || emit+=(--thread-retitle "$THREAD_RETITLE")
 [ -z "$NO_RECOMMENDATION_SET" ] || emit+=(--no-recommendation "$NO_RECOMMENDATION")
+[ -z "$REPO" ] || emit+=(--repo "$REPO")
+[ -z "$MERGE_OVERRIDE_SET" ] || emit+=(--merge-offer-override "$MERGE_OVERRIDE")
 
 SLUG=$(fm_ext_request_slug "$REQUEST_ID") || die "could not derive request slug" 1
 OUTBOX=$(fm_ext_outbox_dir)
-for identity in fm_ext_outbox_basename fm_ext_outbox_receipt_basename fm_ext_outbox_posting_basename; do
+for identity in fm_ext_outbox_basename fm_ext_outbox_receipt_basename fm_ext_outbox_posting_basename \
+  fm_ext_outbox_failed_basename; do
   artifact=$("$identity" "$SLUG" "$KIND" "$GENERATION") || die "invalid outbox identity" 1
   if fm_ext_private_artifact_file_valid "$OUTBOX" "$artifact" 600; then
     printf '%s\n' "$FULL_TEXT" | "${emit[@]}"
@@ -338,9 +355,15 @@ for identity in fm_ext_outbox_basename fm_ext_outbox_receipt_basename fm_ext_out
   fi
 done
 
+# The refusals emit would make after the hold is placed, made here so a
+# refused ask leaves no hold behind. Emit prints any green-check warning.
+text_refusal=$(fm_ext_text_refusal "$KIND" "$FULL_TEXT") || die "$text_refusal"
+fm_ext_merge_offer_check "$OPTIONS_JSON" "$REPO" "$TASK" "$SLUG" \
+  "$MERGE_OVERRIDE_SET" "$MERGE_OVERRIDE" || die "$FM_EXT_MERGE_OFFER_REFUSAL"
+
 hold=("$SCRIPT_DIR/fm-captain-hold.sh" hold "$TASK" --reason "$REASON")
 [ -z "$TITLE" ] || hold+=(--title "$TITLE")
-[ -z "$REPO" ] || hold+=(--repo "$REPO")
+[ -z "$REPO" ] || hold+=(--repo "${REPO##*/}")
 "${hold[@]}" >&2 || die "could not hold task $TASK for the captain" 1
 
 printf '%s\n' "$FULL_TEXT" | "${emit[@]}"

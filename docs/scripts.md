@@ -152,6 +152,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-main-ci-watch.sh`    | Arm a bounded custom check for a verified merge's base-branch CI                     |
 | `fm-main-ci-poll.sh`     | Classify merge-commit CI and durably alert before retiring a non-silent check         |
 | `fm-merge-outcome-lib.sh` | Publish a confirmed merge's durable, role-routed supervision outcome                 |
+| `fm-pr-checks-lib.sh`    | Shared read-only GitHub check, base-branch, and required-context readers for the merge guard and merge offers |
 | `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode |
 | `fm-promote-transaction.sh` | Execute the pinned store's recoverable scout-to-ship promotion phases              |
 | `fm-worktree-clean-lib.sh` | Own the shared fail-closed worktree cleanliness predicate and the named-head gate on a ship `done:` |
@@ -176,4 +177,5 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-ext-overdue-lib.sh`  | Own which unanswered Communication Officer request is overdue and when it may be re-surfaced |
 | `fm-ext-waiting-pin.sh`  | Refresh the pinned Discord "Waiting on you" message from board and PR records     |
 | `fm-ext-media.sh`        | Screen, stage, and verify outbound Discord media, and copy screenshots back from a remote second mate |
+| `fm-ext-merge-offer-lib.sh` | Decide whether a Discord decision post may offer a pull request for merge: which labels count, whose repository, and green checks only |
 | `fm-ext-gateway.sh`      | Restart the Hermes gateway the Discord bridge recorded so new skill commands register |

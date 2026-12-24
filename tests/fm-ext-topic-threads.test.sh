@@ -131,7 +131,7 @@ emit_as() {
   local home=$1 rid=$2 kind=$3 generation=$4 text=$5 title=${6:-} state=${7:-} retitle=${8:-} textfile
   local args=()
   textfile="$home/emit-$generation-$kind.txt"
-  write_text "$textfile" "$text"
+  write_text "$textfile" "$text Aye, captain."
   args=(--request-id "$rid" --kind "$kind" --generation "$generation" --text-file "$textfile")
   [ -z "$title" ] || args+=(--thread-title "$title")
   # Emit requires an explicit state on every answer and final.
@@ -342,7 +342,7 @@ emit_decision_post() {
   local home=$1 rid=$2 generation=$3 key=$4 state=${5:-}
   printf '{"key":"key:route-fix:%s","options":[{"label":"North"},{"label":"South"}]}' "$key" \
     > "$home/decision-$generation.json"
-  write_text "$home/post-$generation.txt" "Which way should it go? 1. North 2. South"
+  write_text "$home/post-$generation.txt" "Which way should it go? 1. North 2. South Aye, captain."
   if [ -n "$state" ]; then
     emit_reply "$home" --request-id "$rid" --kind followup --generation "$generation" \
       --text-file "$home/post-$generation.txt" --decision-file "$home/decision-$generation.json" \
@@ -359,7 +359,7 @@ emit_decision_post() {
 emit_free_text_decision() {
   local home=$1 rid=$2 generation=$3 key=$4 state=${5:-}
   printf '{"key":"key:route-fix:%s","options":[]}' "$key" > "$home/decision-$generation.json"
-  write_text "$home/post-$generation.txt" "Which way should the migration go?"
+  write_text "$home/post-$generation.txt" "Which way should the migration go? Aye, captain."
   if [ -n "$state" ]; then
     emit_reply "$home" --request-id "$rid" --kind followup --generation "$generation" \
       --text-file "$home/post-$generation.txt" --decision-file "$home/decision-$generation.json" \
@@ -386,9 +386,9 @@ test_1_top_level_replies_share_one_thread() {
   [ "$(jq -r '.request_text' "$home/state/ext-context/$slug.json")" = "ship the login fix" ] \
     || fail "the destination context must carry the request text for re-derivation"
   write_text "$home/ack.txt" "On it."
-  write_text "$home/ans.txt" "All shipshape."
-  write_text "$home/fol.txt" "Halfway there."
-  write_text "$home/fin.txt" "Landed."
+  write_text "$home/ans.txt" "All shipshape. Aye, captain."
+  write_text "$home/fol.txt" "Halfway there. Aye, captain."
+  write_text "$home/fin.txt" "Landed. Aye, captain."
   emit_reply "$home" --request-id "$RID" --kind ack --generation 1 \
     --text-file "$home/ack.txt" >/dev/null
   emit_reply "$home" --request-id "$RID" --kind answer --generation 1 --thread-state none \
@@ -410,7 +410,7 @@ test_1_top_level_replies_share_one_thread() {
   rm -f "$home/state/ext-inbox/$slug.json"
   fm_write_meta "$home/state/ship-login.meta" "window=firstmate:fm-ship-login" "harness=echo" "kind=ship"
   home_env "$home" "$LINK" ship-login "$RID" >/dev/null
-  write_text "$home/fol2.txt" "Linked followup."
+  write_text "$home/fol2.txt" "Linked followup. Aye, captain."
   emit_reply "$home" --request-id "$RID" --kind followup --generation 2 \
     --text-file "$home/fol2.txt" >/dev/null
   out=$(deliver "$home" '{"kind":"thread","request":"'"$RID"'","thread_id":"777777777777777777"}')
@@ -435,7 +435,7 @@ test_2_in_thread_requests_stay_put() {
   slug=$(intake_as "$home" "and the notes" 555555555555555555 "$THREAD" message)
   [ "$(jq -r 'has("topic")' "$home/state/ext-context/$slug.json")" = false ] \
     || fail "an in-thread request records no topic name"
-  write_text "$home/ans.txt" "Noted."
+  write_text "$home/ans.txt" "Noted. Aye, captain."
   emit_reply "$home" \
     --request-id "discord:${GUILD}:${CHANNEL}:${THREAD}:555555555555555555" \
     --kind answer --generation 1 --thread-state none --text-file "$home/ans.txt" >/dev/null
@@ -512,7 +512,7 @@ test_2b_top_level_slash_shows_its_command_and_gets_a_thread() {
     || fail "the slash request's thread must be recorded as this home's: $(cat "$record")"
   emit_as "$home" "$rid" final 1 "Landed." >/dev/null || fail "emit refused the final"
   out=$(deliver "$home" '{"kind":"thread","request":"'"$rid"'","thread_id":"777777777777777777"}')
-  [ "$(printf '%s\n' "$out" | grep '^posted-to=')" = "posted-to=777777777777777777 Landed." ] \
+  [ "$(printf '%s\n' "$out" | grep '^posted-to=')" = "posted-to=777777777777777777 Landed. Aye, captain." ] \
     || fail "a later reply must reuse the thread without showing the command again: $out"
   pass "2b a top-level slash command shows its command and gets one thread"
 }
@@ -554,7 +554,7 @@ PY
     "the thread must start on the plugin's reply: $out"
   [ "$(printf '%s\n' "$out" | grep -c "^posted-to=$CHANNEL ")" = 0 ] \
     || fail "the poster must not show the command again in the channel: $out"
-  [ "$(printf '%s\n' "$out" | grep '^posted-to=')" = "posted-to=777777777777777777 On it." ] \
+  [ "$(printf '%s\n' "$out" | grep '^posted-to=')" = "posted-to=777777777777777777 On it. Aye, captain." ] \
     || fail "the ack alone must post, into the new thread: $out"
   pass "2f the plugin's reply to a top-level slash command starts its thread"
 }
@@ -581,7 +581,7 @@ test_2c_long_slash_command_shows_in_full_before_the_reply() {
     | length > 2
       and ($shown | words) == ($whole | words)
       and all(.[:-1][]; .allowed_mentions.parse == [])
-      and .[-1].content == "Read it all."' <<<"$posts" >/dev/null \
+      and .[-1].content == "Read it all. Aye, captain."' <<<"$posts" >/dev/null \
     || fail "every part of the command must show, silenced, before the reply: $posts"
   [ "$(printf '%s\n' "$out" | grep -c "^posted-to=$CHANNEL ")" = 1 ] \
     || fail "only the first part may post in the channel: $out"
@@ -650,25 +650,25 @@ if case == "transient":
     assert deliver() == "failed" and replies == [] and creates == [], (replies, creates)
     assert deliver() == "sent"
     assert len(starters) == 2 and creates == ["880000000000000001"], (starters, creates)
-    assert replies == [("990000000000000001", "Lane checked.")], replies
+    assert replies == [("990000000000000001", "Lane checked. Aye, captain.")], replies
     assert lookups == [], "a refused post has no earlier post to look for"
 elif case == "ambiguous":
     assert deliver() == "failed" and replies == [] and creates == []
     assert deliver() == "sent"
     assert len(starters) == 1, "an unknown outcome must not post the command twice"
     assert len(lookups) == 1 and creates == ["880000000000000007"], (lookups, creates)
-    assert replies == [("990000000000000001", "Lane checked.")], replies
+    assert replies == [("990000000000000001", "Lane checked. Aye, captain.")], replies
 elif case == "permanent":
     assert deliver() == "sent"
     assert len(starters) == 1 and creates == []
-    assert replies == [(channel, "Lane checked.")], replies
+    assert replies == [(channel, "Lane checked. Aye, captain.")], replies
     assert not starter_state(), starter_state()
 else:
     results = [deliver() for _ in range(4)]
     assert results == ["failed", "failed", "failed", "sent"], results
     assert len(starters) == 1, "a failed lookup must never resend the command"
     assert len(lookups) == 2 and creates == [], (lookups, creates)
-    assert replies == [(channel, "Lane checked.")], replies
+    assert replies == [(channel, "Lane checked. Aye, captain.")], replies
     assert starter_state()["attempts"] == 3, starter_state()
 PY
     then fail "2d slash command post $case_name failure did not behave as documented"
@@ -715,7 +715,7 @@ assert len(creates) == 1, creates
 assert posts[0]["thread_id"] == channel and posts[0]["quiet"], posts[0]
 assert all(post["thread_id"] == "990000000000000001" for post in posts[1:]), posts
 assert all(post.get("quiet") for post in posts[:-1]) and not posts[-1].get("quiet"), posts
-assert posts[-1]["text"] == "Read it all.", posts[-1]
+assert posts[-1]["text"] == "Read it all. Aye, captain.", posts[-1]
 assert len(posts) > 2 and words(" ".join(post["text"] for post in posts[:-1])) == words(whole), posts
 PY
   then fail "the rest of a long command must post once, in the thread, after a temporary refusal"
@@ -734,8 +734,8 @@ test_3_thread_failure_falls_back_without_loss() {
   home="$TMP_ROOT/c3"
   setup_home "$home"
   slug=$(intake_as "$home" "ship the docs fix" "$MESSAGE" "$CHANNEL" message)
-  write_text "$home/ans.txt" "Docs are up."
-  write_text "$home/fin.txt" "Done for real."
+  write_text "$home/ans.txt" "Docs are up. Aye, captain."
+  write_text "$home/fin.txt" "Done for real. Aye, captain."
   emit_reply "$home" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   out=$(deliver "$home" '{"kind":"thread","request":"'"$RID"'","fail":true}')
@@ -820,7 +820,7 @@ test_5_thread_record_expires_with_retention() {
   home="$TMP_ROOT/c5"
   setup_home "$home"
   slug=$(intake_as "$home" "ship the login fix" "$MESSAGE" "$CHANNEL" message)
-  write_text "$home/ans.txt" "On it."
+  write_text "$home/ans.txt" "On it. Aye, captain."
   emit_reply "$home" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   out=$(deliver "$home" '{"kind":"thread","request":"'"$RID"'","thread_id":"777777777777777777"}')
@@ -863,7 +863,7 @@ test_6_tampered_names_fall_back_and_titles_are_screened() {
     slug=$(intake_as "$home" "$text" "$message" "$CHANNEL" message)
     [ "$(jq -r '.topic' "$home/state/ext-context/$slug.json")" = "$text" ] \
       || fail "the request text must name the thread"
-    write_text "$home/ans.txt" "Noted."
+    write_text "$home/ans.txt" "Noted. Aye, captain."
     emit_reply "$home" --request-id "discord:${GUILD}:${CHANNEL}:${CHANNEL}:${message}" \
       --kind answer --generation 1 --thread-state none --text-file "$home/ans.txt" >/dev/null
     out=$(deliver "$home")
@@ -894,7 +894,7 @@ fi
   home="$TMP_ROOT/c6-title"
   setup_home "$home"
   slug=$(intake_as "$home" "ship the login fix" "$message" "$CHANNEL" message)
-  write_text "$home/ans.txt" "Noted."
+  write_text "$home/ans.txt" "Noted. Aye, captain."
   for bad in "fix fm-ship-login now" "see host.example.com here" "check /home/u/x now"; do
     if emit_reply "$home" --request-id "discord:${GUILD}:${CHANNEL}:${CHANNEL}:${message}" \
       --kind answer --generation 9 --thread-state none --text-file "$home/ans.txt" --thread-title "$bad" >/dev/null 2>&1; then
@@ -914,7 +914,7 @@ test_7_resumed_chunks_keep_their_destination() {
   home="$TMP_ROOT/c7"
   setup_home "$home"
   slug=$(intake_as "$home" "fix the docs" "$MESSAGE" "$CHANNEL" message)
-  write_text "$home/ans.txt" "$(printf 'word %.0s' {1..600})"
+  write_text "$home/ans.txt" "$(printf 'word %.0s' {1..600})captain"
   emit_reply "$home" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   if ! home_env "$home" env PYTHONPATH="$PLUGIN" "$PYTHON_BIN" - "$home" "$slug" <<'PY'
@@ -995,7 +995,7 @@ test_9_concurrent_generations_reuse_existing_thread() {
   home="$TMP_ROOT/c9"
   setup_home "$home"
   slug=$(intake_as "$home" "ship login fix" "$MESSAGE" "$CHANNEL" message)
-  write_text "$home/ans.txt" "Noted."
+  write_text "$home/ans.txt" "Noted. Aye, captain."
   for generation in 1 2; do
     emit_reply "$home" --request-id "$RID" --kind answer --generation "$generation" --thread-state none \
       --text-file "$home/ans.txt" >/dev/null
@@ -1063,7 +1063,7 @@ test_10_outside_channel_keeps_its_route() {
   slug=$(intake_as "$home" "aceh question" "$MESSAGE" "$CHANNEL" message)
   [ "$(jq -r 'has("topic")' "$home/state/ext-context/$slug.json")" = false ] \
     || fail "outside-channel requests must record no topic"
-  write_text "$home/ans.txt" "Noted."
+  write_text "$home/ans.txt" "Noted. Aye, captain."
   emit_reply "$home" --request-id "discord:${GUILD}:${CHANNEL}:${CHANNEL}:${MESSAGE}" \
     --kind answer --generation 1 --thread-state none --text-file "$home/ans.txt" >/dev/null
   out=$(deliver "$home")
@@ -1372,7 +1372,7 @@ assert context["topic"] == "release status"
 assert poster.thread_name_for(context, home) == "release status"
 root = poster.firstmate_root()
 reply = home / "reply.txt"
-reply.write_text("Noted.")
+reply.write_text("Noted, captain.")
 os.environ["DISCORD_BOT_TOKEN"] = "fixture"
 expected = "release status"
 def respond(request, **kwargs):
@@ -1549,7 +1549,7 @@ def send(request):
     return {"ok": True, "discord_message_id": "900000000000000001"}
 with patch.object(poster.urllib.request, "urlopen", fetch):
     assert poster.deliver_one(path, send=send, home=home, create_thread=create) == "sent"
-assert posted == [(thread_id, "Using your thread.")]
+assert posted == [(thread_id, "Using your thread. Aye, captain.")]
 record = poster.load_request_topic(payload, home)
 assert record["creator"] == "adopted"
 assert record["topic_name"] == name
@@ -1884,7 +1884,7 @@ PY
   emit_decision_post "$home" "$RID" 3 north needs-you
   deliver "$home" >/dev/null
   open_decision_key "$home" east
-  write_text "$home/partial.txt" "$(printf 'word %.0s' {1..600})"
+  write_text "$home/partial.txt" "$(printf 'word %.0s' {1..600})captain"
   printf '{"key":"key:route-fix:east","options":[{"label":"North"},{"label":"South"}]}' \
     > "$home/partial-decision.json"
   emit_reply "$home" --request-id "$RID" --kind followup --generation 4 \
@@ -1937,7 +1937,7 @@ PY
 open_as() {
   local home=$1 key=$2 title=$3 text=$4 textfile
   textfile="$home/open-$key.txt"
-  write_text "$textfile" "$text"
+  write_text "$textfile" "$text Aye, captain."
   home_env "$home" "$OPEN" --key "$key" --thread-title "$title" --text-file "$textfile"
 }
 
@@ -1961,8 +1961,11 @@ test_26_opened_threads_route_like_request_threads() {
   out=$(home_env "$home" "$OPEN" --key infoconnect-532 --lookup)
   assert_equals "$(printf '%s\n' "$out" | sed -n 1p)" "$rid" "lookup must print the key's request id"
   assert_equals "$(printf '%s\n' "$out" | sed -n 2p)" "pending" "an undelivered open must look pending"
-  rid2=$(open_as "$home" "infoconnect-532" "$title" "A second first message.")
+  rid2=$(open_as "$home" "infoconnect-532" "$title" "Tracking the ranking fix here.")
   assert_equals "$rid2" "$rid" "the same key must map to the same request id"
+  if open_as "$home" "infoconnect-532" "$title" "A second first message." >/dev/null 2>&1; then
+    fail "re-opening a key with a different message must not drop it silently"
+  fi
   [ "$(find "$home/state/ext-outbox" -name "$slug.*.json" | wc -l | tr -d ' ')" = 1 ] \
     || fail "re-running an open must not queue a second post"
   [ "$(open_as "$home" "another-item" "$title" "x")" != "$rid" ] \
@@ -1988,7 +1991,8 @@ test_26_opened_threads_route_like_request_threads() {
   assert_contains "$out" "thread-rename=$opened/❓ $title" "needs-you must rename the opened thread"
 
   # Re-running the open after delivery stays a no-op.
-  open_as "$home" "infoconnect-532" "$title" "Again." >/dev/null
+  open_as "$home" "infoconnect-532" "$title" "Tracking the ranking fix here." >/dev/null \
+    || fail "re-running a delivered open must succeed"
   out=$(deliver "$home")
   assert_not_contains "$out" "posted-to=" "a delivered open must not post again"
 
@@ -2355,7 +2359,7 @@ test_32_retitles_are_screened_and_never_leave_home() {
     expect_code 0 "$rc" "a rejected retitle must still queue its reply"
     assert_contains "$(cat "$home/retitle-warning")" 'warning: thread retitle ignored' "missing retitle warning"
     assert_contains "$(cat "$home/retitle-warning")" "$reason" "missing rejection reason"
-    jq -e '.text == "Reply remains intact." and (has("thread_retitle") | not)' \
+    jq -e '.text == "Reply remains intact. Aye, captain." and (has("thread_retitle") | not)' \
       "$home/state/ext-outbox/$slug.followup.$generation.json" >/dev/null \
       || fail "a rejected retitle must leave only the unchanged reply"
     generation=$((generation + 1))
@@ -2493,7 +2497,7 @@ test_34_emit_requires_creating_title_and_terminal_state() {
   home="$TMP_ROOT/c34"
   setup_home "$home"
   slug=$(intake_as "$home" "how is ingestion going?" "$MESSAGE" "$CHANNEL" message)
-  write_text "$home/reply.txt" "Looking."
+  write_text "$home/reply.txt" "Looking. Aye, captain."
   if out=$(home_env "$home" "$EMIT" --request-id "$RID" --kind ack --generation 1 \
     --text-file "$home/reply.txt" 2>&1); then
     fail "an untitled thread-creating ack must be refused"
@@ -2538,7 +2542,7 @@ test_34_emit_requires_creating_title_and_terminal_state() {
   setup_home "$home"
   intake_as "$home" "how is ingestion going?" "$MESSAGE" "$CHANNEL" message >/dev/null
   printf '%s\n' 999999999999999999 > "$home/config/ext-channel"
-  write_text "$home/reply.txt" "Looking."
+  write_text "$home/reply.txt" "Looking. Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind ack --generation 1 \
     --text-file "$home/reply.txt" >/dev/null \
     || fail "an untitled reply outside the dedicated channel must post"
@@ -2772,7 +2776,7 @@ test_37_free_text_question_records_a_decision_without_buttons() {
   emit_free_text_decision "$home" "$RID" 2 north needs-you
   jq -e '.decision.options == []' "$home/state/ext-outbox/$slug.followup.2.json" >/dev/null \
     || fail "the free-text question must record a decision with no options"
-  write_text "$home/post-3.txt" "Pick a route:
+  write_text "$home/post-3.txt" "Pick a route, captain:
 1. North
 2. South
 Reply with the number."
