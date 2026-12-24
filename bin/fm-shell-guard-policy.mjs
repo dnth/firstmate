@@ -432,8 +432,11 @@ function checkDelete(position, state, settings, report) {
   if (nested === -1 || !isRecursiveRm(args.slice(nested + 1))) return;
   if (name === "xargs") report.deny("delete-unresolved");
   if (name === "find" && /^-(?:exec|execdir|ok|okdir)$/.test(args[nested - 1]?.value ?? "")) {
-    const firstTest = args.findIndex(({ value }) => /^[-(!]/.test(value));
-    checkTargets(args.slice(0, firstTest), state, settings, report);
+    let start = 0;
+    while (/^-(?:[HLP]|O\d*|D)$/.test(args[start]?.value ?? "")) start += args[start].value === "-D" ? 2 : 1;
+    const firstTest = args.findIndex(({ value }, index) => index >= start && /^[-(!]/.test(value));
+    const paths = args.slice(start, firstTest);
+    checkTargets(paths.length > 0 ? paths : [{ value: ".", literal: true, subs: [], firstProtected: false }], state, settings, report);
   }
 }
 

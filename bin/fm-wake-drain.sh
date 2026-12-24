@@ -14,8 +14,8 @@
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
 #
-# Filtered-output guard (every actor): a drain whose stdout or stderr is another
-# pipeline stage's input (`| grep`, `| head`, ...) presents nothing, advances no
+# Filtered-output guard (every actor): a drain whose stdout is another pipeline
+# stage's input (`| grep`, `| head`, ...) presents nothing, advances no
 # cursor, and exits 5, because rows cut from that output are not printed again.
 # It also leaves state/.wake-drain-filtered-<actor>, and while that marker
 # exists --ack-through refuses with exit 5 and acknowledges nothing; the next
@@ -309,17 +309,16 @@ esac
 
 FILTERED_MARKER="$STATE/.wake-drain-filtered-$ACTOR"
 
-# Whether this process's stdout or stderr is a pipe that some process reads as
-# its standard input, which is what a later pipeline stage is. A harness or a
-# command substitution that captures the output reads it on another descriptor,
-# so it never matches.
+# Whether this process's stdout, where the rows go, is a pipe that some process
+# reads as its standard input, which is what a later pipeline stage is. A
+# harness or a command substitution that captures the output reads it on
+# another descriptor, so it never matches. Stderr is not checked: a pipe there
+# is often inherited from an outer `2>&1 | tee log` wrapper.
 output_is_filtered() {
-  local fd reader
-  for fd in 1 2; do
-    [ -p "/proc/self/fd/$fd" ] || continue
-    for reader in /proc/[0-9]*/fd/0; do
-      [ ! "$reader" -ef "/proc/self/fd/$fd" ] || return 0
-    done
+  local reader
+  [ -p /proc/self/fd/1 ] || return 1
+  for reader in /proc/[0-9]*/fd/0; do
+    [ ! "$reader" -ef /proc/self/fd/1 ] || return 0
   done
   return 1
 }

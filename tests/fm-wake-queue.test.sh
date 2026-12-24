@@ -366,8 +366,9 @@ test_filtered_drain_refuses_acknowledgement() {
     grep -F 'full output was not presented' "$err" >/dev/null || fail "refusal did not say why: $(cat "$err")"
     [ "$(awk 'END { print NR }' "$state/.wake-queue")" -eq 2 ] || fail "a refused acknowledgement consumed rows"
   done
-  FM_STATE_OVERRIDE="$state" "$DRAIN" 2>&1 > "$out" | grep WAKE_ACK_REQUIRED > "$err"
-  [ "${PIPESTATUS[0]}" -eq 5 ] || fail "a drain whose stderr alone was filtered did not refuse"
+  ( FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out"; echo "$?" > "$dir/inherited.rc" ) 2>&1 | cat > "$err"
+  [ "$(cat "$dir/inherited.rc")" -eq 0 ] || fail "a drain under an inherited stderr pipe was refused: $(cat "$err")"
+  [ "$(awk -F '\t' 'NF == 5' "$out" | wc -l)" -eq 2 ] || fail "a drain under an inherited stderr pipe lost rows: $(cat "$out")"
 
   out=$(FM_STATE_OVERRIDE="$state" "$DRAIN" 2> "$err") || fail "a captured whole drain was refused: $(cat "$err")"
   [ "$(printf '%s\n' "$out" | awk -F '\t' 'NF == 5' | wc -l)" -eq 2 ] || fail "the whole drain lost rows: $out"

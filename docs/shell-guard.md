@@ -49,7 +49,7 @@ A prune is refused when Docker cannot list its targets.
 
 ## Filtered drains at run time
 
-The pre-tool check cannot see a filter added inside a script, so `bin/fm-wake-drain.sh` also refuses for itself when another process reads its output as standard input, and then refuses acknowledgement until a whole presentation; its header owns that contract.
+The pre-tool check cannot see a filter added inside a script, so `bin/fm-wake-drain.sh` also refuses for itself when another process reads its standard output as standard input, and then refuses acknowledgement until a whole presentation; its header owns that contract.
 The two checks cover each other: OMP runs `head`, `grep`, and similar filters inside its own process, where the script cannot see them, and there the pre-tool check is the one that applies.
 
 ## Accepted non-goals

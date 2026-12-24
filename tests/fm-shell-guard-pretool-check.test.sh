@@ -151,8 +151,12 @@ test_unnamed_deletions() {
     'cd /srv && rm -rf cache' \
     'd=/srv/cache; rm -rf "$d"' \
     'for d in /tmp/a /srv/cache; do rm -rf "$d"; done' \
-    'find /srv/cache -name x -exec rm -rf {} +'
+    'find /srv/cache -name x -exec rm -rf {} +' \
+    'find -name node_modules -exec rm -rf {} +' \
+    'find -L /srv/cache -name x -exec rm -rf {} +' \
+    'find -O3 -P /srv/cache -exec rm -rf {} +'
   expect delete-unresolved \
+    'cd "$SOMEWHERE" && find -name x -exec rm -rf {} +' \
     'rm -rf "$SOMEWHERE"' \
     'rm -rf /srv/*' \
     'rm -rf /tmp/*' \
@@ -162,6 +166,7 @@ test_unnamed_deletions() {
     'rm -rf /tmp/build-x' \
     'rm -rf /tmp/build-*' \
     'cd /tmp && rm -rf build-x' \
+    'cd /tmp/build-x && find -name obj -exec rm -rf {} +' \
     "rm -rf $PRIMARY/data/task-a/scratch/out" \
     'T=$(mktemp -d); touch "$T/x"; rm -rf "$T"' \
     'rm -f /srv/one-file' \
@@ -217,6 +222,7 @@ test_printed_secrets() {
     'cat .env > /tmp/copy' \
     'grep -q TOKEN .env && echo set' \
     'grep -c = .env' \
+    'grep -l TOKEN .env data/secrets/api.env' \
     'wc -l .env' \
     'ls data/secrets' \
     'cat .env.example' \
