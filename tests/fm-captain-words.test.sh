@@ -177,9 +177,28 @@ test_check_refuses_fragments_of_a_sentence() {
     expect_code 1 "$rc" "check accepted the fragment \"$near\""
     assert_contains "$out" "not in the captain's words record" "the fragment refusal did not say why: $out"
   done
-  words "$data" check --words "Should we merge #93?" --names-pr 93 >/dev/null \
-    || fail "check refused the captain's whole sentence"
   pass "check refuses a fragment cut from a captain sentence"
+}
+
+# A question is not an instruction: neither the question itself nor the
+# command it asks about matches, while a command sentence beside it still does.
+test_check_refuses_a_question_as_a_command() {
+  local data="$TMP_ROOT/question/data" out rc case_args w flag target
+  mkdir -p "$data"
+  fm_test_captain_said "$data" "Discard fm-abc? No, keep it."
+  fm_test_captain_said "$data" "Merge #93? Not yet."
+  fm_test_captain_said "$data" "should we merge #94?"
+  for case_args in "Discard fm-abc|--names-task|fm-abc" "merge #93|--names-pr|93" \
+    "Merge #93?|--names-pr|93" "should we merge #94?|--names-pr|94"; do
+    IFS='|' read -r w flag target <<<"$case_args"
+    rc=0
+    out=$(words "$data" check --words "$w" "$flag" "$target" 2>&1) || rc=$?
+    expect_code 1 "$rc" "check let the question behind \"$w\" authorize it"
+    assert_contains "$out" "not in the captain's words record" "the question refusal did not say why: $out"
+  done
+  words "$data" check --words "no, keep it" >/dev/null \
+    || fail "check refused the command sentence that follows a question"
+  pass "a captain question never authorizes the command it asks about"
 }
 
 test_button_answer_matches_only_its_full_label() {
@@ -241,6 +260,7 @@ test_discord_intake_records_standing_author_once
 test_record_refuses_operational_input_and_blank_text
 test_check_match_near_miss_and_window
 test_check_refuses_fragments_of_a_sentence
+test_check_refuses_a_question_as_a_command
 test_button_answer_matches_only_its_full_label
 test_import_accepts_only_one_record_line
 test_check_names_requirement

@@ -34,8 +34,10 @@
 # line of it, never a fragment cut from inside one. Sentences end at . ! or ?
 # followed by whitespace or the end; lines end at a newline. Both sides are
 # compared after collapsing every whitespace run to one space, trimming both
-# ends, dropping trailing . ! ?, and folding ASCII case. A decision-button
-# answer matches only its full label. A paraphrase, an added PR number, a
+# ends, dropping trailing . and !, and folding ASCII case. A question (a
+# message, sentence, or line ending in ?) is never an instruction: it matches
+# nothing, so "Discard fm-abc? No, keep it." never authorizes "Discard fm-abc".
+# A decision-button answer matches only its full label. A paraphrase, an added PR number, a
 # fragment such as "discard fm-abc" from "don't discard fm-abc yet", or words
 # split across two messages never match. The newest matching message must fall
 # inside the window (default 24h). --names-task/--names-pr also require the quoted words
@@ -216,10 +218,11 @@ fm_captain_words_check() {
   if [ -f "$record" ] && [ ! -L "$record" ]; then
     match=$(jq -Rnr --arg schema "$FM_CAPTAIN_WORDS_SCHEMA" --arg words "$words" '
       def key: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")
-        | sub("[.!?]+$"; "") | sub(" $"; "") | ascii_downcase;
+        | sub("[.!]+$"; "") | sub(" $"; "") | ascii_downcase;
       def units: if .channel == "discord-button" then [.text | key]
-        else [.text | key] + [.text | splits("[.!?]+(?=\\s|$)|[\\r\\n]+") | key] end
-        | map(select(. != ""));
+        else [.text | key]
+          + [.text | gsub("(?<t>[.!?]+)(?=\\s|$)"; "\(.t)\n") | splits("[\\r\\n]+") | key] end
+        | map(select(. != "" and (endswith("?") | not)));
       ($words | key) as $w
       | [inputs
          | (try fromjson catch null)
