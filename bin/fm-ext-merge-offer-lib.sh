@@ -7,9 +7,12 @@
 #
 # Which labels. An option offers a merge when its label has the word merge,
 # merges, merging, or auto-merge, not directly negated ("don't merge"), followed
-# by a pull request number: "Merge PR 107", "Merge #107", "Merge 107 now", or
-# "Merge PRs 107 and 108". Every number named that way is checked. A label that
-# names no number ("Merge it") cannot be checked and is not refused.
+# by a pull request number: "Merge PR 107", "Merge #107", "Merge 107 now",
+# "Merge owner/name#107", "Merge PRs 107 and 108", or a /pull/107 URL. A bare
+# number or "#N" counts only directly after the merge word or within a list after
+# PR, PRs, or pull request(s), so "Merge PR 5 after #12 lands" checks only 5.
+# Every number named that way is checked. A label that names no number
+# ("Merge it") cannot be checked and is not refused.
 #
 # Which repository, first match wins:
 #   1. --repo <owner>/<name>, or --repo <project> for a project cloned in this
@@ -50,9 +53,10 @@ fm_ext_merge_offer_prs() {
           | select($lbl[0:$m.offset] | test($negation; "i") | not)
           | $lbl[$m.offset + $m.length:])
       | (match("^\\s*" + number + "(?!\\s+(?:PRs?|pull requests?|commits?|branch(?:es)?|files?|docs?)\\b)" + more; "gi"),
-         match("(?:\\b(?:PRs?|pull requests?)\\s*|#|/pull/)" + number + more; "gi"),
-         match("#[0-9]+\\b"; "g"))
-      | .string | scan("[0-9]+") | tonumber | select(. > 0) ]
+         match("^\\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+\\b"; "g"),
+         match("(?:\\b(?:PRs?|pull requests?)\\s*|/pull/)" + number + more; "gi"))
+      | .string | sub("^\\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#"; "#")
+      | scan("[0-9]+") | tonumber | select(. > 0) ]
     | unique | .[]
   ' <<<"$1" 2>/dev/null
 }

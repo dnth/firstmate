@@ -995,6 +995,17 @@ LIST
   jq -e '.decision.options[0].label == "⭐ Merge PR 107"' "$(payload_of "$home" answer "$generation")" >/dev/null \
     || fail "the green merge button did not post"
 
+  # Only the pull requests the label offers are read, not a "#N" it mentions.
+  : > "$home/gh.log"
+  ask_merge mention-call --repo octo/widget --option "Merge PR 5 after #12 lands" --option "Merge octo/widget#388" \
+    --no-standard-options
+  [ "$rc" -eq 0 ] || fail "ask refused labels naming green pull requests: $out"
+  assert_grep "pr checks 5 --repo octo/widget" "$home/gh.log" "the offered PR 5 was not read"
+  assert_grep "pr checks 388 --repo octo/widget" "$home/gh.log" "the repository-qualified PR 388 was not read"
+  if grep -q "pr checks 12 " "$home/gh.log"; then
+    fail "a '#12' mentioned after the offered PR was read as a merge offer"
+  fi
+
   # --repo also takes a project cloned here; no known repository is refused.
   mkdir -p "$home/projects/widget-app"
   git -C "$home/projects/widget-app" init -q
