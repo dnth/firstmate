@@ -70,7 +70,8 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | [`fm-boat-lanes.py`](../bin/fm-boat-lanes.py) | Run disposable Boat QA lanes from a versioned operator spec |
 | `fm-omp-auth-broker-readonly-proxy.mjs` | Credential-read-only HTTP boundary between RunPod OMP clients and the canonical workstation broker |
 | `fm-spawn.sh`            | Spawn crewmates, scouts, `id=repo` batches, and secondmates on the resolved harness and runtime backend |
-| `fm-prepush-guard.sh`    | Per-working-copy pre-push guard installed by fm-spawn: refuses pushes to main/master/the default branch from spawned copies |
+| `fm-prepush-guard.sh`    | Per-working-copy pre-push guard installed by fm-spawn: refuses pushes to main/master/the default branch from spawned copies, and unapproved history rewrites, bitbucket.org pushes, and pushes to branches the task did not create |
+| `fm-push-approve.sh`     | Approve one worker push the pre-push guard refuses, from the captain's recorded words naming the task or branch |
 | `fm-git-strip-ai-trailers.sh` | Agent-trailer strip installed by fm-spawn in front of the pre-push guard: removes AI co-author and generated-by lines at commit-msg time and chains the project's hooks |
 | `fm-nm-pr-guard.sh`      | Per-worker No-Mistakes PR guard installed by fm-spawn: refuses a no-mistakes ship worker's own `pr create` so the pipeline owns the PR |
 | `fm-omp-capabilities.sh` | Verify the selected OMP executable's required lifecycle and exact process-ownership surface before a launch |
@@ -154,6 +155,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-main-ci-watch.sh`    | Arm a bounded custom check for a verified merge's base-branch CI                     |
 | `fm-main-ci-poll.sh`     | Classify merge-commit CI and durably alert before retiring a non-silent check         |
 | `fm-merge-outcome-lib.sh` | Publish a confirmed merge's durable, role-routed supervision outcome                 |
+| `fm-pr-checks-lib.sh`    | Shared read-only GitHub check, base-branch, and required-context readers for the merge guard and merge offers |
 | `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode |
 | `fm-promote-transaction.sh` | Execute the pinned store's recoverable scout-to-ship promotion phases              |
 | `fm-worktree-clean-lib.sh` | Own the shared fail-closed worktree cleanliness predicate and the named-head gate on a ship `done:` |
@@ -178,4 +180,5 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-ext-overdue-lib.sh`  | Own which unanswered Communication Officer request is overdue and when it may be re-surfaced |
 | `fm-ext-waiting-pin.sh`  | Refresh the pinned Discord "Waiting on you" message from board and PR records     |
 | `fm-ext-media.sh`        | Screen, stage, and verify outbound Discord media, and copy screenshots back from a remote second mate |
+| `fm-ext-merge-offer-lib.sh` | Decide whether a Discord decision post may offer a pull request for merge: which labels count, whose repository, and green checks only |
 | `fm-ext-gateway.sh`      | Restart the Hermes gateway the Discord bridge recorded so new skill commands register |

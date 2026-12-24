@@ -569,6 +569,33 @@ fm_ext_text_choice_shaped() {
   printf '%s\n' "$text" | grep -qiE -e "$FM_EXT_CHOICE_CUE_RE"
 }
 
+# fm_ext_text_pipe_table <text>: true when a Markdown pipe table sits outside a
+# closed ``` fence. Discord shows such a table as raw pipes.
+fm_ext_text_pipe_table() {
+  jq -en --arg text "$1" '
+    ($text | split("```")) as $parts | ($parts | length) as $n
+    | [range($n) as $i | if $i % 2 == 1 and $i < $n - 1 then "`" else $parts[$i] end]
+    | join("") | split("\n") as $lines
+    | any(range(1; $lines | length);
+        ($lines[.] | test("\\|") and test("^[\\s>]*\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)*\\|?\\s*$"))
+        and ($lines[. - 1] | test("\\|")))
+  ' >/dev/null 2>&1
+}
+
+# fm_ext_text_refusal <kind> <text>: prints the refusal and returns 1 when a
+# reply text breaks a posting rule; the bin/fm-ext-emit.sh header owns both
+# rules and their exemptions.
+fm_ext_text_refusal() {
+  if fm_ext_text_pipe_table "$2"; then
+    printf '%s\n' "the text has a Markdown pipe table, which Discord shows as raw pipes; put the table inside a \`\`\` code block, or write it as bullets"
+    return 1
+  fi
+  [ "$1" != ack ] || return 0
+  grep -qiw captain <<<"$2" && return 0
+  printf '%s\n' "the text never says \"captain\", and every $1 addresses him; add it, for example by starting with \"Captain, \""
+  return 1
+}
+
 # The one-way-door rule for decision buttons, stated once here: an option label
 # naming a deletion, money, credentials, or another irreversible destruction is
 # a one-way door and always needs a second confirmation click, and no other
@@ -1628,11 +1655,13 @@ fm_ext_outbox_fail() {
 # generation that has reached a terminal outcome, so `pending` scans only work
 # that is genuinely still pending instead of every reply ever sent. The terminal
 # marker itself stays in place, so a duplicate emit of the same generation is
-# still recognized as already delivered until retention expires it. Returns 0
+# still recognized as already delivered until retention expires it. The payload's
+# content digest is kept as <stem>.digest beside that marker, so emit can still
+# tell a duplicate from a different message under a used generation. Returns 0
 # when the generation is terminal and its payload is gone, 1 when it is not
 # terminal, and 2 on an unsafe path or a removal failure.
 fm_ext_outbox_retire() {
-  local dir=$1 slug=$2 kind=$3 generation=$4 payload receipt failed
+  local dir=$1 slug=$2 kind=$3 generation=$4 payload receipt failed digest
   payload=$(fm_ext_outbox_basename "$slug" "$kind" "$generation") || return 2
   receipt=$(fm_ext_outbox_receipt_basename "$slug" "$kind" "$generation") || return 2
   failed=$(fm_ext_outbox_failed_basename "$slug" "$kind" "$generation") || return 2
@@ -1640,8 +1669,63 @@ fm_ext_outbox_retire() {
     && ! fm_ext_private_artifact_file_valid "$dir" "$failed" 600; then
     return 1
   fi
+  if fm_ext_reply_kind_valid "$kind" \
+    && fm_ext_private_artifact_file_valid "$dir" "$payload" 600 \
+    && digest=$(fm_ext_outbox_content_digest < "$dir/$payload"); then
+    printf '%s\n' "$digest" \
+      | fm_ext_private_artifact_publish_stdin_once "$dir" "${payload%.json}.digest" 600
+    [ "$?" -ne 2 ] || return 2
+  fi
   fm_ext_private_artifact_remove "$dir" "$payload" 600 || return 2
   return 0
+}
+
+# fm_ext_outbox_content_digest: read an outbox payload on stdin and print the
+# SHA-256 of what its caller asked to post. Delivery details that differ
+# between two runs of one emit - when it ran, where it goes, which lifecycle of
+# the decision was open, how media was staged - are left out, so re-running the
+# same emit always matches and any other text, options, media, title, state, or
+# recorded reason does not.
+fm_ext_outbox_content_digest() {
+  local canonical
+  canonical=$(jq -ceS '
+    {text, thread_title, thread_retitle, thread_state, no_buttons_reason, no_recommendation_reason,
+     decision: (if .decision == null then null else
+       (.decision | {key, mode,
+         options: [.options[] | {label: .label, recommended: (.recommended // false)}]}) end),
+     media: ([.media.files[]?.screened_sha256] | sort)}' 2>/dev/null) || return 1
+  printf '%s' "$canonical" | fm_ext_sha256
+}
+
+# Digest of the content a generation already carries: from its payload while it
+# is queued, else from the digest retirement kept. Returns 1 when neither
+# exists, which only a generation retired before digests were kept can cause,
+# and prints nothing for a payload it cannot read, so that never compares equal.
+fm_ext_outbox_stored_digest() {
+  local dir=$1 slug=$2 kind=$3 generation=$4 payload digest
+  payload=$(fm_ext_outbox_basename "$slug" "$kind" "$generation") || return 1
+  digest="${payload%.json}.digest"
+  if fm_ext_private_artifact_file_valid "$dir" "$payload" 600; then
+    fm_ext_outbox_content_digest < "$dir/$payload" || true
+  elif fm_ext_private_artifact_file_valid "$dir" "$digest" 600; then
+    cat -- "$dir/$digest"
+  else
+    return 1
+  fi
+}
+
+# Print the first generation after <generation> that no outbox record uses.
+fm_ext_outbox_next_generation() {
+  local dir=$1 slug=$2 kind=$3 generation=$4 file used
+  while :; do
+    generation=$((generation + 1))
+    used=0
+    for file in "$dir/$slug.$kind.$generation".*; do
+      [ -e "$file" ] && { used=1; break; }
+    done
+    [ "$used" = 1 ] || break
+  done
+  printf '%s\n' "$generation"
 }
 
 # True when JSON progress looks resumable: progress exists, no chunk is
@@ -2302,6 +2386,7 @@ fm_ext_outbox_prune() {
       *.progress.json) stem=${base%.progress.json} ;;
       *.thread.json) stem=${base%.thread.json} ;;
       *.posting) stem=${base%.posting} ;;
+      *.digest) stem=${base%.digest} ;;
       *.inflight) stem=${base%.inflight} ;;
       *.settled.json) stem=${base%.settled.json} ;;
       *.finalized) stem=${base%.finalized} ;;

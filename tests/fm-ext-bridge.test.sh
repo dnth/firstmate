@@ -201,7 +201,7 @@ test_4_followup_after_inbox_gone() {
   assert_grep "ext_request=$RID" "$meta" "link must record canonical ext_request="
   assert_no_grep "x_request=" "$meta" "link must not write x_request="
   rm -f "$home/state/ext-inbox/${slug}.json"
-  write_text "$home/followup.txt" "the redirect fix is ready for review"
+  write_text "$home/followup.txt" "the redirect fix is ready for review Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind followup --generation 1 \
     --text-file "$home/followup.txt" >/dev/null
   assert_present "$home/state/ext-outbox/${slug}.followup.1.json" \
@@ -209,26 +209,31 @@ test_4_followup_after_inbox_gone() {
   pass "4 delayed follow-up after link when inbox is gone"
 }
 
-# --- 5. multiple follow-ups; duplicate generation is a no-op ----------------
+# --- 5. multiple follow-ups; a used generation takes only its own text ------
 
 test_5_multiple_followups_duplicate_generation() {
-  local home slug first second
+  local home slug first second out
   home="$TMP_ROOT/c5"
   setup_home "$home"
   slug=$(intake_ok "$home" "look into the timeout")
-  write_text "$home/a.txt" "investigation started"
-  write_text "$home/b.txt" "investigation finished"
+  write_text "$home/a.txt" "investigation started Aye, captain."
+  write_text "$home/b.txt" "investigation finished Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind followup --generation 1 \
     --text-file "$home/a.txt" >/dev/null
   home_env "$home" "$EMIT" --request-id "$RID" --kind followup --generation 2 \
     --text-file "$home/b.txt" >/dev/null
   first=$(cat "$home/state/ext-outbox/${slug}.followup.1.json")
   home_env "$home" "$EMIT" --request-id "$RID" --kind followup --generation 1 \
-    --text-file "$home/b.txt" >/dev/null
+    --text-file "$home/a.txt" >/dev/null || fail "an identical re-emit must stay a no-op success"
+  if out=$(home_env "$home" "$EMIT" --request-id "$RID" --kind followup --generation 1 \
+    --text-file "$home/b.txt" 2>&1); then
+    fail "a different message under a queued generation must not be dropped silently"
+  fi
+  assert_contains "$out" "--generation 3" "the refusal must name the next generation nothing uses"
   second=$(cat "$home/state/ext-outbox/${slug}.followup.1.json")
   [ "$first" = "$second" ] || fail "duplicate generation must not replace the first payload"
   assert_present "$home/state/ext-outbox/${slug}.followup.2.json" "generation 2 must exist"
-  pass "5 multiple follow-ups; duplicate generation is a no-op"
+  pass "5 multiple follow-ups; a used generation repeats its own text and refuses another"
 }
 
 # --- 6. idempotent intake + emit --------------------------------------------
@@ -256,11 +261,11 @@ test_6_idempotent_intake_and_emit() {
 # --- 7. Hermes restart: unsent outbox + receipt once ------------------------
 
 test_7_unsent_outbox_receipt_once() {
-  local home slug sent
+  local home slug sent rc
   home="$TMP_ROOT/c7"
   setup_home "$home"
   slug=$(intake_ok "$home" "status please")
-  write_text "$home/ans.txt" "calm seas"
+  write_text "$home/ans.txt" "calm seas Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   sent="$home/sent.log"
@@ -293,6 +298,22 @@ def send(payload):
 print(",".join(outbox_poster.drain_outbox(send=send, home=__import__("pathlib").Path(home))))
 PY
   [ ! -s "$sent" ] || fail "receipted outbox must not send again after restart"
+
+  # Delivery retired the payload, yet the generation still knows its content.
+  assert_absent "$home/state/ext-outbox/${slug}.answer.1.json" "delivery must retire the payload"
+  home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
+    --text-file "$home/ans.txt" >/dev/null 2>"$home/err" || fail "an identical re-emit after delivery must succeed"
+  [ ! -s "$home/err" ] || fail "an identical re-emit must stay quiet: $(cat "$home/err")"
+  write_text "$home/new.txt" "rough seas, captain"
+  home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
+    --text-file "$home/new.txt" >/dev/null 2>"$home/err"; rc=$?
+  expect_code 2 "$rc" "a different message under a delivered generation"
+  assert_grep "--generation 2" "$home/err" "the refusal must name the next free generation"
+  # A generation delivered before digests were kept cannot be compared.
+  rm -f "$home/state/ext-outbox/${slug}.answer.1.digest"
+  home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
+    --text-file "$home/new.txt" >/dev/null 2>"$home/err" || fail "an uncomparable re-emit must stay a no-op"
+  assert_grep "nothing was posted" "$home/err" "an uncomparable re-emit must say that nothing was posted"
   pass "7 Hermes restart: unsent outbox delivers once, receipt sticks"
 }
 
@@ -327,7 +348,7 @@ test_9_mid_send_refuse_and_cas_receipt() {
   home="$TMP_ROOT/c9"
   setup_home "$home"
   slug=$(intake_ok "$home" "ping")
-  write_text "$home/ans.txt" "pong"
+  write_text "$home/ans.txt" "pong Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   home_env "$home" "$OUTBOX" begin --slug "$slug" --kind answer --generation 1 >/dev/null
@@ -403,7 +424,7 @@ test_13_transient_http_clears_posting_and_retries() {
   home="$TMP_ROOT/c13"
   setup_home "$home"
   slug=$(intake_ok "$home" "retry after discord blip")
-  write_text "$home/ans.txt" "retryable answer"
+  write_text "$home/ans.txt" "retryable answer Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   posting="$home/state/ext-outbox/${slug}.answer.1.posting"
@@ -447,7 +468,7 @@ PY
   assert_grep "retryable answer" "$sent" "retry after transient 5xx must deliver once"
   assert_present "$receipt" "successful retry must write a receipt"
 
-  write_text "$home/ans2.txt" "rate limited then retry"
+  write_text "$home/ans2.txt" "rate limited then retry Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 2 --thread-state none \
     --text-file "$home/ans2.txt" >/dev/null
   posting="$home/state/ext-outbox/${slug}.answer.2.posting"
@@ -498,7 +519,7 @@ test_14_mid_delivery_refuses_plugin_repost() {
   home="$TMP_ROOT/c14"
   setup_home "$home"
   slug=$(intake_ok "$home" "do not double post")
-  write_text "$home/ans.txt" "ambiguous answer"
+  write_text "$home/ans.txt" "ambiguous answer Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   home_env "$home" "$OUTBOX" begin --slug "$slug" --kind answer --generation 1 >/dev/null
@@ -560,7 +581,7 @@ test_16_ambiguous_urlerror_keeps_mid_delivery() {
   home="$TMP_ROOT/c16"
   setup_home "$home"
   slug=$(intake_ok "$home" "maybe it landed")
-  write_text "$home/ans.txt" "ambiguous timeout"
+  write_text "$home/ans.txt" "ambiguous timeout Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   posting="$home/state/ext-outbox/${slug}.answer.1.posting"
@@ -615,7 +636,7 @@ test_17_permanent_4xx_is_terminal_failed() {
   home="$TMP_ROOT/c17"
   setup_home "$home"
   slug=$(intake_ok "$home" "too long for discord")
-  write_text "$home/ans.txt" "permanent client error"
+  write_text "$home/ans.txt" "permanent client error Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   posting="$home/state/ext-outbox/${slug}.answer.1.posting"
@@ -678,7 +699,7 @@ test_18_under_limit_is_one_post() {
   home="$TMP_ROOT/c18"
   setup_home "$home"
   slug=$(intake_ok "$home" "short reply")
-  write_text "$home/ans.txt" "Aye, all shipshape."
+  write_text "$home/ans.txt" "Aye, all shipshape. Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   sent="$home/sent.log"
@@ -1410,7 +1431,7 @@ test_24_stuck_middelivery_recovers() {
   home="$TMP_ROOT/c24"
   setup_home "$home"
   slug=$(intake_ok "$home" "recover me")
-  write_text "$home/ans.txt" "ambiguous then delivered"
+  write_text "$home/ans.txt" "ambiguous then delivered Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   posting="$home/state/ext-outbox/${slug}.answer.1.posting"
@@ -1492,7 +1513,7 @@ test_25_stuck_middelivery_surfaces_when_budget_spent() {
   home="$TMP_ROOT/c25"
   setup_home "$home"
   slug=$(intake_ok "$home" "never resolves")
-  write_text "$home/ans.txt" "permanently ambiguous"
+  write_text "$home/ans.txt" "permanently ambiguous Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   posting="$home/state/ext-outbox/${slug}.answer.1.posting"
@@ -1540,7 +1561,7 @@ test_26_presend_crash_without_progress_recovers() {
   home="$TMP_ROOT/c26-presend"
   setup_home "$home"
   slug=$(intake_ok "$home" "recover before first send")
-  write_text "$home/ans.txt" "one clean chunk"
+  write_text "$home/ans.txt" "one clean chunk Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   posting="$home/state/ext-outbox/${slug}.answer.1.posting"
@@ -1617,7 +1638,7 @@ test_26_pending_stays_flat_as_delivered_grows() {
   home="$TMP_ROOT/c26-pending"
   setup_home "$home"
   slug=$(intake_ok "$home" "measure me")
-  write_text "$home/ans.txt" "still pending"
+  write_text "$home/ans.txt" "still pending Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
 
@@ -2001,7 +2022,7 @@ test_34_real_sender_passes_discord_edge_user_agent_rule() {
   home="$TMP_ROOT/c34"
   setup_home "$home"
   slug=$(intake_ok "$home" "real sender")
-  write_text "$home/ans.txt" "Aye, all shipshape."
+  write_text "$home/ans.txt" "Aye, all shipshape. Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   out=$(home_env "$home" env DISCORD_BOT_TOKEN=test-bot-token PYTHONPATH="$PLUGIN" \
@@ -2176,7 +2197,7 @@ test_38_delivery_reactions_follow_the_reply_outcome() {
   intake_ok "$home" "slash status" 380000000000000002 >/dev/null
   intake_ok "$home" "doomed status" 380000000000000003 message >/dev/null
   write_text "$home/ack.txt" "On it."
-  write_text "$home/ans.txt" "All shipshape."
+  write_text "$home/ans.txt" "All shipshape. Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind ack --generation 1 \
     --text-file "$home/ack.txt" >/dev/null
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
@@ -2222,7 +2243,7 @@ test_39_reaction_failure_never_blocks_or_repeats_a_reply() {
   home="$TMP_ROOT/c39"
   setup_home "$home"
   slug=$(intake_ok "$home" "status please" "$MESSAGE" message)
-  write_text "$home/ans.txt" "All shipshape."
+  write_text "$home/ans.txt" "All shipshape. Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   sent="$home/sent.log"
@@ -2260,7 +2281,7 @@ test_40_recovery_exhausted_reply_warns() {
   home="$TMP_ROOT/c40"
   setup_home "$home"
   intake_ok "$home" "never resolves" "$MESSAGE" message >/dev/null
-  write_text "$home/ans.txt" "permanently ambiguous"
+  write_text "$home/ans.txt" "permanently ambiguous Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   out=$(home_env "$home" env PYTHONPATH="$PLUGIN" "$PYTHON_BIN" - "$home" <<'PY'
@@ -2299,7 +2320,7 @@ test_41_real_reaction_uses_discord_rest_edge() {
   home="$TMP_ROOT/c41"
   setup_home "$home"
   intake_ok "$home" "real reaction" "$MESSAGE" message >/dev/null
-  write_text "$home/ans.txt" "All shipshape."
+  write_text "$home/ans.txt" "All shipshape. Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   out=$(home_env "$home" env DISCORD_BOT_TOKEN=test-bot-token PYTHONPATH="$PLUGIN" \
@@ -3212,7 +3233,7 @@ test_49_split_plan_survives_restart() {
     home="$TMP_ROOT/c49-$mode"
     setup_home "$home"
     slug=$(intake_ok "$home" "resume original split plan")
-    "$PYTHON_BIN" -c 'print("0123456789" * 200, end="")' > "$home/ans.txt"
+    "$PYTHON_BIN" -c 'print("captain:" + "0123456789" * 200, end="")' > "$home/ans.txt"
     home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
       --text-file "$home/ans.txt" >/dev/null
     home_env "$home" env PYTHONPATH="$PLUGIN" "$PYTHON_BIN" - "$home" "$slug" "$mode" <<'PYTEST' \
@@ -3528,7 +3549,7 @@ test_51_delivery_survives_a_long_sweep() {
   home="$TMP_ROOT/c51-watcher"
   setup_home "$home"
   slug=$(intake_ok "$home" "reply while the sweep runs")
-  write_text "$home/ans.txt" "queued mid-sweep"
+  write_text "$home/ans.txt" "queued mid-sweep Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   stem="$slug.answer.1"
@@ -3703,7 +3724,7 @@ test_53_delivery_receipt_carries_queue_times() {
   home="$TMP_ROOT/c53-receipt"
   setup_home "$home"
   slug=$(intake_ok "$home" "time my pickup")
-  write_text "$home/ans.txt" "delivered with timing"
+  write_text "$home/ans.txt" "delivered with timing Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
   stem="$slug.answer.1"
@@ -3743,10 +3764,10 @@ test_54_pending_skips_terminal_markers() {
   home="$TMP_ROOT/c54-pending-markers"
   setup_home "$home"
   slug=$(intake_ok "$home" "list me")
-  write_text "$home/ans.txt" "pending payload"
+  write_text "$home/ans.txt" "pending payload Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
     --text-file "$home/ans.txt" >/dev/null
-  write_text "$home/two.txt" "second pending payload"
+  write_text "$home/two.txt" "second pending payload Aye, captain."
   home_env "$home" "$EMIT" --request-id "$RID" --kind followup --generation 1 \
     --text-file "$home/two.txt" >/dev/null
   # 120 delivered decision posts leave a settled marker and a sent marker each.

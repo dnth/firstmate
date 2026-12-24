@@ -3254,7 +3254,8 @@ cleanup_firstmate_home_children() {
     retire_busy_state "$sub_state" "$child_id" "$child_busy_gen" || return 1
     rm -rf -- "$sub_state/$child_id.omp-doorbell-ready.requests" "$sub_state/$child_id.git-hooks"
     status_retire_presentation_task "$sub_state" "$child_id" || return 1
-    rm -f "$sub_state/$child_id.turn-ended" \
+    rm -f "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.allow-rewrite" \
+      "$sub_state/$child_id.allow-bitbucket" "$sub_state/$child_id.allow-branch" \
       "$sub_state/$child_id.meta" "$sub_state/$child_id.pi-ext.ts" \
       "$sub_state/$child_id.omp-ext.ts" "$sub_state/$child_id.omp-ready" \
       "$sub_state/$child_id.omp-started" "$sub_state/$child_id.omp-doorbell-ready" \
@@ -3681,6 +3682,7 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 rm -rf -- "$STATE/$ID.omp-doorbell-ready.requests" "$STATE/$ID.git-hooks" "$STATE/$ID.budget"
 status_retire_presentation_task "$STATE" "$ID" || exit 1
 rm -f "$STATE/$ID.turn-ended" \
+  "$STATE/$ID.allow-rewrite" "$STATE/$ID.allow-bitbucket" "$STATE/$ID.allow-branch" \
   "$STATE/$ID.control-parked" \
   "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.omp-ready" \
   "$STATE/$ID.omp-started" "$STATE/$ID.omp-doorbell-ready" \

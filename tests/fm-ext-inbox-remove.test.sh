@@ -220,7 +220,7 @@ for kind in ack answer followup final; do
   home="$TMP_ROOT/refused-emit-$kind"
   setup_home "$home"
   write_inbox "$home" "$SLUG" "$RID"
-  printf 'Reply for the request.\n' > "$TMP_ROOT/refused-reply.txt"
+  printf 'Captain, a reply for the request.\n' > "$TMP_ROOT/refused-reply.txt"
   home_env "$home" bash "$EMIT" --request-id "$RID" --kind "$kind" --generation 1 --thread-state none \
     --text-file "$TMP_ROOT/refused-reply.txt" >/dev/null \
     || fail "$kind emit must publish before delivery starts"
@@ -244,7 +244,7 @@ done
 home="$TMP_ROOT/j"
 setup_home "$home"
 write_inbox "$home" "$SLUG" "$RID"
-printf 'Answer for the request.\n' > "$TMP_ROOT/reply.txt"
+printf 'Captain, an answer for the request.\n' > "$TMP_ROOT/reply.txt"
 home_env "$home" bash "$EMIT" --request-id "$RID" --kind answer --generation 1 --thread-state none \
   --text-file "$TMP_ROOT/reply.txt" >/dev/null || fail "emit must publish the payload"
 if out=$(run_remove "$home" --slug "$SLUG" 2>&1); then
@@ -386,7 +386,7 @@ setup_home "$home"
 write_inbox "$home" "$SLUG" "$RID"
 for suffix in answer.1.receipt.json answer.1.failed.json noreply.json \
   answer.1.progress.json thread.json answer.1.posting answer.1.inflight \
-  answer.1.settled.json answer.1.finalized answer.1.sent.json; do
+  answer.1.settled.json answer.1.finalized answer.1.sent.json answer.1.digest; do
   for slug in "$SLUG" "$SLUG2"; do
     write_outbox "$home" "$slug.$suffix" '{}'
     touch -t 202001010000.00 "$(outbox_dir "$home")/$slug.$suffix"
@@ -398,7 +398,7 @@ home_env "$home" env FM_EXT_NOW_OVERRIDE=2000000000 bash -c \
   || fail "marker retention must complete"
 for suffix in answer.1.receipt.json answer.1.failed.json noreply.json \
   answer.1.progress.json thread.json answer.1.posting answer.1.inflight \
-  answer.1.settled.json answer.1.finalized answer.1.sent.json; do
+  answer.1.settled.json answer.1.finalized answer.1.sent.json answer.1.digest; do
   [ -f "$(outbox_dir "$home")/$SLUG.$suffix" ] \
     || fail "pending inbox must pin $suffix"
   [ ! -e "$(outbox_dir "$home")/$SLUG2.$suffix" ] \

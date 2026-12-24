@@ -114,7 +114,7 @@ screen() {
 emit_media() {  # <home> <message> <generation> <text> <media>...
   local home=$1 message=$2 generation=$3 text=$4
   shift 4
-  printf '%s' "$text" > "$home/reply.txt"
+  printf "%s Aye, captain." "$text" > "$home/reply.txt"
   local args=()
   local file
   for file in "$@"; do args+=(--media "$file"); done
@@ -265,7 +265,7 @@ test_1_worker_and_inactive_home_refused() {
   [ "$rc" -ne 0 ] || fail "a task worker must not record a screening attestation"
   assert_contains "$out" "only Firstmate screens and posts media" "worker refusal must say why"
   screen "$home" "$home/data/shots/screen.png"
-  printf 'Here it is.' > "$home/reply.txt"
+  printf 'Here it is, captain.' > "$home/reply.txt"
   out=$(env FM_TASK_ID=some-task PATH="$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
     "$EMIT" --request-id "$(request_id 410000000000000001)" --kind answer --generation 1 --thread-state none \
     --text-file "$home/reply.txt" --media "$home/data/shots/screen.png" 2>&1)
@@ -416,7 +416,7 @@ test_4_oversized_image_downscaled() {
   write_png "$home/data/shots/large.png" 40000000
   [ "$(wc -c < "$home/data/shots/large.png" | tr -d ' ')" -gt 33554432 ] || fail "the fixture must be large"
   screen "$home" "$home/data/shots/large.png"
-  printf 'Big screen.' > "$home/reply.txt"
+  printf 'Big screen, captain.' > "$home/reply.txt"
   env -u FM_TASK_ID PATH="$BASE_PATH:$MAGICK_DIR" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
     "$EMIT" --request-id "$(request_id 440000000000000001)" \
     --kind answer --generation 1 --thread-state none --text-file "$home/reply.txt" --media "$home/data/shots/large.png" >/dev/null \
@@ -452,7 +452,7 @@ test_5_poster_multipart_upload() {
   printf '%s' "$out" | jq -e --arg thread "$THREAD" '.requests[0]
     | .path == "/api/v10/channels/\($thread)/messages"
     and .content_type == "multipart/form-data"
-    and .json.content == "Login screen: before and after."
+    and .json.content == "Login screen: before and after. Aye, captain."
     and ([.json.attachments[].filename] == ["image-1.png", "image-2.png"])
     and ([.files[].field] == ["files[0]", "files[1]"])
     and ([.files[].filename] == ["image-1.png", "image-2.png"])
@@ -473,6 +473,14 @@ test_5_poster_multipart_upload() {
   out=$(drive "$home" ok)
   printf '%s' "$out" | jq -e '(.requests | length) == 0' >/dev/null \
     || fail "a delivered post must never post again (got: $out)"
+  emit_media "$home" 450000000000000001 1 "Login screen: before and after." \
+    "$home/data/fm-acme-77/artifacts/before-login.png" "$home/data/fm-acme-77/artifacts/after-login.png" >/dev/null \
+    || fail "repeating a delivered media post must stay a no-op"
+  if out=$(emit_media "$home" 450000000000000001 1 "Login screen: before and after." \
+    "$home/data/fm-acme-77/artifacts/before-login.png" 2>&1); then
+    fail "the same text with other media is a different message and must not be dropped silently"
+  fi
+  assert_contains "$out" "--generation 2" "the refusal must name the next free generation"
   pass "5 the real poster uploads screened media as one multipart post and records it in the receipt"
 }
 
@@ -490,7 +498,7 @@ test_6_retry_once_then_note() {
   out=$(drive "$home" fail-once)
   printf '%s' "$out" | jq -e '.result == ["sent"] and (.requests | length) == 2
     and ([.requests[].content_type] == ["multipart/form-data", "multipart/form-data"])
-    and .requests[1].json.content == "Retry case."' >/dev/null \
+    and .requests[1].json.content == "Retry case. Aye, captain."' >/dev/null \
     || fail "a refused upload must be retried exactly once with the same post (got: $out)"
   receipt="$home/state/ext-outbox/$slug.answer.1.receipt.json"
   jq -e '(.attachments | map(.name)) == ["image-1.png"] and .media_upload_attempts == 2 and .media_note == false
@@ -507,7 +515,7 @@ test_6_retry_once_then_note() {
   out=$(drive "$home" fail-always)
   printf '%s' "$out" | jq -e '.result == ["sent"] and (.requests | length) == 3
     and ([.requests[].content_type] == ["multipart/form-data", "multipart/form-data", "application/json"])
-    and .requests[2].json.content == "Upload keeps failing.\n\n_(screenshot couldn'"'"'t be posted)_"' >/dev/null \
+    and .requests[2].json.content == "Upload keeps failing. Aye, captain.\n\n_(screenshot couldn'"'"'t be posted)_"' >/dev/null \
     || fail "after one retry the text must post alone with the note (got: $out)"
   receipt="$home/state/ext-outbox/$slug.answer.1.receipt.json"
   jq -e '.attachments == [] and .attachments_dropped == ["image-1.png"] and .media_note == true
@@ -535,7 +543,7 @@ test_6_retry_once_then_note() {
   out=$(drive "$home" ok)
   printf '%s' "$out" | jq -e '.result == ["sent"] and (.requests | length) == 1
     and .requests[0].content_type == "application/json"
-    and .requests[0].json.content == "Upload and text both fail.\n\n_(screenshot couldn'"'"'t be posted)_"' >/dev/null \
+    and .requests[0].json.content == "Upload and text both fail. Aye, captain.\n\n_(screenshot couldn'"'"'t be posted)_"' >/dev/null \
     || fail "a later drain must post the text with the note and never upload a third time (got: $out)"
   receipt="$home/state/ext-outbox/$slug.answer.1.receipt.json"
   jq -e '.attachments == [] and .attachments_dropped == ["image-1.png"] and .media_note == true
@@ -781,7 +789,7 @@ test_11_open_review_thread_with_media() {
   printf '%s\n' "$CHANNEL" > "$home/config/ext-channel"
   mkdir -p "$home/data/shots"
   write_png "$home/data/shots/after.png"
-  printf 'Alpha login screen, ready for review.' > "$home/open.txt"
+  printf 'Captain, the Alpha login screen is ready for review.' > "$home/open.txt"
   out=$(home_env "$home" "$OPEN" --key review-alpha-login --thread-title "Alpha · login review" \
     --text-file "$home/open.txt" --media "$home/data/shots/after.png" 2>&1)
   rc=$?
@@ -935,7 +943,7 @@ test_13_retry_rechecks_policy() {
       and (.requests[0].files | length) == $count
       and .requests[0].files[0].filename == "image-1.png"
       and ([.requests[1].files[].filename] == $posted)
-      and .requests[1].json.content == "Policy changed.\n\n_(screenshot couldn'"'"'t be posted)_"
+      and .requests[1].json.content == "Policy changed. Aye, captain.\n\n_(screenshot couldn'"'"'t be posted)_"
       and .requests[0].json.nonce == .requests[1].json.nonce
       and .requests[1].json.enforce_nonce == true' >/dev/null \
       || fail "the retry must drop revoked media and post only still-verified files with the note (got: $out)"

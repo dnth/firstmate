@@ -32,7 +32,7 @@ make_worker() {
   HOOKS="$base/state/task.git-hooks"
   fm_git_init_commit "$REPO" >/dev/null || fail "repo fixture failed for $1"
   mkdir -p "$base/state" || fail "state fixture failed for $1"
-  "$GUARD" install "$REPO" "$base/prepush-guard" || fail "guard install failed for $1"
+  "$GUARD" install "$REPO" "$base/prepush-guard" "$base/state" task || fail "guard install failed for $1"
   "$STRIP" install "$HOOKS" "$base/prepush-guard" || fail "strip install failed for $1"
 }
 

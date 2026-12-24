@@ -52,8 +52,10 @@
 # matching record line with the call; bin/fm-remote-secondmate-control.sh
 # imports it into the remote parent-route record, where the remote teardown
 # runs this same check. bin/fm-delete-authority.sh finds the words naming a
-# deletion's items with units and verifies them with check. No environment
-# setting skips it.
+# deletion's items with units and verifies them with check.
+# bin/fm-push-approve.sh checks the words before writing a pre-push approval
+# marker; its header owns which target they must name. No environment setting
+# skips it.
 #
 # Approval markers (the interface for guards that cannot ask, such as a
 # worker's pre-push hook or a shell pre-tool check): an approval step runs

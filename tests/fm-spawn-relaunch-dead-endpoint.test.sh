@@ -1416,6 +1416,7 @@ test_relaunch_preserves_delivery_identity_mid_handoff() {
   write_slot_marker "$SLOT_DIR" "$id" "$HOME_DIR"
   write_meta "$HOME_DIR/state/$id.meta" "$id" tmux "$WT_DIR" "$PROJ_DIR"
   printf 'pr=https://github.com/o/r/pull/77\npr_head=%s\nnm_run_id=01RUNMIDHANDOFF\npipeline_sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n' "$head" >> "$HOME_DIR/state/$id.meta"
+  printf 'push_branch=release-prep/v1\npush_branch=release-prep/v2\n' >> "$HOME_DIR/state/$id.meta"
   create_prior_artifacts "$HOME_DIR/state" "$id"
   printf 'done: PR https://github.com/o/r/pull/77 checks green\n' > "$HOME_DIR/state/$id.status"
   : > "$CASE_DIR/fake/tmux-state/ses-$id.windows"
@@ -1426,6 +1427,8 @@ test_relaunch_preserves_delivery_identity_mid_handoff() {
   assert_grep "pr_head=$head" "$HOME_DIR/state/$id.meta" "relaunch dropped the forge pr_head="
   assert_grep "nm_run_id=01RUNMIDHANDOFF" "$HOME_DIR/state/$id.meta" "relaunch dropped the No-Mistakes run id"
   assert_grep "pipeline_sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" "$HOME_DIR/state/$id.meta" "relaunch dropped the Pipeline digest"
+  assert_equals $'push_branch=release-prep/v1\npush_branch=release-prep/v2' \
+    "$(grep '^push_branch=' "$HOME_DIR/state/$id.meta")" "relaunch dropped the branches the task created"
   [ "$(grep -c '^pr=' "$HOME_DIR/state/$id.meta")" -eq 1 ] || fail "relaunch duplicated pr="
   [ "$(grep -c '^nm_run_id=' "$HOME_DIR/state/$id.meta")" -eq 1 ] || fail "relaunch duplicated nm_run_id="
   pass "fm-spawn --relaunch: pr=, pr_head=, and nm_run_id= survive a restart mid-handoff"
