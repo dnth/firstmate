@@ -5,6 +5,7 @@ Audience: maintainer verification.
 This record contains reusable version-scoped evidence for active runtime guarantees.
 The backend guides own current setup, safety boundaries, and limitations.
 Exact task chronology, branch names, temporary homes, local paths, process ids, thread ids, and delivery transcripts remain in private reports or PR evidence.
+Commands below are recorded as they ran on their dates; a re-run of any forced cleanup step now uses `bin/fm-teardown.sh <id> --force --captain-instruction "<the captain's recorded words naming <id>>"` (owner: [`bin/fm-captain-words.sh`](../../bin/fm-captain-words.sh)).
 
 ## tmux
 
