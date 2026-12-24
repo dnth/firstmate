@@ -1267,9 +1267,15 @@ The [plugin README](../contrib/hermes-gateway-firstmate-comms/README.md#dedicate
 
 A top-level message or slash-command request in the configured dedicated channel creates a Discord thread with its first reply, and every later `ack`/`answer`/`followup`/`final` for that request, decision posts included, posts into the same thread, including work linked to it after the inbox is gone.
 A message request's thread starts on its own message.
-A slash command is an interaction that leaves no message in the channel, so its first reply first posts the command exactly as the captain invoked it, attributed to him as `<@author>: <command>` with mentions silenced so nobody is pinged, and the thread starts on that post.
-A command too long for one Discord message starts the thread on its first part, and the rest posts into the thread ahead of the reply.
-The command shows once per request: the poster records the post in the request's thread record, and a send with an unknown outcome is found again by its nonce before any second try.
+A slash command is an interaction that leaves no message in the channel, so the plugin answers every admitted slash command, anywhere it is used, with one post showing the command exactly as the captain invoked it, attributed to him as `<@author>: <command>`, then the line "Aye, captain - Firstmate has it.".
+That post parses no mentions, so nobody is pinged by the echoed text, and Hermes posts nothing more.
+A reply that would pass Discord's 2,000-character cap cuts the command and ends it with an ellipsis; the request's recorded text keeps the whole command.
+If the plugin cannot post, Hermes posts the same text without the attribution and with a zero-width space after every `@`, so even Hermes's own mention settings cannot turn the echo into a ping.
+A refused slash command, or one that could not be recorded, is answered with only its refusal or failure sentence, never with the echo or the acknowledgement.
+For a top-level slash command in the dedicated channel, the plugin records that post as the request's starter in its thread record, and the thread starts on it, so the command shows once.
+When that post was not recorded, the request's first reply first posts `<@author>: <command>` itself, silenced the same way, and the thread starts on that post; the command then shows twice, once in the acknowledgement reply and once in that post.
+A command too long for one Discord message starts that post's thread on its first part, and the rest posts into the thread ahead of the reply.
+The poster's command post happens once per request: the poster records the post in the request's thread record, and a send with an unknown outcome is found again by its nonce before any second try.
 A failed post of the command retries the reply when Discord's refusal is temporary or its outcome is unknown, and otherwise leaves the reply to post in place like a failed thread create.
 After `FM_EXT_MIDDELIVERY_RECOVERY_MAX` (default 3) unknown outcomes, counting failed nonce lookups, the poster stops trying the command post and the reply posts in place.
 Replies to Firstmate posts outside the dedicated channel keep their existing routing without creating a thread.
@@ -1296,7 +1302,7 @@ Later updates stay queued and retryable until the opening message has posted, in
 An opening that fails terminally also terminally fails its waiting updates.
 A captain message inside an opened thread is an ordinary in-thread request.
 An opened thread follows the bridge retention window, but its key stays bound to that thread while any of its bridge records remain; reopening with that key returns that thread.
-A slash command inside a thread is an in-thread request: it shows no command post and creates no thread.
+A slash command inside a thread is an in-thread request: its reply shows the command in that thread, and it creates no thread.
 Slash requests recorded before their command was kept post in place, as before.
 For request-created threads, a thread-creation failure (such as missing permission) falls back to posting in place and never blocks or loses the reply; a later generation retries the create, and Discord error 160004 reuses the existing thread whose id equals the source message id.
 On that existing-thread path, the poster fetches and validates the winning name before recording the thread as adopted for reply routing.
@@ -1435,7 +1441,7 @@ The [thread context regression test](../tests/fm-ext-thread-context.test.sh) own
 ### Delivery reactions
 
 A request that arrived as a message gets reactions on the captain's message instead of a text acknowledgement: 👀 when intake accepts it, ✅ once its `answer` or `final` reply has posted, and ⚠️ when a reply fails terminally (a permanent HTTP 4xx or a spent mid-delivery recovery budget) or the request could not be recorded.
-A slash command is a Discord interaction with no message to react to, so `/fm` keeps its short text acknowledgement instead, and a [decision-button](#decision-buttons) click, also an interaction, gets an ephemeral reply only its clicker sees.
+A slash command is a Discord interaction with no message to react to, so it gets a text reply showing the command instead (see [Topic threads](#topic-threads-one-thread-per-request)), and a [decision-button](#decision-buttons) click, also an interaction, gets an ephemeral reply only its clicker sees.
 Reactions are best effort and use the same bot token and User-Agent as replies: one that fails is dropped, and the poster adds ✅ or ⚠️ only after that delivery outcome is durable, so a failed reaction can neither block nor repeat a reply.
 `bin/fm-ext-emit.sh` copies the request's `origin` into every outbox payload, which is how the poster knows whether a message exists to react to.
 

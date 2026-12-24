@@ -85,7 +85,10 @@ See the [topic-thread contract](../../docs/configuration.md#topic-threads-one-th
 Anywhere else, send `/fm` from Discord's command pop-up: type `/fm`, pick this bot's `/fm` entry when the pop-up shows it, put the request in its box, and send.
 For files attached to ordinary message requests, see the [attachment handling contract](../../docs/configuration.md#discord-attachments).
 Outside the dedicated channel, typing `/fm hello` and pressing Enter before the pop-up appears sends ordinary chat text instead of the command, and the gateway ignores ordinary text that does not @mention the bot.
-A slash command is a Discord interaction rather than a message, so it cannot take reactions and leaves no message showing what was asked; `/fm` answers with the short text "Aye, captain - Firstmate has it." instead, and in the dedicated channel Firstmate's first reply posts the command as you invoked it and starts the request's thread on that post.
+A slash command is a Discord interaction rather than a message, so it cannot take reactions and Hermes leaves no message showing what was asked.
+An accepted `/fm` or skill command instead gets one reply where you used it, showing who asked and the command exactly as invoked, then "Aye, captain - Firstmate has it.", for example `@you: /ask-matt is the pdf fix worth one shotting or grill?`.
+A top-level command in the dedicated channel starts the request's thread on that reply; the [topic-thread contract](../../docs/configuration.md#topic-threads-one-thread-per-request) owns the reply's length cut, mention silencing, and fallback.
+A refused command, or one that could not be recorded, gets only the refusal or failure sentence, never the echo or the acknowledgement.
 For thread authorization, reply routing, and the exact rules for the channel, replies, and reactions, see the [local bridge configuration reference](../../docs/configuration.md#local-communication-officer-bridge-configext-bridge).
 
 ## Skill commands
@@ -164,7 +167,7 @@ For a message carrying attachments it passes the adapter's cached paths as `--at
 It prefers `raw_message.content`, including an empty string, so the adapter's attachment-enriched text is not used when raw content is available.
 If raw content is unavailable, it preserves `event.text` unchanged; it never cuts human text using attachment-content markers.
 It never calls `dispatch_tool("terminal", ...)`.
-The slash handler returns a fast ack without waiting for Firstmate to finish the work.
+The slash handler acknowledges without waiting for Firstmate to finish the work: it posts the reply that shows the command over REST with the bot token, and Hermes posts nothing more unless that post fails.
 When the destination cannot be resolved the handler answers that the Discord destination is incomplete and names the running Hermes version (`unknown` if the version cannot be imported), never a silent drop.
 The [local bridge configuration reference](../../docs/configuration.md#local-communication-officer-bridge-configext-bridge) owns request identity and reply destination fields.
 Destination isolation, originating-thread and parent-channel routing, version diagnostics, and required hook registration are covered by [the destination regression test](../../tests/fm-ext-plugin-dest.test.sh).

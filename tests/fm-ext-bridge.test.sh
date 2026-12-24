@@ -121,11 +121,11 @@ ctx = {
     "user_id": os.environ["AUTHOR"],
 }
 print("nonfm=" + repr(intake.maybe_intake_from_text("hello from discord", ctx)))
-print("fm=" + intake.maybe_intake_from_text("/fm look into the login bug", ctx)[:3])
+print("fm=" + repr(intake.maybe_intake_from_text("/fm look into the login bug", ctx)))
 PY
   )
   assert_contains "$out" "nonfm=None" "non-/fm must not intake"
-  assert_contains "$out" "fm=Aye" " /fm must ack"
+  assert_contains "$out" "fm='/fm look into the login bug\\nAye, captain - Firstmate has it.'" " /fm must ack"
   [ "$(find "$home/state/ext-inbox" -name '*.json' | wc -l | tr -d ' ')" = 2 ] \
     || fail "exactly one extra inbox for the /fm plugin path"
   pass "1 allowlisted intake writes inbox; non-/fm does not"
@@ -1743,7 +1743,7 @@ ctx = {
 }
 reply = intake.handle_fm_command("shape probe", ctx)
 print("deny" if "not on the local allowlist" in reply else
-      ("allow" if reply.startswith("Aye, captain") else "error:" + reply))
+      ("allow" if reply.endswith("\nAye, captain - Firstmate has it.") else "error:" + reply))
 PY
   )
   printf '%s\n' "$out"

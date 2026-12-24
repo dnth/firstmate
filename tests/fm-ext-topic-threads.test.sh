@@ -517,6 +517,48 @@ test_2b_top_level_slash_shows_its_command_and_gets_a_thread() {
   pass "2b a top-level slash command shows its command and gets one thread"
 }
 
+# --- 2f. the plugin's reply to a top-level slash command starts its thread ---
+#
+# The plugin's own reply to the command already shows it, so the poster starts
+# the topic thread on that reply and never posts the command a second time.
+
+test_2f_slash_reply_starts_the_thread() {
+  local home rid out reply
+  home="$TMP_ROOT/c2f"
+  setup_home "$home"
+  rid="discord:${GUILD}:${CHANNEL}:${CHANNEL}:686868686868686868"
+  reply=$(home_env "$home" env DISCORD_BOT_TOKEN=fixture-token PYTHONPATH="$PLUGIN" \
+    GUILD="$GUILD" CHANNEL="$CHANNEL" AUTHOR="$AUTHOR" "$PYTHON_BIN" - <<'PY'
+import io, json, os
+import intake, outbox_poster
+
+def respond(request, timeout):
+    assert request.get_method() == "POST" and request.full_url.endswith("/messages"), request.full_url
+    channel = request.full_url.split("/")[-2]
+    print("reply-post=%s %s" % (channel, json.dumps(json.loads(request.data), ensure_ascii=False)))
+    return io.BytesIO(json.dumps({"id": "868686868686868686", "channel_id": channel}).encode())
+
+outbox_poster.urllib.request.urlopen = respond
+print("returned=%r" % intake.handle_fm_command("ship the login fix", {
+    "guild_id": os.environ["GUILD"], "channel_id": os.environ["CHANNEL"],
+    "thread_id": os.environ["CHANNEL"], "message_id": "686868686868686868",
+    "user_id": os.environ["AUTHOR"]}))
+PY
+  ) || fail "the plugin's slash reply failed: $reply"
+  assert_contains "$reply" "returned=''" "a posted reply must leave Hermes nothing to post: $reply"
+  assert_contains "$reply" "reply-post=$CHANNEL {\"content\": \"<@$AUTHOR>: /fm ship the login fix\\nAye, captain - Firstmate has it.\", \"allowed_mentions\": {\"parse\": []}}" \
+    "the reply must show the command and ping nobody: $reply"
+  emit_as "$home" "$rid" ack 1 "On it." "Firstmate · login fix" >/dev/null || fail "emit refused the titled ack"
+  out=$(deliver "$home" '{"kind":"thread","request":"'"$rid"'","thread_id":"777777777777777777"}')
+  assert_contains "$out" "thread-create=$CHANNEL/868686868686868686/Firstmate · login fix" \
+    "the thread must start on the plugin's reply: $out"
+  [ "$(printf '%s\n' "$out" | grep -c "^posted-to=$CHANNEL ")" = 0 ] \
+    || fail "the poster must not show the command again in the channel: $out"
+  [ "$(printf '%s\n' "$out" | grep '^posted-to=')" = "posted-to=777777777777777777 On it." ] \
+    || fail "the ack alone must post, into the new thread: $out"
+  pass "2f the plugin's reply to a top-level slash command starts its thread"
+}
+
 # --- 2c. a long slash command shows in full ahead of the reply --------------
 #
 # A command too long for one Discord message starts the thread on its first
@@ -2773,6 +2815,7 @@ test_2b_top_level_slash_shows_its_command_and_gets_a_thread
 test_2c_long_slash_command_shows_in_full_before_the_reply
 test_2d_slash_command_post_failures_retry_once_and_fall_back
 test_2e_long_slash_command_rest_survives_a_temporary_refusal
+test_2f_slash_reply_starts_the_thread
 test_3_thread_failure_falls_back_without_loss
 test_4_topic_names_bounded_and_threads_admit_nobody
 test_5_thread_record_expires_with_retention
