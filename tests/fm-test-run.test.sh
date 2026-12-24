@@ -116,7 +116,10 @@ init_changed_fixture_repo() {
     fm-bearings-snapshot.test.sh \
     fm-backend-cmux.test.sh \
     fm-backend-zellij.test.sh \
-    fm-backend-orca.test.sh; do
+    fm-backend-orca.test.sh \
+    fm-watch-triage.test.sh \
+    fm-watch-triage-part2.test.sh \
+    fm-watch-triage-part3.test.sh; do
     printf '#!/usr/bin/env bash\n# tests/lib.sh\n' >"$repo/tests/$script"
     chmod +x "$repo/tests/$script"
   done
@@ -167,6 +170,15 @@ test_changed_dependency_selection_and_unmapped_failure() {
   assert_contains "$listed" "tests/fm-backend.test.sh" "eventwait test selects backend coverage"
   git -C "$repo" add tests/fm-backend-herdr-eventwait.test.py
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm eventwait-change
+
+  # The watch-triage file defines the cases its part scripts run.
+  printf '\n' >>"$repo/tests/fm-watch-triage.test.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-watch-triage.test.sh" "watch-triage case file selects its own part"
+  assert_contains "$listed" "tests/fm-watch-triage-part2.test.sh" "watch-triage case file selects part 2"
+  assert_contains "$listed" "tests/fm-watch-triage-part3.test.sh" "watch-triage case file selects part 3"
+  git -C "$repo" add tests/fm-watch-triage.test.sh
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm watch-triage-change
 
   printf '\n' >>"$repo/bin/fm-supervisor-target-lib.sh"
   listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)

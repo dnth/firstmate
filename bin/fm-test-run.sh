@@ -160,7 +160,8 @@ family_for_basename() {
     fm-supervision-events.test.sh|fm-turnend-guard.test.sh|fm-wake-daemon-lifecycle-e2e.test.sh|\
     fm-wake-drain-unread-status.test.sh|\
     fm-wake-queue.test.sh|fm-inbox.test.sh|fm-inbox-result.test.sh|fm-watch-arm.test.sh|fm-watch-checkpoint.test.sh|fm-watch-recovery-loop.test.sh|\
-    fm-watch-triage.test.sh|fm-watch-beacon-progress.test.sh|fm-task-inbox.test.sh|fm-idle-sleep-watch.test.sh|\
+    fm-watch-triage.test.sh|fm-watch-triage-part2.test.sh|fm-watch-triage-part3.test.sh|\
+    fm-watch-beacon-progress.test.sh|fm-task-inbox.test.sh|fm-idle-sleep-watch.test.sh|\
     fm-nm-pr-unguarded.test.sh|fm-budget.test.sh|\
     fm-watcher-lock.test.sh|fm-omp-branch-bash.test.sh|fm-omp-branch-supervision.test.sh)
       printf '%s\n' watcher-wake-lock
@@ -568,7 +569,9 @@ tests/fm-wake-queue.test.sh 97423
 tests/fm-watch-arm.test.sh 83238
 tests/fm-watch-checkpoint.test.sh 5959
 tests/fm-watch-recovery-loop.test.sh 69285
-tests/fm-watch-triage.test.sh 779607
+tests/fm-watch-triage-part2.test.sh 347000
+tests/fm-watch-triage-part3.test.sh 322000
+tests/fm-watch-triage.test.sh 339000
 tests/fm-watcher-lock.test.sh 86650
 EOF
 }
@@ -970,6 +973,12 @@ families_for_changed_path() {
     tests/fm-backend-herdr-eventwait.test.py)
       printf '%s\n' real-herdr-gated
       printf '%s\n' backend-dispatch
+      ;;
+    tests/fm-watch-triage.test.sh)
+      # Defines every watch-triage case; its part scripts run the rest of them.
+      printf '%s\n' "__script__:fm-watch-triage.test.sh"
+      printf '%s\n' "__script__:fm-watch-triage-part2.test.sh"
+      printf '%s\n' "__script__:fm-watch-triage-part3.test.sh"
       ;;
     tests/*.test.sh)
       # A single test file change selects only that script via basename family

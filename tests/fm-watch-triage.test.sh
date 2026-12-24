@@ -12,6 +12,10 @@
 # backstop fail-safe, and afk coherence (no double-triage while the away-mode
 # daemon owns supervision).
 #
+# This file defines every case but runs only part 1 of them; the "parts"
+# section at the end owns which cases tests/fm-watch-triage-part2.test.sh and
+# tests/fm-watch-triage-part3.test.sh run.
+#
 # Daemon-side classification/injection lives in fm-daemon.test.sh; watcher/lock
 # liveness in fm-watcher-lock.test.sh; the durable-queue safety matrix in
 # fm-wake-queue.test.sh.
@@ -2316,8 +2320,22 @@ run_held_endpoint_watch() {  # <dir> <out> [env assignments...]
   HELD_WATCH_PID=$!
 }
 
+# Move the backoff ledger's last-reminder epoch <seconds> into the past, so its
+# interval is due without the test sleeping through it. held_alert_tick compares
+# (now - last) with the interval, so this is the same input wall-clock time
+# would give it. Only the epoch moves; the hold, identity, folds, and interval
+# stay as the watcher wrote them. The temp file lives outside the state dir and
+# is renamed in, so the watcher only ever reads a whole ledger.
+age_held_alert_ledger() {  # <ledger> <seconds> <tmp>
+  local ledger=$1 secs=$2 tmp=$3 hold identity folds last interval
+  IFS=$'\t' read -r hold identity folds last interval < "$ledger" || return 1
+  case "$last" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\t%s\t%s\t%s\t%s\n' "$hold" "$identity" "$folds" "$((last - secs))" "$interval" > "$tmp" \
+    && mv -f -- "$tmp" "$ledger"
+}
+
 test_held_alert_backoff_folds_repeats_across_restart() {
-  local dir state out pid reason
+  local dir state out pid reason ledger last aged tries
   dir=$(setup_held_endpoint_case held-alert-backoff linked)
   state="$dir/state"
   out="$dir/watch.out"
@@ -2350,6 +2368,25 @@ test_held_alert_backoff_folds_repeats_across_restart() {
   wait_log_line "$state" "repeats folded" 300 \
     || { stop_pid "$pid"; fail "the restarted watcher did not fold a repeat inside the interval: out=$(cat "$out" 2>/dev/null) ledger=$(cat "$state/.held-alert-remote_boatqa" 2>/dev/null) triage=$(tail -5 "$state/.watch-triage.log" 2>/dev/null | tr '\n' '|')"; }
   [ ! -s "$out" ] || { stop_pid "$pid"; fail "a folded repeat still printed a wake: $(cat "$out")"; }
+  # Let the 120s interval elapse by aging the ledger instead of waiting it out.
+  # A fold the watcher was writing at the same instant can put the old epoch
+  # back, so re-age while the epoch is still the un-aged one; if every attempt
+  # loses that race the interval still elapses on its own within the bound.
+  ledger="$state/.held-alert-remote_boatqa"
+  last=$(cut -f4 "$ledger" 2>/dev/null)
+  tries=0
+  while [ "$tries" -lt 5 ] && is_live_non_zombie "$pid"; do
+    if [ "$(cut -f4 "$ledger" 2>/dev/null)" = "$last" ]; then
+      age_held_alert_ledger "$ledger" 120 "$dir/held-alert-age.tmp" \
+        || { stop_pid "$pid"; fail "could not age the backoff ledger: $(cat "$ledger" 2>/dev/null)"; }
+    fi
+    aged=0
+    while [ "$aged" -lt 50 ] && is_live_non_zombie "$pid"; do
+      sleep 0.1
+      aged=$((aged + 1))
+    done
+    tries=$((tries + 1))
+  done
   wait_for_exit "$pid" 1400 || fail "the backed-off watcher never emitted its next reminder"
   reason=$(cat "$out")
   case "$reason" in
@@ -6418,113 +6455,6 @@ test_control_parked_idle_with_open_work_stays_quiet() {
   pass "a parked endpoint whose board row is still In flight raises no idle-with-open-work stale"
 }
 
-# CI's stock macOS Bash lane sets FM_TEST_ONLY to run just the bash-3.2
-# churn-deferral regression. The rest of this file is not a 3.2 snapshot suite.
-# FM_TEST_ONLY feeds the single-test selector below.
-: "${FM_WATCH_TRIAGE_TEST:=${FM_TEST_ONLY:-}}"
-case "${FM_WATCH_TRIAGE_TEST:-}" in
-  '')
-    ;;
-  *)
-    if declare -F "$FM_WATCH_TRIAGE_TEST" >/dev/null 2>&1; then
-      "$FM_WATCH_TRIAGE_TEST"
-      exit
-    fi
-    fail "unknown FM_WATCH_TRIAGE_TEST: $FM_WATCH_TRIAGE_TEST"
-    ;;
-esac
-
-test_stop_pid_ends_a_term_immune_child
-test_signal_reason_is_actionable_classifier
-test_done_artifact_requires_exact_markers
-test_signal_span_surfaces_actionable_before_later_routine
-test_legacy_seen_marker_rejects_mtime_preserved_replacement
-test_stale_is_terminal_classifier
-test_scan_captain_relevant_statuses_classifier
-test_classifier_primitives
-test_decision_fold_correlation_parser
-test_crew_is_provably_working_classifier
-test_status_is_paused_classifier
-test_crew_absorb_class_classifier
-test_crew_is_run_step_done_classifier
-test_crew_worktree_written_since_classifier
-test_empty_write_prune_widens_the_probe
-test_empty_write_prune_from_the_environment_widens_the_probe
-test_worktree_write_probe_is_wall_clock_bounded
-test_signal_crew_provably_working_classifier
-test_provably_working_signal_absorbed
-test_turn_ended_provably_working_absorbed
-test_turn_ended_not_working_surfaced
-test_turn_ended_churning_pane_absorbed
-test_turn_ended_per_generation_marker_churn_absorbed
-test_turn_ended_churn_existing_marker_absorbed
-test_turn_ended_still_pane_surfaced
-test_turn_ended_churn_absorb_off_by_default
-test_turn_ended_churn_absorb_bounded
-test_turn_ended_malformed_prior_hash_surfaced
-test_turn_ended_missing_prior_hash_surfaced
-test_status_and_turn_end_batch_never_uses_churn_evidence
-test_secondmate_turn_ended_churning_pane_surfaced
-test_turn_ended_colliding_window_key_surfaced
-test_turn_ended_churn_timer_write_failure_surfaced
-test_turn_ended_invalid_churn_bound_surfaced
-test_turn_ended_mixed_positive_evidence_batch_absorbed
-test_turn_ended_recreated_same_second_surfaced
-test_working_note_not_working_surfaced
-test_actionable_signal_surfaced
-test_terminal_stale_surfaced
-test_stale_terminal_status_overridden_by_active_run
-test_nonterminal_stale_provably_working_absorbed_then_escalated
-test_wedge_timer_expiry_absorbs_run_step_done
-test_wedge_worker_decision_deferral_is_opt_in
-test_open_decision_reminders_use_persisted_backoff
-test_open_decision_reminders_serialize_retirement
-test_wedge_backlog_captain_hold_defers_escalation
-test_held_alert_backoff_folds_repeats_across_restart
-test_held_alert_backoff_release_restores_immediate_alerting
-test_held_alert_backoff_clears_on_real_change
-test_held_alert_backoff_ignores_unlinked_endpoint
-test_held_alert_backoff_schedule_starts_at_base_interval
-test_held_alert_backoff_new_episode_is_not_suppressed
-test_wedge_threshold_defers_to_a_parked_gate_awaiting_a_human
-test_wedge_threshold_parked_gate_is_off_until_armed
-test_turnend_markers_preserve_full_task_identity
-test_echo_batch_procevent_flush_does_not_deadlock
-test_echo_batch_groups_turnend_echoes_into_one_wake
-test_echo_batch_survives_a_watcher_restart
-test_echo_batch_immediate_status_verbs_never_deferred
-test_echo_batch_check_wake_flushes_pending_batch
-test_echo_batch_stale_wake_flushes_pending_batch
-test_echo_batch_afk_never_defers
-test_echo_batch_status_echo_joins_window
-test_echo_batch_answered_gate_drop_and_near_misses
-test_echo_batch_no_change_drop_and_near_misses
-test_echo_batch_config_window_and_disable
-
-test_wedge_escalation_marks_demand_deep_inspection_after_threshold
-test_wedge_escalation_resets_when_pane_becomes_active
-test_busy_pane_below_turn_age_bound_is_absorbed
-test_busy_pane_stable_hash_escalates_past_turn_age_bound
-test_busy_pane_changing_hash_escalates_past_turn_age_bound
-test_busy_declared_pause_uses_long_cadence_then_restores_wedge
-test_busy_pane_turn_end_touch_resets_age
-test_busy_pane_repeated_escalation_reaches_demand_deep_inspection
-test_busy_pane_default_turn_age_bound_is_3600s
-test_nonterminal_stale_not_working_surfaced
-test_nonterminal_stale_paused_absorbed_then_resurfaced
-test_watcher_pause_default_is_2700_and_override_wins
-test_exited_declared_pause_is_bounded_but_live_gate_surfaces
-test_absorbed_replacement_wait_does_not_inherit_the_old_throttle
-test_live_declared_wait_churn_honors_the_resurface_throttle
-test_paused_recheck_silent_is_opt_in_and_bounded
-test_secondmate_paused_resurfaces_in_normal_mode
-test_secondmate_nonpaused_stale_remains_suppressed
-test_remote_secondmate_beacon_is_bounded
-test_remote_inconclusive_probe_is_absorbed_then_fresh
-test_remote_inconclusive_probes_never_raise_a_verdict
-test_remote_unreachable_alert_claim_is_atomic
-test_remote_unreachable_route_names_are_independent
-test_remote_unreachable_reset_serializes_with_claim
 # An arrived captain-hold --until date queues one check wake per task and date,
 # and the durable ledger keeps a watcher restart from refiring it.
 test_captain_hold_due_ticks_once_per_task_and_date() {
@@ -6615,10 +6545,117 @@ test_captain_hold_due_skips_done_rows_and_refires_a_redate() {
   pass "a Done captain hold stays quiet and a re-dated hold fires again on its new date"
 }
 
-
+# --- parts -------------------------------------------------------------------
+# Every case is defined above, and each part lists the cases one test script
+# runs, so the suite spreads over separate portable serial CI shards instead of
+# one script outgrowing a shard's timeout. Part 1 runs when this file is run
+# directly; tests/fm-watch-triage-part2.test.sh and -part3.test.sh source this
+# file with FM_WATCH_TRIAGE_PART set to 2 or 3. FM_WATCH_TRIAGE_PART=all runs
+# every part in one process. Add a new case to exactly one part, keeping the
+# parts' measured durations close; watch_triage_check_parts fails every part
+# when a case is in no part or in more than one.
+watch_triage_part() {  # <1|2|3>
+  case "$1" in
+    1) cat <<'EOF'
+test_stop_pid_ends_a_term_immune_child
+test_signal_reason_is_actionable_classifier
+test_done_artifact_requires_exact_markers
+test_signal_span_surfaces_actionable_before_later_routine
+test_legacy_seen_marker_rejects_mtime_preserved_replacement
+test_stale_is_terminal_classifier
+test_scan_captain_relevant_statuses_classifier
+test_classifier_primitives
+test_decision_fold_correlation_parser
+test_crew_is_provably_working_classifier
+test_status_is_paused_classifier
+test_crew_absorb_class_classifier
+test_crew_is_run_step_done_classifier
+test_crew_worktree_written_since_classifier
+test_empty_write_prune_widens_the_probe
+test_empty_write_prune_from_the_environment_widens_the_probe
+test_worktree_write_probe_is_wall_clock_bounded
+test_signal_crew_provably_working_classifier
+test_provably_working_signal_absorbed
+test_turn_ended_provably_working_absorbed
+test_turn_ended_not_working_surfaced
+test_turn_ended_churning_pane_absorbed
+test_turn_ended_per_generation_marker_churn_absorbed
+test_turn_ended_churn_existing_marker_absorbed
+test_turn_ended_still_pane_surfaced
+test_turn_ended_churn_absorb_off_by_default
+test_turn_ended_churn_absorb_bounded
+test_turn_ended_malformed_prior_hash_surfaced
+test_turn_ended_missing_prior_hash_surfaced
+test_status_and_turn_end_batch_never_uses_churn_evidence
+test_secondmate_turn_ended_churning_pane_surfaced
+test_turn_ended_colliding_window_key_surfaced
+test_turn_ended_churn_timer_write_failure_surfaced
+test_turn_ended_invalid_churn_bound_surfaced
+test_turn_ended_mixed_positive_evidence_batch_absorbed
+test_turn_ended_recreated_same_second_surfaced
+test_working_note_not_working_surfaced
+test_actionable_signal_surfaced
+test_terminal_stale_surfaced
+test_stale_terminal_status_overridden_by_active_run
+test_nonterminal_stale_provably_working_absorbed_then_escalated
+test_wedge_timer_expiry_absorbs_run_step_done
+test_wedge_worker_decision_deferral_is_opt_in
+test_open_decision_reminders_use_persisted_backoff
+test_open_decision_reminders_serialize_retirement
+test_wedge_backlog_captain_hold_defers_escalation
+test_held_alert_backoff_folds_repeats_across_restart
+test_held_alert_backoff_release_restores_immediate_alerting
+test_held_alert_backoff_clears_on_real_change
+test_held_alert_backoff_ignores_unlinked_endpoint
+test_held_alert_backoff_schedule_starts_at_base_interval
+test_held_alert_backoff_new_episode_is_not_suppressed
+test_wedge_threshold_defers_to_a_parked_gate_awaiting_a_human
+test_wedge_threshold_parked_gate_is_off_until_armed
+test_turnend_markers_preserve_full_task_identity
+test_echo_batch_procevent_flush_does_not_deadlock
+test_echo_batch_groups_turnend_echoes_into_one_wake
+test_echo_batch_survives_a_watcher_restart
+test_echo_batch_immediate_status_verbs_never_deferred
+test_echo_batch_check_wake_flushes_pending_batch
+test_echo_batch_stale_wake_flushes_pending_batch
+test_echo_batch_afk_never_defers
+test_echo_batch_status_echo_joins_window
+test_echo_batch_answered_gate_drop_and_near_misses
+test_echo_batch_no_change_drop_and_near_misses
+EOF
+      ;;
+    2) cat <<'EOF'
+test_echo_batch_config_window_and_disable
+test_wedge_escalation_marks_demand_deep_inspection_after_threshold
+test_wedge_escalation_resets_when_pane_becomes_active
+test_busy_pane_below_turn_age_bound_is_absorbed
+test_busy_pane_stable_hash_escalates_past_turn_age_bound
+test_busy_pane_changing_hash_escalates_past_turn_age_bound
+test_busy_declared_pause_uses_long_cadence_then_restores_wedge
+test_busy_pane_turn_end_touch_resets_age
+test_busy_pane_repeated_escalation_reaches_demand_deep_inspection
+test_busy_pane_default_turn_age_bound_is_3600s
+test_nonterminal_stale_not_working_surfaced
+test_nonterminal_stale_paused_absorbed_then_resurfaced
+test_watcher_pause_default_is_2700_and_override_wins
+test_exited_declared_pause_is_bounded_but_live_gate_surfaces
+test_absorbed_replacement_wait_does_not_inherit_the_old_throttle
+test_live_declared_wait_churn_honors_the_resurface_throttle
+test_paused_recheck_silent_is_opt_in_and_bounded
+test_secondmate_paused_resurfaces_in_normal_mode
+test_secondmate_nonpaused_stale_remains_suppressed
+test_remote_secondmate_beacon_is_bounded
+test_remote_inconclusive_probe_is_absorbed_then_fresh
+test_remote_inconclusive_probes_never_raise_a_verdict
+test_remote_unreachable_alert_claim_is_atomic
+test_remote_unreachable_route_names_are_independent
+test_remote_unreachable_reset_serializes_with_claim
 test_remote_unreachable_window_validation
 test_remote_conclusive_stale_age_escalates
 test_remote_unreachable_episode_alerts_once
+EOF
+      ;;
+    3) cat <<'EOF'
 test_remote_deadline_gtimeout_fallback
 test_remote_deadline_perl_process_group_fallback
 test_captain_hold_due_ticks_once_per_task_and_date
@@ -6667,3 +6704,53 @@ test_control_parked_quiet_pane_rechecks_after_away_mode
 test_control_parked_unreadable_endpoint_never_escalates_in_away_mode
 test_control_parked_live_agent_alarms_normally
 test_control_parked_idle_with_open_work_stays_quiet
+EOF
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# Every standalone case belongs to exactly one part. The two test_ functions
+# below are not standalone cases: one is the gtimeout/perl body behind two
+# listed cases, the other an FM_TEST_ONLY bundle of listed cases.
+watch_triage_check_parts() {
+  local listed defined bad
+  listed=$( { watch_triage_part 1; watch_triage_part 2; watch_triage_part 3; } | sort )
+  bad=$(printf '%s\n' "$listed" | uniq -d)
+  [ -z "$bad" ] || fail "watch-triage cases listed in more than one part: $(printf '%s' "$bad" | tr '\n' ' ')"
+  defined=$(declare -F | awk '{ print $3 }' | grep '^test_' \
+    | grep -vx -e test_remote_deadline_fallback -e test_echo_review_regressions | sort)
+  bad=$(comm -23 <(printf '%s\n' "$defined") <(printf '%s\n' "$listed"))
+  [ -z "$bad" ] || fail "watch-triage cases in no part, so no script runs them: $(printf '%s' "$bad" | tr '\n' ' ')"
+  bad=$(comm -13 <(printf '%s\n' "$defined") <(printf '%s\n' "$listed"))
+  [ -z "$bad" ] || fail "watch-triage parts list undefined cases: $(printf '%s' "$bad" | tr '\n' ' ')"
+}
+
+# CI's stock macOS Bash lane sets FM_TEST_ONLY to run just the bash-3.2
+# churn-deferral regression. The rest of this file is not a 3.2 snapshot suite.
+# FM_TEST_ONLY feeds the single-test selector below, which runs any case
+# whatever its part.
+: "${FM_WATCH_TRIAGE_TEST:=${FM_TEST_ONLY:-}}"
+case "${FM_WATCH_TRIAGE_TEST:-}" in
+  '')
+    ;;
+  *)
+    if declare -F "$FM_WATCH_TRIAGE_TEST" >/dev/null 2>&1; then
+      "$FM_WATCH_TRIAGE_TEST"
+      exit
+    fi
+    fail "unknown FM_WATCH_TRIAGE_TEST: $FM_WATCH_TRIAGE_TEST"
+    ;;
+esac
+
+watch_triage_check_parts
+case "${FM_WATCH_TRIAGE_PART:=1}" in
+  1|2|3) watch_triage_parts=$FM_WATCH_TRIAGE_PART ;;
+  all) watch_triage_parts='1 2 3' ;;
+  *) fail "unknown FM_WATCH_TRIAGE_PART: $FM_WATCH_TRIAGE_PART (use 1, 2, 3, or all)" ;;
+esac
+for watch_triage_part_n in $watch_triage_parts; do
+  for watch_triage_case in $(watch_triage_part "$watch_triage_part_n"); do
+    "$watch_triage_case"
+  done
+done
