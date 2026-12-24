@@ -8,7 +8,6 @@ set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HERDR_LAB_HELPER=${HERDR_LAB_HELPER:-$ROOT/bin/fm-herdr-lab.sh}
-FM_TEST_FORCE_TEARDOWN="$ROOT/tests/fm-teardown-force.sh"
 
 fail() { printf 'not ok - %s\n' "$1" >&2; cleanup_all; exit 1; }
 pass() { printf 'ok - %s\n' "$1"; }
@@ -22,7 +21,6 @@ REAL_HERDR=$(command -v herdr)
 REAL_TREEHOUSE=$(command -v treehouse)
 HERDR_ORIGINAL_PATH=$PATH
 TMP_ROOT=$(mktemp -d "$(cd "${TMPDIR:-/tmp}" && pwd -P)/fm-herdr-presentation.XXXXXX")
-: > "$TMP_ROOT/.fm-test-fixture"
 FAKEBIN="$TMP_ROOT/fakebin"
 HERDR_CALL_LOG="$TMP_ROOT/herdr-calls.log"
 TREEHOUSE_CALL_LOG="$TMP_ROOT/treehouse-calls.log"
@@ -567,10 +565,12 @@ spawn_secondmate_task() {
 
 teardown_task() {  # <id> <home>
   local id=$1 home=$2
+  printf 'discard %s' "$id" | FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-captain-words.sh" record \
+    --channel terminal --author captain >/dev/null || return 2
   FM_GATE_REFUSE_BYPASS=1 FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_CONFIG_OVERRIDE="$home/config" \
-    "$FM_TEST_FORCE_TEARDOWN" "$ROOT/bin/fm-teardown.sh" "$id"
+    "$ROOT/bin/fm-teardown.sh" "$id" --force --captain-instruction "discard $id"
 }
 
 finish_concurrent_spawn() {  # <id> <status> <stdout> <stderr>
