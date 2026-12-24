@@ -9,6 +9,9 @@ set -u
 SNAPSHOT="$ROOT/bin/fm-fleet-snapshot.sh"
 VIEW="$ROOT/bin/fm-fleet-view.sh"
 TMP_ROOT=$(fm_test_tmproot fm-fleet-snapshot)
+# The product's 8s per-home summary bound races slow CI runners (stock Bash 3.2
+# on macOS Intel). No test here exercises that bound.
+export FM_SNAPSHOT_SECONDMATE_TIMEOUT=${FM_SNAPSHOT_SECONDMATE_TIMEOUT:-120}
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 
