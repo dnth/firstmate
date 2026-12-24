@@ -51,6 +51,7 @@ Registering a conditional policy is a one-time choice and never requires classif
 The optional `+yolo` posture changes merge authority only and does not change the delivery mode.
 Default it off for every project and every posture, and enable it only on the captain's explicit instruction.
 `AGENTS.md` section 7 owns the merge-authority contract.
+Add a restricting switch such as `+draft-until-merge-word`, `+no-deploys`, or `+never-auto-merge` only on the captain's explicit instruction; [`docs/configuration.md`](../../../docs/configuration.md#project-registry-switches-dataprojectsmd) lists what each one enforces.
 
 ## Add or clone an existing project
 

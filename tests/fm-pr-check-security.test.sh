@@ -561,7 +561,19 @@ test_draft_pull_request_is_not_armed() {
   FM_TEST_GH_DRAFT=null run_check_entry "$dir" task-a https://github.com/o/r/pull/9 \
     > "$dir/stdout" 2> "$dir/stderr" || fail "an unreadable draft state blocked arming: $(cat "$dir/stderr")"
   [ -f "$dir/home/state/task-a.check.sh" ] || fail "an unreadable draft state was not armed"
-  pass "arming refuses a draft pull request, naming it, and arms a ready or unreadable one"
+
+  # A draft-until-merge-word project keeps its PR a draft until the merge marks
+  # it ready, so its draft registers and arms instead of refusing.
+  dir=$(make_case draft-held-by-switch)
+  write_task_meta "$dir"
+  printf '%s\n' '- project [direct-PR +draft-until-merge-word] - fixture (added 2026-01-01)' \
+    > "$dir/home/data/projects.md"
+  FM_TEST_GH_DRAFT=true run_check_entry "$dir" task-a https://github.com/o/r/pull/9 \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "a draft-until-merge-word draft was refused: $(cat "$dir/stderr")"
+  [ -f "$dir/home/state/task-a.check.sh" ] || fail "a draft-until-merge-word draft was not armed"
+  grep -qx 'pr=https://github.com/o/r/pull/9' "$dir/home/state/task-a.meta" \
+    || fail "a draft-until-merge-word draft was not recorded"
+  pass "arming refuses a draft pull request, naming it, arms a ready or unreadable one, and arms a draft-until-merge-word draft"
 }
 
 # A direct-PR worker pushes from its own copy: the forge still holds the head

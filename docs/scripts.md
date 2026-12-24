@@ -80,7 +80,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `backends/orca.sh`       | Experimental Orca backend adapter owning both worktree and terminal                  |
 | `backends/cmux.sh`       | Experimental cmux session-provider adapter                                           |
 | `fm-config-push.sh`      | Push declared inherited local material to live local or remote secondmates and send the placement-specific config reread when changed |
-| `fm-project-mode.sh`     | Resolve a project's registered delivery posture from `data/projects.md` for fleet sync and home seeding |
+| `fm-project-mode.sh`     | Resolve a project's registered delivery posture from `data/projects.md` for fleet sync and home seeding, and answer registry-switch queries (`--has`) |
 | `fm-merge-local.sh`      | Fast-forward a `local-only` project's local default branch after approval            |
 | `fm-local-default.sh`    | Resolve the local default branch shared by readiness and guarded landing              |
 | `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base          |
@@ -143,7 +143,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-upstream-port-reminder.sh` | Arm, run, and acknowledge the weekly upstream-port digest reminder custom check |
 | `fm-pr-lib.sh`           | Own canonical task and PR validation plus private atomic PR-poll publication and identity-bound retirement |
 | `fm-pr-poll.sh`          | Poll for PR and MR outcomes using validated sidecar data |
-| `fm-pr-check.sh`         | Arm a [merge poll that stays registered across template updates](../bin/fm-pr-lib.sh) and atomically record validated PR-path metadata, including the review-manifest and PR-body gate; refuses a GitHub draft and a direct-PR head that exists only in the worker copy |
+| `fm-pr-check.sh`         | Arm a [merge poll that stays registered across template updates](../bin/fm-pr-lib.sh) and atomically record validated PR-path metadata, including the review-manifest and PR-body gate; refuses a GitHub draft, except for a `draft-until-merge-word` project, and a direct-PR head that exists only in the worker copy |
 | `fm-review-manifest.sh`  | Verify GitHub review manifests and PR body format; its header owns the contract, including Pipeline validation through `fm-pipeline-verify.py` |
 | `fm-landing.sh`          | Track a remote second mate's PRs under main-owned landing records, then settle a merge or close |
 | `fm-pr-merge.sh`         | Record PR metadata, merge a task's canonical full GitHub URL, and verify the real outcome |

@@ -104,7 +104,10 @@ SETUP_LINE=$(grep -n '^# Setup[[:space:]]*$' "$BRIEF" | tail -1 | cut -d: -f1 ||
 [ -n "$SETUP_LINE" ] || { echo "error: scout brief is missing its scaffold setup boundary" >&2; exit 1; }
 head -n "$((SETUP_LINE - 1))" "$BRIEF" > "$BRIEF_TMP"
 cp -p "$BRIEF" "$BRIEF_ORIGINAL"
-PROMOTED_DELIVERY=$("$FM_ROOT/bin/fm-brief.sh" --render-ship-delivery "$ID" "$MODE") \
+# The task's recorded project= keys its registry switches, so a promoted brief
+# gets the same draft and no-deploys text a fresh ship brief for it would.
+PROJECT=$(sed -n 's/^project=//p' "${FM_STATE_OVERRIDE:-$FM_HOME/state}/$ID.meta" 2>/dev/null | tail -n 1)
+PROMOTED_DELIVERY=$("$FM_ROOT/bin/fm-brief.sh" --render-ship-delivery "$ID" "$MODE" "$PROJECT") \
   || { echo "error: could not render the ship delivery contract" >&2; exit 1; }
 cat >> "$BRIEF_TMP" <<EOF
 
