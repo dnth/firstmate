@@ -109,15 +109,16 @@ open_key() {
   printf 'needs-decision [key=%s]: pick a route\n' "$key" >> "$home/state/$TASK.status"
 }
 
-# Emit one decision post into the request's thread; prints the payload path.
+# emit_decision <home> <generation> <decision-json> [thread] [extra emit args...]:
+# emit one decision post into the request's thread; prints the payload path.
 emit_decision() {
   local home=$1 generation=$2 decision=$3 thread=${4:-$CHANNEL} slug
   printf '%s' "$decision" > "$home/decision.json"
-  printf 'Which way should the fix go?\n1. North ⭐\n2. South\nReply to this message with the number.' \
+  printf 'Which way should the fix go, captain?\n1. North ⭐\n2. South\nReply to this message with the number.' \
     > "$home/post.txt"
   slug=$(home_env "$home" "$EMIT" --request-id "discord:$GUILD:$CHANNEL:$thread:$REQUEST_MESSAGE" \
     --kind followup --generation "$generation" --thread-title "Firstmate · route fix" \
-    --text-file "$home/post.txt" --decision-file "$home/decision.json") \
+    --text-file "$home/post.txt" --decision-file "$home/decision.json" "${@:5}") \
     || fail "emit refused a valid decision post: $decision"
   printf '%s\n' "$home/state/ext-outbox/$slug.followup.$generation.json"
 }
@@ -306,7 +307,7 @@ test_1_buttons_carry_key_and_option_ids_in_the_thread() {
   # A long post: buttons ride on its last chunk only.
   printf 'needs-decision [key=again]: second\n' >> "$home/state/$TASK.status"
   printf '{"key":"key:%s:again","options":[{"label":"Yes"},{"label":"No"}]}' "$TASK" > "$home/decision.json"
-  printf 'line %s of a long decision post. ' 1 2 3 4 5 6 > "$home/post.txt"
+  printf "captain, line %s of a long decision post. " 1 2 3 4 5 6 > "$home/post.txt"
   home_env "$home" "$EMIT" --request-id "discord:$GUILD:$CHANNEL:$THREAD:$REQUEST_MESSAGE" \
     --kind followup --generation 2 --text-file "$home/post.txt" --decision-file "$home/decision.json" \
     >/dev/null || fail "emit refused the long decision post"
@@ -392,7 +393,7 @@ test_2_standing_click_files_one_request_for_a_worker_key() {
   # The post's buttons go off at once with the sent line.
   out=$(reconcile "$home" False)
   printf '%s' "$out" | jq -e --arg key "$KEY" --arg msg "$POST" \
-    --arg expected $'**⏳ North sent by Dana <t:1791720000:f> - waiting for Firstmate to record it**\n\nWhich way should the fix go?\n1. North ⭐\n2. South\nReply to this message with the number.' '
+    --arg expected $'**⏳ North sent by Dana <t:1791720000:f> - waiting for Firstmate to record it**\n\nWhich way should the fix go, captain?\n1. North ⭐\n2. South\nReply to this message with the number.' '
     .message == $msg and .content == $expected
     and ([.components[].components[] | .disabled] | all)
     and .components[0].components[0].style == 3
@@ -408,7 +409,7 @@ test_2_standing_click_files_one_request_for_a_worker_key() {
   [ "$(resolved_lines "$home" pick)" = 1 ] || fail "Firstmate's normal path did not record the answer"
   out=$(FM_EXT_NOW_OVERRIDE=1791720100 reconcile "$home" True)
   printf '%s' "$out" | jq -e --arg msg "$POST" \
-    --arg expected $'**✅ North chosen by Dana <t:1791720000:f>**\n\nWhich way should the fix go?\n1. North ⭐\n2. South\nReply to this message with the number.' '
+    --arg expected $'**✅ North chosen by Dana <t:1791720000:f>**\n\nWhich way should the fix go, captain?\n1. North ⭐\n2. South\nReply to this message with the number.' '
     .message == $msg and .content == $expected
     and ([.components[].components[] | .disabled] | all)
     and .components[0].components[0].style == 3
@@ -621,7 +622,8 @@ test_5_one_click_decides_reversible_work_and_only_destruction_confirms() {
   open_key "$home" pick
   payload=$(emit_decision "$home" 1 '{"key":"'"$KEY"'","options":[
     {"label":"Merge PR 958"},{"label":"Deploy v0.5.17"},{"label":"Run write tests on production"},
-    {"label":"Restart API"},{"label":"Hold"}]}')
+    {"label":"Restart API"},{"label":"Hold"}]}' "$CHANNEL" \
+    --merge-offer-override "this home has no such pull request")
   jq -e '[.decision.options[].confirm] == [false,false,false,false,false]' "$payload" >/dev/null \
     || fail "a merge, a deploy, a production run, a restart, and Hold must take one click: $(cat "$payload")"
   deliver "$home" "$POST"
@@ -930,15 +932,15 @@ test_9_emit_refuses_unsafe_or_closed_decisions() {
     set -e
     [ "$rc" -ne 0 ] || fail "emit accepted an unsafe or closed decision: $decision / $text"
   done <<EOF
-{"key":"key:$TASK:never","options":[{"label":"North"}]}|Pick one
-{"key":"key:$TASK:closed","options":[{"label":"North"}]}|Pick one
-{"key":"key:$TASK:pick","options":[{"label":"Ship $TASK"}]}|Pick one
-{"key":"key:$TASK:pick","options":[{"label":"North"}]}|Should $TASK go north?
-{"key":"key:$TASK:pick","options":[{"label":"A"},{"label":"B"},{"label":"C"},{"label":"D"},{"label":"E"},{"label":"F"}]}|Pick one
-{"key":"key:$TASK:pick","options":[{"label":"North"},{"label":"north"}]}|Pick one
-{"key":"key:$TASK:pick","mode":"release","options":[{"label":"North"}]}|Pick one
-{"key":"key:$TASK:$long","options":[{"label":"North"}]}|Pick one
-{"key":"$TASK","options":[{"label":"North"}]}|Pick one
+{"key":"key:$TASK:never","options":[{"label":"North"}]}|Captain, pick one
+{"key":"key:$TASK:closed","options":[{"label":"North"}]}|Captain, pick one
+{"key":"key:$TASK:pick","options":[{"label":"Ship $TASK"}]}|Captain, pick one
+{"key":"key:$TASK:pick","options":[{"label":"North"}]}|Captain, should $TASK go north?
+{"key":"key:$TASK:pick","options":[{"label":"A"},{"label":"B"},{"label":"C"},{"label":"D"},{"label":"E"},{"label":"F"}]}|Captain, pick one
+{"key":"key:$TASK:pick","options":[{"label":"North"},{"label":"north"}]}|Captain, pick one
+{"key":"key:$TASK:pick","mode":"release","options":[{"label":"North"}]}|Captain, pick one
+{"key":"key:$TASK:$long","options":[{"label":"North"}]}|Captain, pick one
+{"key":"$TASK","options":[{"label":"North"}]}|Captain, pick one
 EOF
   [ -z "$(ls -A "$home/state/ext-outbox" 2>/dev/null)" ] || fail "a refused decision still published an outbox payload"
   pass "9 emit refuses closed keys, the key or task id in public text, oversize keys, and malformed options"
@@ -992,7 +994,7 @@ def component_click(iid, message_id, custom_id, label, ephemeral):
         "authorizing_integration_owners": {"0": G}, "context": 0, "entitlements": [],
         "attachment_size_limit": 8388608,
         "message": {
-            "id": str(message_id), "channel_id": C, "type": 0, "content": "Which way should the fix go?",
+            "id": str(message_id), "channel_id": C, "type": 0, "content": "Which way should the fix go, captain?",
             "author": {"id": BOT, "username": "fm", "discriminator": "0", "avatar": None, "bot": True},
             "embeds": [], "attachments": [], "mentions": [], "mention_roles": [],
             "mention_everyone": False, "pinned": False, "tts": False,
@@ -1368,7 +1370,7 @@ PY
   set +e
   printf '{"key":"key:%s:two-rec","options":[{"label":"North","recommended":true},{"label":"South","recommended":true}]}' \
     "$TASK" > "$home/decision.json"
-  printf 'Pick one' > "$home/post.txt"
+  printf 'Captain, pick one' > "$home/post.txt"
   home_env "$home" "$EMIT" --request-id "discord:$GUILD:$CHANNEL:$CHANNEL:$REQUEST_MESSAGE" \
     --kind followup --generation 4 --text-file "$home/post.txt" --decision-file "$home/decision.json" >/dev/null 2>&1
   rc=$?
@@ -1377,7 +1379,7 @@ PY
   open_key "$home" star-limit
   long=$(printf 'x%.0s' $(seq 1 79))
   set +e
-  printf 'Pick one' > "$home/post.txt"
+  printf 'Captain, pick one' > "$home/post.txt"
   printf '{"key":"key:%s:star-limit","options":[{"label":"%s","recommended":true},{"label":"South"}]}' \
     "$TASK" "$long" > "$home/decision.json"
   home_env "$home" "$EMIT" --request-id "discord:$GUILD:$CHANNEL:$CHANNEL:$REQUEST_MESSAGE" \
@@ -1398,7 +1400,7 @@ test_17_outcome_headers_fit_reserved_and_legacy_posts() {
   open_request "$home"
 
   open_key "$home" near-limit
-  question=$(printf '%*s' 1800 '' | tr ' ' Q)
+  question="captain:$(printf '%*s' 1792 '' | tr ' ' Q)"
   option_text=$'1. North\n2. South'
   cue='Tap a button, or reply with the number.'
   full=$(printf '%s\n\n%s\n%s' "$question" "$option_text" "$cue")
@@ -1439,7 +1441,7 @@ test_17_outcome_headers_fit_reserved_and_legacy_posts() {
 
 
   open_key "$home" explanation-overflow
-  question='Which option should the team record?'
+  question='Captain, which option should the team record?'
   explanation=$(printf '%*s' 2300 '' | tr ' ' E)
   full=$(printf '%s\n\n%s\n\n%s\n%s' "$question" "$explanation" "$option_text" "$cue")
   printf '%s' "$full" > "$home/post.txt"
@@ -1521,7 +1523,7 @@ test_17_outcome_headers_fit_reserved_and_legacy_posts() {
   out=$(reconcile "$home" True)
   printf '%s' "$out" | jq -e '
     .message == "700000000000000130"
-    and (.content | startswith("**Replaced by a newer question**\n\nWhich way should the fix go?"))
+    and (.content | startswith("**Replaced by a newer question**\n\nWhich way should the fix go, captain?"))
     and (.content | length <= 2000)
     and ([.components[].components[] | .disabled] | all)
     and ([.components[].components[] | .style] | all(. == 2))' >/dev/null \
@@ -2070,7 +2072,7 @@ print(intake.handle_fm_command("check the build", {
 PY
   )
   assert_contains "$out" "Firstmate has it" "the intake script must reach jq off the hosting PATH: $out"
-  printf 'plain reply\n' > "$home/reply.txt"
+  printf 'plain reply, captain\n' > "$home/reply.txt"
   home_env "$home" "$EMIT" --request-id "discord:$GUILD:$CHANNEL:$CHANNEL:$REQUEST_MESSAGE" \
     --kind followup --generation 9 --text-file "$home/reply.txt" >/dev/null \
     || fail "could not emit a plain followup for the outbox drain"

@@ -4,7 +4,8 @@
 # Usage:
 #   fm-ext-open.sh --key <key> --thread-title <text>
 #     (--text-file <path> | --text-file -) [--thread-state needs-you|done|none]
-#     [--decision-file <path> | --no-buttons "<reason>"]
+#     [--decision-file <path> [--repo <project>|<owner>/<name>]
+#       [--merge-offer-override "<reason>"] | --no-buttons "<reason>"]
 #     [--media <path>]...
 #   fm-ext-open.sh --key <key> --lookup
 #
@@ -15,11 +16,12 @@
 # dot, underscore, or dash; it never reaches Discord.
 # The same key always maps to the same request id,
 #   discord:<guild>:<channel>:<channel>:<synthetic>
-# whose last part is derived from the key, so re-running a recorded open is a no-op
-# and a posting marker without a receipt refuses exactly as fm-ext-emit.sh
-# does. The guild is the one valid allowlist rules name for the dedicated channel;
-# no valid allowlist rule for that channel, or rules naming more than one guild,
-# refuses. There is no channel argument: only the dedicated channel can host
+# whose last part is derived from the key, so re-running a recorded open with the
+# same message is a no-op, while a different message or a posting marker without a
+# receipt refuses exactly as fm-ext-emit.sh does. The guild is the one valid
+# allowlist rules name for the dedicated channel; no valid allowlist rule for
+# that channel, or rules naming more than one guild, refuses. There is no
+# channel argument: only the dedicated channel can host
 # an opened thread, and the poster re-checks that before creating it.
 #
 # --thread-title is required and goes through bin/fm-ext-topic.sh --check-title,
@@ -32,9 +34,10 @@
 # reply inside the thread is an ordinary
 # in-thread request. --media attaches screened media to that first message
 # exactly as bin/fm-ext-emit.sh --media does; its header owns the rules.
-# --decision-file and --no-buttons pass straight to that post, so an opened
-# thread marked --thread-state needs-you carries the buttons for its choice or
-# the recorded reason it asks none; emit refuses it without one of them, and
+# --decision-file, with its --repo and --merge-offer-override, and --no-buttons
+# pass straight to that post, so an opened thread marked --thread-state
+# needs-you carries the buttons for its choice or the recorded reason it asks
+# none; emit refuses it without one of them, and
 # its header owns both flags and the rule.
 #
 # On success the request id is printed on stdout and the open is recorded in
@@ -61,7 +64,8 @@ usage() {
   cat >&2 <<'EOF'
 usage: fm-ext-open.sh --key <key> --thread-title <text>
          (--text-file <path> | --text-file -) [--thread-state needs-you|done|none]
-         [--decision-file <path> | --no-buttons "<reason>"]
+         [--decision-file <path> [--repo <project>|<owner>/<name>]
+           [--merge-offer-override "<reason>"] | --no-buttons "<reason>"]
          [--media <path>]...
        fm-ext-open.sh --key <key> --lookup
 EOF
@@ -95,6 +99,8 @@ while [ "$#" -gt 0 ]; do
     --lookup) LOOKUP=1 ;;
     --decision-file) shift; [ -n "${1:-}" ] || die "--decision-file needs a file path"; DECISION_ARGS+=(--decision-file "$1") ;;
     --no-buttons) shift; [ -n "${1:-}" ] || die "--no-buttons needs a reason"; DECISION_ARGS+=(--no-buttons "$1") ;;
+    --repo) shift; [ -n "${1:-}" ] || die "--repo needs a project or <owner>/<name>"; DECISION_ARGS+=(--repo "$1") ;;
+    --merge-offer-override) shift; DECISION_ARGS+=(--merge-offer-override "${1:-}") ;;
     --media) shift; [ -n "${1:-}" ] || die "--media needs a file path"; MEDIA_ARGS+=(--media "$1") ;;
     --help|-h) help; exit 0 ;;
     *) die "unknown argument '$1'" ;;

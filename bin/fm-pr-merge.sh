@@ -142,6 +142,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-outcome-lib.sh"
 # shellcheck source=bin/fm-merge-guard-lib.sh
 . "$SCRIPT_DIR/fm-merge-guard-lib.sh"
+# shellcheck source=bin/fm-pr-checks-lib.sh
+. "$SCRIPT_DIR/fm-pr-checks-lib.sh"
 # The supervision branch never merges a PR: it reports a green PR and leaves the
 # merge to main (role partition: docs/omp-supervision-branch.md; no-op in homes
 # without a branch actor - contract: bin/fm-lease-lib.sh).
@@ -376,24 +378,6 @@ github_read_outcome() {
   return 1
 }
 
-github_urlencode_path_segment() {
-  local LC_ALL=C input=$1 encoded='' char octet hex
-  while [ -n "$input" ]; do
-    char=${input%"${input#?}"}
-    input=${input#?}
-    case "$char" in
-      [-._~a-zA-Z0-9]) encoded=$encoded$char ;;
-      *)
-        printf -v octet '%d' "'$char"
-        [ "$octet" -ge 0 ] || octet=$((octet + 256))
-        printf -v hex '%02X' "$octet"
-        encoded=$encoded%$hex
-        ;;
-    esac
-  done
-  printf '%s' "$encoded"
-}
-
 # Read the effective merge-queue method for the observed base branch. The four
 # situations the refusal has to keep apart - no queue rule, a rules response
 # that could not be read, several rules that disagree, and a rule whose method
@@ -571,65 +555,8 @@ github_report_unmerged_outcome() {
 # The PR's reported checks, read before anything is recorded or merged. A read
 # that fails is not green, and a PR that reports no checks at all refuses: no
 # check has verified it, which is exactly the state of a repository with no CI
-# wired to its pull requests. FM_PR_CHECKS_NAMES keeps every reported name for
-# the required-check comparison.
+# wired to its pull requests. bin/fm-pr-checks-lib.sh owns the reads.
 FM_PR_CHECKS_READ=
-FM_PR_CHECKS_NAMES=
-FM_PR_CHECKS_FAILING=
-FM_PR_CHECKS_PENDING=
-FM_PR_CHECKS_NONE=
-github_read_checks_with_gh() {
-  local output rc=0 count
-  output=$(gh pr checks "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" --json name,bucket 2>&1) || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    case "$output" in
-      "no checks reported"*) FM_PR_CHECKS_NONE=1; return 0 ;;
-    esac
-    return 1
-  fi
-  [ -n "$output" ] || return 0
-  count=$(printf '%s' "$output" | jq -er '
-    if type == "array" then length else error("not a check list") end' 2>/dev/null) || return 1
-  [ "$count" -ne 0 ] || FM_PR_CHECKS_NONE=1
-  FM_PR_CHECKS_FAILING=$(printf '%s' "$output" | jq -er '
-    if type == "array" then . else error("not a check list") end
-    | map(select(.bucket != "pass" and .bucket != "skipping" and .bucket != "pending") | .name)
-    | join(", ")' 2>/dev/null) || return 1
-  FM_PR_CHECKS_PENDING=$(printf '%s' "$output" | jq -r 'map(select(.bucket == "pending") | .name) | join(", ")')
-  FM_PR_CHECKS_NAMES=$(printf '%s' "$output" | jq -r '.[].name')
-}
-
-github_read_checks_with_gh_axi() {
-  local output rows
-  output=$(gh-axi pr checks "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" 2>/dev/null) || return 1
-  [ -n "$output" ] || return 0
-  case "$output" in
-    *"no CI checks configured"*) FM_PR_CHECKS_NONE=1; return 0 ;;
-  esac
-  rows=$(printf '%s\n' "$output" | awk '
-    /^checks\[[0-9]+\]\{name,conclusion\}:/ { inside=1; found=1; next }
-    inside && /^  / {
-      line=substr($0, 3)
-      split_at=0
-      for (i = length(line); i > 0; i--) if (substr(line, i, 1) == ",") { split_at=i; break }
-      if (split_at == 0) { bad=1; next }
-      name=substr(line, 1, split_at - 1)
-      gsub(/^"|"$/, "", name)
-      print tolower(substr(line, split_at + 1)) "\t" name
-      next
-    }
-    { inside=0 }
-    END { if (!found || bad) exit 1 }
-  ') || return 1
-  FM_PR_CHECKS_FAILING=$(printf '%s\n' "$rows" | awk -F '\t' '
-    $1 !~ /^(pass|skip|skipping|skipped|neutral|pending|queued|in_progress|waiting|requested|expected)$/ { out = out sep $2; sep=", " }
-    END { print out }')
-  FM_PR_CHECKS_PENDING=$(printf '%s\n' "$rows" | awk -F '\t' '
-    $1 ~ /^(pending|queued|in_progress|waiting|requested|expected)$/ { out = out sep $2; sep=", " }
-    END { print out }')
-  FM_PR_CHECKS_NAMES=$(printf '%s\n' "$rows" | cut -f2-)
-}
-
 github_check_checks_green() {
   if ! { command -v gh >/dev/null 2>&1 && github_read_checks_with_gh; } \
     && ! github_read_checks_with_gh_axi; then
@@ -642,29 +569,6 @@ github_check_checks_green() {
   [ -z "$FM_PR_CHECKS_PENDING" ] || fm_merge_guard_add_reason "checks are still pending: $FM_PR_CHECKS_PENDING"
 }
 
-# The live head and base branch, read once before the guards that need them.
-FM_PR_LIVE_HEAD=
-FM_PR_LIVE_BASE=
-github_read_head_and_base() {
-  local fields line head='' base='' total=0
-  command -v gh >/dev/null 2>&1 || return 1
-  fields=$(gh pr view "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" --json headRefOid,baseRefName \
-    --jq '"head=" + (.headRefOid // ""), "base=" + (.baseRefName // "")' 2>/dev/null) || return 1
-  while IFS= read -r line; do
-    total=$((total + 1))
-    case "$line" in
-      head=*) head=${line#head=} ;;
-      base=*) base=${line#base=} ;;
-      *) return 1 ;;
-    esac
-  done <<FIELDS
-$fields
-FIELDS
-  [ "$total" -eq 2 ] && fm_pr_head_valid "$head" && [ -n "$base" ] || return 1
-  FM_PR_LIVE_HEAD=$head
-  FM_PR_LIVE_BASE=$base
-}
-
 github_check_reviewed_head() {
   if [ -z "$REVIEWED_HEAD" ]; then
     fm_merge_guard_add_reason "no reviewed head is recorded for $URL: bin/fm-pr-check.sh records pr_head= when it registers the pull request ready, so this merge cannot be bound to a reviewed commit"
@@ -675,103 +579,23 @@ github_check_reviewed_head() {
   fi
 }
 
-# One gh api read through a --jq filter. Leaves the output lines in
-# FM_PR_API_OUT on success and the forge's error text in FM_PR_API_ERROR.
-FM_PR_API_OUT=
-FM_PR_API_ERROR=
-github_api_read() {  # <jq-filter> <gh api args...>
-  local filter=$1 err rc=0
-  shift
-  FM_PR_API_OUT=
-  FM_PR_API_ERROR=
-  command -v gh >/dev/null 2>&1 || return 1
-  err=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-api.XXXXXX") || return 1
-  FM_PR_API_OUT=$(gh api "$@" --jq "$filter" 2>"$err") || rc=$?
-  FM_PR_API_ERROR=$(cat "$err" 2>/dev/null || true)
-  rm -f "$err"
-  [ "$rc" -eq 0 ]
-}
-
-# Both filters print one sentinel line per response page, so an empty answer
-# reads as malformed rather than as nothing required, then one context= line
-# per required context. Any unexpected shape is a jq error, which gh reports as
-# a failed read.
-# shellcheck disable=SC2016  # jq programs, not shell expansions.
-GITHUB_BRANCH_REQUIRED_JQ='
-  if type != "object" or (.protected | type) != "boolean" then error("unreadable branch")
-  elif .protected == false then "protected=false"
-  elif (.protection.required_status_checks | type) != "object" then error("unreadable protection summary")
-  else "protected=true",
-    (.protection.required_status_checks
-     | ((.contexts // []) | if type == "array" then .[] else error("invalid contexts") end),
-       ((.checks // []) | if type == "array" then .[] | .context else error("invalid checks") end)
-     | if type == "string" and length > 0 then "context=" + . else error("invalid context") end)
-  end'
-GITHUB_RULES_REQUIRED_JQ='
-  if type != "array" then error("unreadable rules")
-  else "rules=read",
-    (.[] | select(type != "object" or .type == "required_status_checks")
-     | if type == "object" and (.parameters.required_status_checks | type) == "array"
-       then .parameters.required_status_checks[] else error("invalid rule") end
-     | if type == "object" and (.context | type) == "string" and (.context | length) > 0
-       then "context=" + .context else error("invalid rule") end)
-  end'
-
-# Appends the context= lines of FM_PR_API_OUT to FM_PR_REQUIRED_CONTEXTS when
-# every line is either a context or the named sentinel, and the sentinel came.
-FM_PR_REQUIRED_CONTEXTS=
-github_collect_required_contexts() {  # <branch|rules>
-  local source=$1 line seen=0 found=''
-  while IFS= read -r line; do
-    case "$source:$line" in
-      *:context=?*) found="$found${line#context=}"$'\n' ;;
-      branch:protected=true|branch:protected=false|rules:rules=read) seen=1 ;;
-      *) return 1 ;;
-    esac
-  done <<OUT
-$FM_PR_API_OUT
-OUT
-  [ "$seen" -eq 1 ] || return 1
-  FM_PR_REQUIRED_CONTEXTS="$FM_PR_REQUIRED_CONTEXTS$found"
-}
-
-# GitHub's plan-gated refusal on the rules endpoint: the repository cannot have
-# rulesets at all, which is not a failed read. Any other failure stays unreadable.
-github_rules_unavailable_on_plan() {
-  case "$FM_PR_API_ERROR" in
-    *"Upgrade to GitHub Pro or make this repository public"*) return 0 ;;
-  esac
-  return 1
-}
-
 github_check_required_checks() {
-  local base=$FM_PR_LIVE_BASE branch_path name missing=''
+  local base=$FM_PR_LIVE_BASE source missing
   local unruled="so a required check that has not reported cannot be ruled out"
   if [ -z "$base" ]; then
     fm_merge_guard_add_reason "the base branch of $URL could not be read, $unruled"
     return 0
   fi
-  FM_PR_REQUIRED_CONTEXTS=
-  branch_path=$(github_urlencode_path_segment "$base")
-  if ! github_api_read "$GITHUB_BRANCH_REQUIRED_JQ" "repos/$PR_OWNER/$PR_REPO/branches/$branch_path" \
-    || ! github_collect_required_contexts branch; then
-    fm_merge_guard_add_reason "the branch protection of base branch $base could not be read, $unruled"
-  fi
-  if github_api_read "$GITHUB_RULES_REQUIRED_JQ" --paginate "repos/$PR_OWNER/$PR_REPO/rules/branches/$branch_path"; then
-    github_collect_required_contexts rules \
-      || fm_merge_guard_add_reason "the branch rules of base branch $base could not be read, $unruled"
-  elif ! github_rules_unavailable_on_plan; then
-    fm_merge_guard_add_reason "the branch rules of base branch $base could not be read, $unruled"
-  fi
+  github_read_required_contexts
+  while IFS= read -r source; do
+    [ -n "$source" ] || continue
+    fm_merge_guard_add_reason "the $source of base branch $base could not be read, $unruled"
+  done <<UNREAD
+$FM_PR_REQUIRED_UNREAD
+UNREAD
   # Unreadable checks already refuse; nothing reported can be compared then.
   [ -n "$FM_PR_CHECKS_READ" ] || return 0
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    printf '%s\n' "$FM_PR_CHECKS_NAMES" | grep -qxF -- "$name" \
-      || missing="${missing:+$missing, }$name"
-  done <<REQUIRED
-$(printf '%s' "$FM_PR_REQUIRED_CONTEXTS" | LC_ALL=C sort -u)
-REQUIRED
+  missing=$(github_unreported_required_contexts)
   [ -z "$missing" ] \
     || fm_merge_guard_add_reason "required checks have not reported on $URL at head ${FM_PR_LIVE_HEAD:-<unread>}: $missing"
 }

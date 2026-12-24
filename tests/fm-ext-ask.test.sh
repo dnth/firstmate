@@ -58,7 +58,7 @@ payload_of() {
 emit_text() {
   local home=$1 generation=$2 text=$3
   shift 3
-  printf '%s' "$text" > "$home/post.txt"
+  printf '%s\nAye, captain.' "$text" > "$home/post.txt"
   OUT=$(home_env "$home" "$EMIT" --request-id "$RID" --kind answer --generation "$generation" --thread-state none \
     --text-file "$home/post.txt" "$@" 2>&1)
   RC=$?
@@ -70,7 +70,7 @@ STATUS_LIST=$'Where things stand:\n1. Ingest finished\n2. Eval running\n3. Repor
 # --- 1. fm-ext-ask holds, writes the decision, and posts matching buttons ---
 
 test_1_ask_holds_and_posts_buttons_in_text_order() {
-  local home=$TMP_ROOT/c1 slug payload show
+  local home=$TMP_ROOT/c1 slug payload show out
   command -v tasks-axi >/dev/null 2>&1 || { echo "skip: 1 needs tasks-axi for the captain-call board"; return 0; }
   BASE_PATH="$(dirname "$(command -v tasks-axi)"):$BASE_PATH"
   setup_home "$home"
@@ -79,7 +79,7 @@ test_1_ask_holds_and_posts_buttons_in_text_order() {
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
   ln -sf "$(command -v tasks-axi)" "$home/fakebin/tasks-axi"
   fm_fake_exit0 "$home/fakebin" treehouse no-mistakes gh gh-axi
-  printf 'The fix can go two ways.' > "$home/body.txt"
+  printf 'Captain, the fix can go two ways.' > "$home/body.txt"
   printf 'North takes less time; South keeps the existing API.' > "$home/explanation.txt"
 
   slug=$(home_env "$home" "$ASK" --request-id "$RID" --kind followup --generation 1 \
@@ -102,7 +102,7 @@ test_1_ask_holds_and_posts_buttons_in_text_order() {
     and ([.decision.options[] | .confirm] == [false,false,false,false])
     and .decision.options[0].recommended == true
     and .decision.sections == {
-      "question":"The fix can go two ways.",
+      "question":"Captain, the fix can go two ways.",
       "explanation":"North takes less time; South keeps the existing API.",
       "options":"1. ⭐ North\n2. South\n3. Merge it\n4. Hold",
       "cue":"Tap a button, or reply with the number.",
@@ -116,14 +116,25 @@ test_1_ask_holds_and_posts_buttons_in_text_order() {
     || fail "text options and buttons differ: $(cat "$home/text-labels") vs $(cat "$home/button-labels")"
   jq -r '.text' "$payload" | grep -n -E '^[0-9]+\. ' | cut -d: -f2 | cut -d. -f1 | paste -sd, - \
     | grep -qx '1,2,3,4' || fail "text option numbers are not 1..4 in order"
-  jq -e '.text | startswith("The fix can go two ways.")' "$payload" >/dev/null \
+  jq -e '.text | startswith("Captain, the fix can go two ways.")' "$payload" >/dev/null \
     || fail "the post text lost its body"
   assert_not_contains "$(jq -r .text "$payload")" "$TASK" "the task id leaked into the text"
 
-  # A repeat of the same identity is a no-op; a refresh with a new generation re-holds cleanly.
+  # A repeat of the same identity is a no-op, and a different question under a
+  # used one is refused without touching the hold; a new generation re-holds cleanly.
   home_env "$home" "$ASK" --request-id "$RID" --kind followup --generation 1 \
     --task "$TASK" --reason "route pending" --mode "done" --text-file "$home/body.txt" \
-    --option "North" --recommended --option "South" >/dev/null || fail "an exact repeat must succeed"
+    --explanation-file "$home/explanation.txt" --option "North" --recommended --option "South" \
+    --option "Merge it" --option "Hold" --no-standard-options >/dev/null || fail "an exact repeat must succeed"
+  if out=$(home_env "$home" "$ASK" --request-id "$RID" --kind followup --generation 1 \
+    --task "$TASK" --reason "swapped question" --mode "done" --text-file "$home/body.txt" \
+    --explanation-file "$home/explanation.txt" --option "North" --recommended --option "South" \
+    --option "Merge it" --option "Wait" --no-standard-options 2>&1); then
+    fail "an ask that changes one option under a used generation must not be dropped silently"
+  fi
+  assert_contains "$out" "--generation 2" "the refusal must name the next free generation"
+  show=$(cd "$home" && PATH="$home/fakebin:$BASE_PATH" tasks-axi show "$TASK" --full)
+  assert_not_contains "$show" "swapped question" "a refused repeat must not refresh the hold"
   home_env "$home" "$ASK" --request-id "$RID" --kind followup --generation 2 \
     --task "$TASK" --reason "still pending" --mode "done" --text-file "$home/body.txt" \
     --option "North" --recommended --option "South" >/dev/null || fail "refreshing an active hold must succeed"
@@ -154,7 +165,7 @@ test_1_ask_holds_and_posts_buttons_in_text_order() {
     assert_contains "$(cat "$home/retitle-warning")" "$reason" "missing ask rejection reason"
     jq -e '(has("thread_retitle") | not) and .thread_state == "needs-you"
       and .decision.options[0].label == "⭐ North"
-      and (.text | startswith("The fix can go two ways."))' \
+      and (.text | startswith("Captain, the fix can go two ways."))' \
       "$(payload_of "$home" followup "$generation")" >/dev/null || fail "ask lost its reply or kept a bad retitle"
     generation=$((generation + 1))
   done
@@ -173,7 +184,7 @@ test_2_mode_is_required_and_pre_hold_refusals() {
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
   ln -sf "$(command -v tasks-axi)" "$home/fakebin/tasks-axi"
   fm_fake_exit0 "$home/fakebin" treehouse no-mistakes gh gh-axi
-  printf 'Pick one.' > "$home/body.txt"
+  printf 'Captain, pick one.' > "$home/body.txt"
 
   # No default mode: a missing --mode refuses before any hold or post.
   out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 1 \
@@ -313,7 +324,7 @@ test_7_settled_ask_retries_preserve_state() {
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
   ln -sf "$(command -v tasks-axi)" "$home/fakebin/tasks-axi"
   fm_fake_exit0 "$home/fakebin" treehouse no-mistakes gh gh-axi
-  printf 'Pick a route.' > "$home/body.txt"
+  printf 'Captain, pick a route.' > "$home/body.txt"
   for kind in answer followup final; do
     for mode in "done" release; do
       generation=$((generation + 1))
@@ -412,7 +423,7 @@ test_9_plural_choice_cues_require_buttons() {
           Choose*) text=$(printf '%s\n1. Merge\n2. Hold' "$cue") ;;
           *) text=$cue ;;
         esac
-        printf '%s' "$text" > "$home/post.txt"
+        printf '%s\nAye, captain.' "$text" > "$home/post.txt"
         out=$(home_env "$home" "$EMIT" --request-id "$RID" --kind "$kind" --generation "$generation" \
           --text-file "$home/post.txt" 2>&1)
         rc=$?
@@ -462,7 +473,7 @@ test_11_bold_headings_allow_colons_inside_or_outside() {
         for title in "$marker$heading:$marker" "$marker$heading$marker:" "$marker$heading$marker"; do
           generation=$((generation + 1))
           text=$(printf '%s\n1. North\n2. South' "$title")
-          printf '%s' "$text" > "$home/post.txt"
+          printf '%s\nAye, captain.' "$text" > "$home/post.txt"
           out=$(home_env "$home" "$EMIT" --request-id "$RID" --kind "$kind" --generation "$generation" \
             --text-file "$home/post.txt" 2>&1)
           rc=$?
@@ -622,7 +633,7 @@ test_13_free_text_asks_a_question_without_buttons() {
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
   ln -sf "$(command -v tasks-axi)" "$home/fakebin/tasks-axi"
   fm_fake_exit0 "$home/fakebin" treehouse no-mistakes gh gh-axi
-  printf 'Which cutover window do you want?' > "$home/body.txt"
+  printf 'Captain, which cutover window do you want?' > "$home/body.txt"
   printf 'The migration can run Tuesday or Thursday night.' > "$home/explanation.txt"
   if out=$(home_env "$home" "$ASK" --request-id "$RID" --kind followup --generation 1 \
     --task "$TASK" --reason "cutover window pending" --mode "done" \
@@ -652,7 +663,7 @@ test_13_free_text_asks_a_question_without_buttons() {
   payload=$(payload_of "$home" followup 1)
   jq -e '.thread_state == "needs-you" and .decision.options == []
     and .decision.sections == {
-      "question":"Which cutover window do you want?",
+      "question":"Captain, which cutover window do you want?",
       "explanation":"The migration can run Tuesday or Thursday night.",
       "options":"",
       "cue":"Reply here with your answer.",
@@ -705,7 +716,7 @@ test_14_standard_defer_and_abandon_options() {
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
   ln -sf "$(command -v tasks-axi)" "$home/fakebin/tasks-axi"
   fm_fake_exit0 "$home/fakebin" treehouse no-mistakes gh gh-axi
-  printf 'Pick one.' > "$home/body.txt"
+  printf 'Captain, pick one.' > "$home/body.txt"
 
   home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 1 \
     --task standard-call --title "Standard call" --repo sample --reason "needs a call" --mode "done" \
@@ -784,7 +795,7 @@ test_15_confirm_comes_only_from_one_way_doors() {
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
   ln -sf "$(command -v tasks-axi)" "$home/fakebin/tasks-axi"
   fm_fake_exit0 "$home/fakebin" treehouse no-mistakes gh gh-axi
-  printf 'Pick one.' > "$home/body.txt"
+  printf 'Captain, pick one.' > "$home/body.txt"
 
   for label in "Merge PR 177" "Deploy to production" "Tag v1.2.0" "Release 2.0" "Hold"; do
     generation=$((generation + 1))
@@ -805,7 +816,8 @@ test_15_confirm_comes_only_from_one_way_doors() {
   home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 10 \
     --task one-way-call --title "One-way call" --repo sample --reason "needs a call" --mode "done" \
     --text-file "$home/body.txt" --option "Delete exactly these 14" --confirm \
-    --option "Merge PR 177" --recommended --option "Merge and delete the old backups" --confirm >/dev/null \
+    --option "Merge PR 177" --recommended --option "Merge and delete the old backups" --confirm \
+    --merge-offer-override "this home has no such pull request" >/dev/null \
     || fail "ask refused --confirm on a one-way door, including one that also names a merge"
   payload=$(payload_of "$home" answer 10)
   jq -e '[.decision.options[] | .confirm] == [true,false,true,false,false]' "$payload" >/dev/null \
@@ -838,6 +850,166 @@ test_15_confirm_comes_only_from_one_way_doors() {
   pass "15 the confirmation click comes only from one-way doors; merge, deploy, tag, and release refuse it"
 }
 
+# --- 16. text rules: no pipe table outside a fence, and "captain" ----------
+
+test_16_pipe_tables_post_only_inside_a_code_fence() {
+  local home=$TMP_ROOT/c16 table text generation=0
+  setup_home "$home"
+  table=$'| Lane | State |\n|------|:-----:|\n| A | green |'
+  for text in \
+    "$table" \
+    $'Lane | State\n--- | ---\nA | green' \
+    $'```\nplain block\n```\n'"$table" \
+    $'```\nnever closed\n'"$table"; do
+    generation=$((generation + 1))
+    emit_text "$home" "$generation" "$text"
+    [ "$RC" -ne 0 ] || fail "emit posted a pipe table outside a code fence: $text"
+    assert_contains "$OUT" "put the table inside a \`\`\` code block" "the refusal must name the fix"
+  done
+  [ -z "$(ls -A "$home/state/ext-outbox" 2>/dev/null)" ] || fail "a refused table published a payload"
+  for text in \
+    $'Here it is:\n```\n'"$table"$'\n```' \
+    $'Use a | b in the shell.\n---\nThat is all.' \
+    '||a spoiler|| and a | pipe'; do
+    generation=$((generation + 1))
+    emit_text "$home" "$generation" "$text"
+    [ "$RC" -eq 0 ] || fail "emit refused text with no bare pipe table: $text: $OUT"
+  done
+  jq -e --arg table "$table" '.text | contains($table)' "$(payload_of "$home" answer 5)" >/dev/null \
+    || fail "the fenced table did not post unchanged"
+  pass "16 a pipe table posts only inside a closed code fence"
+}
+
+test_17_authored_replies_must_say_captain() {
+  local home=$TMP_ROOT/c17 kind out
+  setup_home "$home"
+  printf 'The build is green. The captaincy is unchanged.' > "$home/plain.txt"
+  printf 'The build is green, CAPTAIN.' > "$home/named.txt"
+  for kind in answer followup final; do
+    if out=$(home_env "$home" "$EMIT" --request-id "$RID" --kind "$kind" --generation 1 \
+      --thread-state none --text-file "$home/plain.txt" 2>&1); then
+      fail "emit posted a $kind that never says captain"
+    fi
+    assert_contains "$out" 'never says "captain"' "the $kind refusal must say what is missing"
+    home_env "$home" "$EMIT" --request-id "$RID" --kind "$kind" --generation 1 \
+      --thread-state none --text-file "$home/named.txt" >/dev/null \
+      || fail "emit refused a $kind that says captain"
+  done
+  home_env "$home" "$EMIT" --request-id "$RID" --kind ack --generation 1 \
+    --text-file "$home/plain.txt" >/dev/null || fail "an ack is exempt from the captain rule"
+  pass "17 answer, followup, and final must say captain, and ack is exempt"
+}
+
+# --- 18. a merge button only for a green pull request ----------------------
+#
+# gh is a stub: the shared merge-preflight responder answers the base-branch
+# reads, with "build" as the one required check, and CHECKS holds the reported
+# checks. Its log proves which repository was asked.
+
+test_18_merge_options_need_a_green_pull_request() {
+  local home=$TMP_ROOT/c18 out rc generation=0 checks want kind log
+  command -v tasks-axi >/dev/null 2>&1 || { echo "skip: 18 needs tasks-axi for the captain-call board"; return 0; }
+  BASE_PATH="$(dirname "$(command -v tasks-axi)"):$BASE_PATH"
+  setup_home "$home"
+  cp "$ROOT/.tasks.toml" "$home/.tasks.toml"
+  mkdir -p "$home/data"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  ln -sf "$(command -v tasks-axi)" "$home/fakebin/tasks-axi"
+  fm_fake_exit0 "$home/fakebin" treehouse no-mistakes gh-axi
+  cat > "$home/fakebin/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$home/gh.log"
+bash "$ROOT/tests/fake-gh-merge-preflight.sh" "$(printf 'a%.0s' $(seq 40))" "\$@"
+rc=\$?
+[ "\$rc" -eq 99 ] || exit "\$rc"
+[ "\$1 \$2" = "pr checks" ] || exit 1
+cat "$home/checks.json"
+SH
+  chmod +x "$home/fakebin/gh"
+  printf '{"name":"main","protected":true,"protection":{"required_status_checks":{"contexts":["build"],"checks":[]}}}' \
+    > "$home/branch.json"
+  export FM_TEST_GH_BRANCH_JSON="$home/branch.json"
+  printf 'Captain, this one is ready.' > "$home/body.txt"
+
+  # ask_merge <task> [extra ask args...]; sets out and rc.
+  ask_merge() {
+    local task=$1
+    shift
+    generation=$((generation + 1))
+    out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation "$generation" \
+      --task "$task" --title "Merge call" --reason "needs a call" --mode "done" \
+      --text-file "$home/body.txt" --option "Merge PR 107" --recommended --option "Hold" "$@" 2>&1)
+    rc=$?
+  }
+
+  while IFS='|' read -r checks want; do
+    printf '%s' "$checks" > "$home/checks.json"
+    ask_merge red-call --repo octo/widget
+    [ "$rc" -ne 0 ] || fail "ask offered a merge that is not green: $checks"
+    assert_contains "$out" "$want" "the refusal must name the problem"
+    assert_contains "$out" "--merge-offer-override" "the refusal must name the override"
+  done <<'LIST'
+[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"fail"}]|checks failed: lint
+[{"name":"lint","bucket":"pass"}]|required checks have not reported: build
+[{"name":"build","bucket":"pending"},{"name":"lint","bucket":"pass"}]|checks are still pending: build
+[{"name":"build","bucket":"cancel"},{"name":"lint","bucket":"pass"}]|checks failed: build (required, cancelled)
+[]|no checks have reported
+not json|its checks could not be read
+LIST
+  if home_env "$home" "$ROOT/bin/fm-captain-hold.sh" open red-call >/dev/null 2>&1; then
+    fail "a refused merge offer left a captain hold behind"
+  fi
+  [ -z "$(ls -A "$home/state/ext-outbox" 2>/dev/null)" ] || fail "a refused merge offer posted something"
+
+  # A decision file handed straight to emit is held to the same rule.
+  printf '[{"name":"build","bucket":"fail"}]' > "$home/checks.json"
+  fm_write_meta "$home/state/$TASK.meta" "window=sess:fm-$TASK" "kind=ship" \
+    "pr=https://github.com/octo/gadget/pull/9"
+  printf 'needs-decision [key=route]: merge it?\n' >> "$home/state/$TASK.status"
+  jq -n --arg key "key:$TASK:route" '{key:$key, options:[{label:"Merge 107 now"}, {label:"Hold"}]}' \
+    > "$home/decision.json"
+  : > "$home/gh.log"
+  emit_text "$home" 50 'Choose the action.' --decision-file "$home/decision.json"
+  [ "$RC" -ne 0 ] || fail "emit offered a red pull request from a decision file"
+  assert_contains "$OUT" "PR 107 (octo/gadget): checks failed: build" "emit must read the task's own repository"
+
+  # The logged override posts it, naming what was offered and why, unread.
+  : > "$home/gh.log"
+  ask_merge override-call --repo octo/widget --merge-offer-override "captain asked for it red"
+  [ "$rc" -eq 0 ] || fail "the logged override was refused: $out"
+  [ ! -s "$home/gh.log" ] || fail "an override must not need GitHub"
+  log="$home/data/override-call/merge-offer-overrides.jsonl"
+  jq -se --arg rid "$RID" 'length == 1 and .[0].schema == "fm-merge-offer-override.v1"
+    and .[0].reason == "captain asked for it red" and .[0].request_id == $rid
+    and (.[0].labels | index("Merge PR 107") != null)' "$log" >/dev/null \
+    || fail "the override was not logged once with its reason: $(cat "$log" 2>&1)"
+  ask_merge blank-call --repo octo/widget --merge-offer-override " "
+  [ "$rc" -ne 0 ] || fail "a blank override reason was accepted"
+
+  # Green posts, and a cancelled check that is not required only warns.
+  printf '[{"name":"build","bucket":"pass"},{"name":"docs","bucket":"skipping"},{"name":"lint","bucket":"cancel"}]' \
+    > "$home/checks.json"
+  ask_merge green-call --repo octo/widget
+  [ "$rc" -eq 0 ] || fail "ask refused a green pull request: $out"
+  assert_contains "$out" "cancelled checks that are not required: lint" "the cancelled check must be reported"
+  jq -e '.decision.options[0].label == "⭐ Merge PR 107"' "$(payload_of "$home" answer "$generation")" >/dev/null \
+    || fail "the green merge button did not post"
+
+  # --repo also takes a project cloned here; no known repository is refused.
+  mkdir -p "$home/projects/widget-app"
+  git -C "$home/projects/widget-app" init -q
+  git -C "$home/projects/widget-app" remote add origin git@github.com:octo/widget-app.git
+  : > "$home/gh.log"
+  ask_merge project-call --repo widget-app
+  [ "$rc" -eq 0 ] || fail "ask could not find a cloned project's repository: $out"
+  assert_grep "pr checks 107 --repo octo/widget-app" "$home/gh.log" "the cloned project's repository was not read"
+  ask_merge unknown-call
+  [ "$rc" -ne 0 ] || fail "ask offered a merge in an unknown repository"
+  assert_contains "$out" "pass --repo <owner>/<name>" "the refusal must name the missing flag"
+  unset FM_TEST_GH_BRANCH_JSON
+  pass "18 a merge option posts only for a green pull request, or with a logged override"
+}
+
 test_1_ask_holds_and_posts_buttons_in_text_order
 test_2_mode_is_required_and_pre_hold_refusals
 test_3_emit_refuses_a_choice_without_buttons
@@ -854,3 +1026,6 @@ test_12b_confirm_keywords_match_whole_words_and_skip_negation
 test_13_free_text_asks_a_question_without_buttons
 test_14_standard_defer_and_abandon_options
 test_15_confirm_comes_only_from_one_way_doors
+test_16_pipe_tables_post_only_inside_a_code_fence
+test_17_authored_replies_must_say_captain
+test_18_merge_options_need_a_green_pull_request

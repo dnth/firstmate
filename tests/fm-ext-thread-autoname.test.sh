@@ -444,6 +444,8 @@ PY
 post() {
   local home=$1 message=$2 kind=$3 generation=$4 text=$5
   shift 5
+  # Emit refuses a reply that never says "captain".
+  [[ "$text" == *captain* ]] || text="$text Aye, captain."
   printf '%s' "$text" > "$home/post-$message-$generation.txt"
   home_env "$home" "$EMIT" --request-id "discord:${GUILD}:${CHANNEL}:${CHANNEL}:${message}" \
     --kind "$kind" --generation "$generation" --text-file "$home/post-$message-$generation.txt" "$@" \
@@ -1021,7 +1023,7 @@ calls = len(jev_calls())
 with only("followup.3"):
     assert deliver(None) == ["sent"]
 assert len(jev_calls()) == calls + 1
-assert jev_calls()[-1]["state"]["thread"]["messages"][-1]["text"] == "Cache is warm; checking the next box."
+assert jev_calls()[-1]["state"]["thread"]["messages"][-1]["text"] == "Cache is warm; checking the next box. Aye, captain."
 assert verdicts(thread) == before, "a failed Jev call changed the inputs"
 os.environ.pop("FM_TEST_NAME", None)
 assert deliver("drift") == ["sent"]
@@ -1331,8 +1333,8 @@ sent = jev_calls()[-1]["state"]["thread"]
 assert (sent["name"], sent["project"]) == ("Aceh · nightly reindex", "Aceh"), sent
 assert "reply_state" not in sent, sent
 assert [(m["role"], m["text"]) for m in sent["messages"]] == [
-    ("firstmate", "Looking at the reindex schedule now."),
-    ("firstmate", "Which window should the reindex use, 02:00 or 03:00?"),
+    ("firstmate", "Looking at the reindex schedule now. Aye, captain."),
+    ("firstmate", "Which window should the reindex use, 02:00 or 03:00? Aye, captain."),
 ], sent["messages"]
 assert all(m.get("reply") for m in sent["messages"]), sent["messages"]
 assert sent["messages"][0]["reply"] != sent["messages"][1]["reply"], sent["messages"]
@@ -1356,9 +1358,9 @@ sent = jev_calls()[-1]["state"]["thread"]
 assert (sent["name"], sent["project"], sent["reply_state"]) == (
     "Aceh · nightly reindex", "Aceh", "done"), sent
 assert [m["text"] for m in sent["messages"]] == [
-    "Looking at the reindex schedule now.",
-    "Which window should the reindex use, 02:00 or 03:00?",
-    "Noted: the QA gate still waits for your word. Closing this thread.",
+    "Looking at the reindex schedule now. Aye, captain.",
+    "Which window should the reindex use, 02:00 or 03:00? Aye, captain.",
+    "Noted: the QA gate still waits for your word. Closing this thread. Aye, captain.",
 ], sent["messages"]
 assert len({m.get("reply") for m in sent["messages"]}) == 3, sent["messages"]
 assert all(m.get("reply") for m in sent["messages"]), sent["messages"]
@@ -1416,7 +1418,7 @@ assert len(jev_calls()) == calls + 1, "the scan skipped the selected chunk"
 entry = verdicts(thread)[-1]
 sent = jev_calls()[-1]["state"]["thread"]
 assert sent["reply_state"] == "done", sent
-assert sent["messages"][-1]["text"] == "Wrap-up with another chunk on the way.", sent
+assert sent["messages"][-1]["text"] == "Wrap-up with another chunk on the way. Aye, captain.", sent
 assert sent["messages"][-1].get("reply"), sent
 assert entry["message_id"] == selected and entry["audit_only"] is True, entry
 assert entry["status"] == "blocked" and entry["judged"]["reply_state"] == "done", entry
@@ -1450,7 +1452,7 @@ assert deliver() == ["sent"]
 call = jev_calls()[-1]
 criteria = call["questions"]["status"]["criteria"]
 assert call["state"]["thread"]["messages"][-1]["text"] == \
-    "Noted: the QA gate still waits for your word. Closing this thread.", call
+    "Noted: the QA gate still waits for your word. Closing this thread. Aye, captain.", call
 assert call["state"]["thread"]["reply_state"] == "done", call
 assert "closes out the work and only notes a pending approval" in criteria["open-question"], criteria
 assert "needs the captain to answer, decide, or approve" in criteria["open-question"], criteria
@@ -1471,7 +1473,7 @@ PY
 assert deliver() == ["sent"]
 call = jev_calls()[-1]
 assert call["state"]["thread"]["messages"][-1]["text"] == \
-    "I merged the change. Production deployment needs your approval before I can proceed.", call
+    "I merged the change. Production deployment needs your approval before I can proceed. Aye, captain.", call
 assert "reply_state" not in call["state"]["thread"], call
 print("ok")
 PY
@@ -1481,7 +1483,7 @@ PY
 assert deliver() == ["sent"]
 call = jev_calls()[-1]
 assert call["state"]["thread"]["messages"][-1]["text"] == \
-    "Which window should the reindex use, 02:00 or 03:00?", call
+    "Which window should the reindex use, 02:00 or 03:00? Aye, captain.", call
 assert "reply_state" not in call["state"]["thread"], call
 print("ok")
 PY
@@ -1492,10 +1494,10 @@ PY
 with only("followup.5"):
     assert deliver() == ["sent"]
 assert jev_calls()[-1]["state"]["thread"]["messages"][-1]["text"] == (
-    "I merged the fix. Deployment is still blocked on the vendor credential."
+    "I merged the fix. Deployment is still blocked on the vendor credential. Aye, captain."
 )
 assert deliver() == ["sent"]
-assert jev_calls()[-1]["state"]["thread"]["messages"][-1]["text"] == "I merged the fix. Deployment is queued."
+assert jev_calls()[-1]["state"]["thread"]["messages"][-1]["text"] == "I merged the fix. Deployment is queued. Aye, captain."
 print("ok")
 PY
   ) || fail "the queued deployment did not reach the judge as the newest message: $out"
@@ -1512,7 +1514,7 @@ test_16_a_split_reply_is_judged_as_one_reply() {
   local home="$TMP_ROOT/t16" out
   setup_home "$home"
   new_thread "$home" "$M1" "Aceh · nightly reindex" "Looking at the reindex schedule now."
-  local text=$'Deployment handed off. Closing this thread.\n\nExternal gate still awaits vendor approval.'
+  local text=$'Handed off, captain. Closing this thread.\n\nExternal gate still awaits vendor approval.'
   FM_EXT_DISCORD_REPLY_MAX_CHARS=50
   export FM_EXT_DISCORD_REPLY_MAX_CHARS
   post "$home" "$M1" followup 2 "$text" --thread-state "done"
@@ -1522,7 +1524,7 @@ os.environ["FM_TEST_SPLIT_JUDGE"] = "1"
 assert deliver() == ["sent"]
 sent = jev_calls()[-1]["state"]["thread"]
 texts = [m["text"] for m in sent["messages"]]
-assert len(texts) == 3 and texts[0] == "Looking at the reindex schedule now.", texts
+assert len(texts) == 3 and texts[0] == "Looking at the reindex schedule now. Aye, captain.", texts
 assert "Closing this thread." in texts[1], texts
 assert texts[2] == "External gate still awaits vendor approval.", texts
 assert sent["reply_state"] == "done", sent
@@ -1702,7 +1704,7 @@ test_unjudgeable_replies_hold_the_marker() {
     setup_home "$home"
     new_thread "$home" "$M1" "Aceh · nightly reindex" "Looking at the reindex schedule now."
     case "$scenario" in
-      deleted) text=$'Deployment handed off. Closing this thread.\n\nExternal gate still awaits vendor approval.' ;;
+      deleted) text=$'Handed off, captain. Closing this thread.\n\nExternal gate still awaits vendor approval.' ;;
       oversized) printf -v text ' ordinary log entry %.0s' {1..2450} ;;
     esac
     post "$home" "$M1" followup 2 "$text"
