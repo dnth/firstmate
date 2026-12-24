@@ -434,6 +434,7 @@ function checkDelete(position, state, settings, report) {
   if (name === "find" && /^-(?:exec|execdir|ok|okdir)$/.test(args[nested - 1]?.value ?? "")) {
     let start = 0;
     while (/^-(?:[HLP]|O\d*|D)$/.test(args[start]?.value ?? "")) start += args[start].value === "-D" ? 2 : 1;
+    if (args[start]?.value === "--") start += 1;
     const firstTest = args.findIndex(({ value }, index) => index >= start && /^[-(!]/.test(value));
     const paths = args.slice(start, firstTest);
     checkTargets(paths.length > 0 ? paths : [{ value: ".", literal: true, subs: [], firstProtected: false }], state, settings, report);

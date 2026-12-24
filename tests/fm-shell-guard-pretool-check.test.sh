@@ -154,7 +154,8 @@ test_unnamed_deletions() {
     'find /srv/cache -name x -exec rm -rf {} +' \
     'find -name node_modules -exec rm -rf {} +' \
     'find -L /srv/cache -name x -exec rm -rf {} +' \
-    'find -O3 -P /srv/cache -exec rm -rf {} +'
+    'find -O3 -P /srv/cache -exec rm -rf {} +' \
+    'find -- /srv/cache -exec rm -rf {} +'
   expect delete-unresolved \
     'cd "$SOMEWHERE" && find -name x -exec rm -rf {} +' \
     'rm -rf "$SOMEWHERE"' \
@@ -167,6 +168,7 @@ test_unnamed_deletions() {
     'rm -rf /tmp/build-*' \
     'cd /tmp && rm -rf build-x' \
     'cd /tmp/build-x && find -name obj -exec rm -rf {} +' \
+    'find -- /tmp/build-x -exec rm -rf {} +' \
     "rm -rf $PRIMARY/data/task-a/scratch/out" \
     'T=$(mktemp -d); touch "$T/x"; rm -rf "$T"' \
     'rm -f /srv/one-file' \
