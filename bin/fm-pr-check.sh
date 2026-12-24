@@ -12,6 +12,9 @@
 # wait for an event that cannot occur. Mark it ready for review and arm again;
 # a lane that keeps a draft on purpose declares a wait instead of done. An
 # unreadable draft state does not refuse, like the optional head read below.
+# A project registered draft-until-merge-word (bin/fm-project-mode.sh, looked
+# up by the basename of the task's project=) registers its draft instead:
+# bin/fm-pr-merge.sh marks it ready only after the merge approval passes.
 # Initial direct-PR registration also applies the named-head gate owned by
 # bin/fm-worktree-clean-lib.sh: the worker copy's HEAD must be reachable outside
 # that copy. A no-mistakes ship's named head is the forge head its run is proven
@@ -137,7 +140,9 @@ fi
 
 # The draft state is read before anything is recorded or armed. Only a positive
 # draft reading refuses, because an unreadable one must not block arming.
-if [ "$PROVIDER" = github ] && command -v gh >/dev/null 2>&1; then
+PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
+if [ "$PROVIDER" = github ] && command -v gh >/dev/null 2>&1 \
+  && ! { [ -n "$PROJECT" ] && FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-project-mode.sh" --has draft-until-merge-word "$PROJECT"; }; then
   DRAFT_JSON=$(gh pr view "$URL" --json isDraft 2>/dev/null || true)
   if [ "$(fm_pr_json_draft_state "$DRAFT_JSON")" = true ]; then
     echo "error: PR-ready refused for $ID: $URL is a draft pull request, which cannot be merged; mark it ready for review and report again, or declare a wait instead of done if the draft is deliberate" >&2
@@ -166,7 +171,6 @@ KIND=$(grep '^kind=' "$META" | tail -1 | cut -d= -f2- || true)
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 RECORDED_PR=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
 NM_RUN_ID=$(grep '^nm_run_id=' "$META" | tail -1 | cut -d= -f2- || true)
-PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
 ALREADY_REGISTERED=0
 if [ "$RECORDED_PR" = "$URL" ]; then
   if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then

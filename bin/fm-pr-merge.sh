@@ -70,6 +70,15 @@
 # (data/<id>/captain-merge-instructions.jsonl) as an fm-merge-approval.v1 line
 # before the merge runs; a record that cannot be written refuses the merge.
 #
+# Two project registry switches (bin/fm-project-mode.sh owns the syntax),
+# looked up by the basename of the task's recorded project=, change this path.
+# never-auto-merge refuses standing authority: the task's yolo=on counts as
+# off, so the yolo-off approval guard above applies and its refusal names the
+# switch. draft-until-merge-word expects the PR to be a draft: after every
+# guard and the approval pass and pr= is recorded, the PR is marked ready with
+# gh-axi pr ready immediately before the forge merge, and a failure to mark it
+# refuses the merge; a refused merge never marks it ready.
+#
 # The reviewed head is the pr_head= that bin/fm-pr-check.sh recorded for this
 # exact pr= when it registered the pull request ready; it is read from the task
 # metadata before this run's own re-registration can refresh it. The live head
@@ -254,6 +263,17 @@ MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 [ -n "$MODE" ] || MODE=$(grep '^custody_mode=' "$META" | tail -1 | cut -d= -f2- || true)
 YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)
 WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
+PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
+# Registry switches (bin/fm-project-mode.sh owns the syntax). A project
+# registered never-auto-merge refuses standing authority: the task's yolo=on
+# is read as off, so the approval guard below applies as it does to any
+# yolo-off task.
+project_has_switch() {  # <switch>
+  [ -n "$PROJECT" ] && FM_DATA_OVERRIDE="${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$SCRIPT_DIR/fm-project-mode.sh" --has "$1" "$PROJECT"
+}
+if fm_merge_guard_yolo_is_on "${YOLO:-}" && project_has_switch never-auto-merge; then
+  YOLO="refused, because project ${PROJECT##*/} is registered never-auto-merge"
+fi
 # The reviewed head counts only for the PR it was recorded with, and is read
 # here, before record_pr_metadata re-registers the PR and refreshes it.
 REVIEWED_HEAD=
@@ -816,6 +836,18 @@ export FM_PR_CHECK_REVIEW_OVERRIDE=1
 # landed outcome, so even a provider read failure after a real merge cannot
 # leave teardown without the PR identity it needs to verify the result.
 record_pr_metadata || exit 1
+
+# A project registered draft-until-merge-word keeps its PR a draft until the
+# captain's merge word, so the PR is marked ready here: after every guard and
+# the merge approval passed, immediately before the forge merge. gh's ready
+# command leaves an already-ready PR as it is, and a failure refuses the merge.
+if project_has_switch draft-until-merge-word; then
+  if ! ready_output=$(gh-axi pr ready "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" 2>&1); then
+    [ -z "$ready_output" ] || printf '%s\n' "$ready_output" >&2
+    echo "error: refusing to merge $URL: project ${PROJECT##*/} is registered draft-until-merge-word and the draft could not be marked ready; PR metadata and merge poll remain recorded" >&2
+    exit 1
+  fi
+fi
 
 merge_output=
 merge_args=()

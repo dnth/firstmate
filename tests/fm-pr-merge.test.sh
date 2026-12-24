@@ -59,6 +59,11 @@
 #       --captain-instruction names this PR number or task id; a decision on
 #       another task never qualifies, and every approval used is logged in the
 #       task's durable merge record
+#   (aa) a never-auto-merge project refuses a yolo=on task's standing authority
+#       naming the switch, and merges under an approval naming the PR
+#   (ab) a draft-until-merge-word project's draft is never marked ready by a
+#       refused merge; an approved merge marks it ready, then merges, and a
+#       ready call that fails refuses the merge
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -2688,6 +2693,121 @@ CASES
   pass "with yolo off, a same-task decision that neither approves the merge nor names this PR refuses"
 }
 
+# A project registry switch for the case's project (its recorded project= ends
+# in /project, so the registry key is "project").
+write_switch_registry() {  # <case_dir> <switch>
+  mkdir -p "$1/data"
+  printf -- '- project [direct-PR +%s] - fixture (added 2026-01-01)\n' "$2" > "$1/data/projects.md"
+}
+
+test_never_auto_merge_project_refuses_standing_yolo() {
+  local case_dir rc head url
+  case_dir=$(make_case never-auto-merge-refused)
+  write_switch_registry "$case_dir" never-auto-merge
+  mkdir -p "$case_dir/wt"
+  head=8181818181818181818181818181818181818181
+  url=https://github.com/example/repo/pull/81
+  add_gh_mocks "$case_dir" "$head"
+  record_reviewed_head "$case_dir" "$url" "$head"
+  : > "$case_dir/gh-axi.log"
+  grep -qx 'yolo=on' "$case_dir/state/task-x1.meta" || fail "never-auto-merge: the fixture must record yolo=on"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "never-auto-merge: standing yolo authority merged the PR"
+  assert_grep 'standing merge authority is off' "$case_dir/stderr" "never-auto-merge: the refusal did not name the posture"
+  assert_grep 'registered never-auto-merge' "$case_dir/stderr" "never-auto-merge: the refusal did not name the switch"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "never-auto-merge: the forge merge ran on standing authority"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --captain-instruction 'Captain 2026-12-24: merge PR 81' \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "never-auto-merge: an approval naming the PR was refused: $(cat "$case_dir/stderr")"
+  grep -qF 'pr merge 81 --repo example/repo' "$case_dir/gh-axi.log" \
+    || fail "never-auto-merge: the approved merge did not reach the forge"
+  pass "a never-auto-merge project refuses standing yolo authority and merges only under a naming approval"
+}
+
+# Fakes for a draft PR: gh reports isDraft true until gh-axi pr ready runs, and
+# gh-axi pr ready fails when FM_TEST_READY_FAILS is set. Args: case_dir head_sha
+add_draft_gh_mocks() {
+  local case_dir=$1 head=$2
+  add_gh_mocks "$case_dir" "$head"
+  mv "$case_dir/fakebin/gh" "$case_dir/fakebin/gh.base"
+  mv "$case_dir/fakebin/gh-axi" "$case_dir/fakebin/gh-axi.base"
+  cat > "$case_dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" pr view "*" --json isDraft "*)
+    printf '%s\n' "\$*" >> "\$FM_TEST_GH_LOG"
+    if [ -e '$case_dir/ready' ]; then echo '{"isDraft":false}'; else echo '{"isDraft":true}'; fi
+    exit 0
+    ;;
+esac
+exec '$case_dir/fakebin/gh.base' "\$@"
+SH
+  cat > "$case_dir/fakebin/gh-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "pr ready" ]; then
+  printf '%s\n' "\$*" >> "\$FM_TEST_GH_AXI_LOG"
+  [ -z "\${FM_TEST_READY_FAILS:-}" ] || { echo 'error: could not mark ready' >&2; exit 1; }
+  : > '$case_dir/ready'
+  exit 0
+fi
+exec '$case_dir/fakebin/gh-axi.base' "\$@"
+SH
+  chmod +x "$case_dir/fakebin/gh" "$case_dir/fakebin/gh-axi"
+}
+
+test_draft_until_merge_word_marks_ready_only_after_approval() {
+  local case_dir rc head url ready_line merge_line
+  case_dir=$(make_case draft-until-merge-word)
+  write_switch_registry "$case_dir" draft-until-merge-word
+  write_yolo_meta "$case_dir" off
+  mkdir -p "$case_dir/wt"
+  head=8282828282828282828282828282828282828282
+  url=https://github.com/example/repo/pull/82
+  add_draft_gh_mocks "$case_dir" "$head"
+  record_reviewed_head "$case_dir" "$url" "$head"
+  : > "$case_dir/gh-axi.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "draft-until-merge-word: a merge without approval was accepted"
+  assert_no_grep 'pr ready' "$case_dir/gh-axi.log" "draft-until-merge-word: a refused merge marked the draft ready"
+  assert_absent "$case_dir/ready" "draft-until-merge-word: a refused merge left the PR ready"
+
+  set +e
+  FM_TEST_READY_FAILS=1 run_pr_merge "$case_dir" task-x1 "$url" --captain-instruction 'Captain 2026-12-24: merge PR 82' \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "draft-until-merge-word: a merge whose draft could not be marked ready was accepted"
+  assert_grep 'could not be marked ready' "$case_dir/stderr" "draft-until-merge-word: the refusal did not name the failed ready"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "draft-until-merge-word: the forge merge ran on a draft"
+
+  : > "$case_dir/gh-axi.log"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" --captain-instruction 'Captain 2026-12-24: merge PR 82' \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "draft-until-merge-word: the approved merge of a draft was refused: $(cat "$case_dir/stderr")"
+  ready_line=$(grep -n '^pr ready 82 --repo example/repo$' "$case_dir/gh-axi.log" | head -1 | cut -d: -f1)
+  merge_line=$(grep -n '^pr merge 82 --repo example/repo' "$case_dir/gh-axi.log" | head -1 | cut -d: -f1)
+  [ -n "$ready_line" ] || fail "draft-until-merge-word: the approved merge did not mark the draft ready"
+  [ -n "$merge_line" ] || fail "draft-until-merge-word: the approved merge did not reach the forge"
+  [ "$ready_line" -lt "$merge_line" ] || fail "draft-until-merge-word: the draft was marked ready after the merge call"
+  grep -qx "pr=$url" "$case_dir/state/task-x1.meta" || fail "draft-until-merge-word: the draft PR was not recorded"
+  pass "a draft-until-merge-word draft is marked ready only after the merge approval passes, then merged"
+}
+
 test_unregistered_pr_refuses_then_records_pr_and_head_under_instruction
 test_unreported_required_checks_refuse_then_merge_under_instruction
 test_required_checks_reported_or_absent_merge_without_override
@@ -2712,5 +2832,7 @@ test_no_checks_merges_under_recorded_captain_instruction
 test_unreadable_checks_refuse
 test_gh_axi_checks_fallback_refuses_red_checks_without_gh
 test_gh_axi_checks_fallback_accepts_skipped_checks
+test_never_auto_merge_project_refuses_standing_yolo
+test_draft_until_merge_word_marks_ready_only_after_approval
 
 echo "all fm-pr-merge tests passed"

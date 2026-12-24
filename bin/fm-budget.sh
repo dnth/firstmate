@@ -8,6 +8,7 @@
 # Usage: fm-budget.sh parse <brief-file|->
 #        fm-budget.sh run <task-id> <step> -- <command> [args...]
 #        fm-budget.sh backstop
+#        fm-budget.sh project-check <project-name|project-path>
 #
 # Brief format (this header is its one owner). A live-ops brief declares each
 # long step's budget on its own line, starting at column 0:
@@ -36,6 +37,15 @@
 # bin/fm-brief.sh --budget scaffolds these lines through this parser,
 # bin/fm-spawn.sh refuses to launch a brief this parser refuses, and `run`
 # refuses to start any step of such a brief.
+#
+# no-deploys. This wrapper is firstmate's deploy helper: live-ops steps are
+# how deploys, releases, and other production operations run. A project whose
+# registry line carries +no-deploys (bin/fm-project-mode.sh owns the syntax)
+# keeps deploys the captain's, so this script refuses every budgeted step for
+# it. `project-check` exits 2 naming the switch for such a project and 0
+# otherwise; bin/fm-brief.sh runs it before scaffolding --budget lines, and
+# `run` applies the same check to the basename of the task's recorded
+# project= before it reads the brief.
 #
 # run (the worker side). Requires an explicit FM_HOME; FM_DATA_OVERRIDE and
 # FM_STATE_OVERRIDE relocate data/ and state/. It reads the step's budget from
@@ -82,6 +92,19 @@ usage() {
 }
 
 die() { echo "error: $*" >&2; exit 2; }
+
+# The one no-deploys refusal (contract in the header). An empty project, an
+# unregistered one, or one without the switch passes.
+budget_refuse_no_deploys() {  # <project-name|project-path>
+  [ -n "$1" ] || return 0
+  "$SCRIPT_DIR/fm-project-mode.sh" --has no-deploys "$1" || return 0
+  die "project ${1##*/} is registered no-deploys: deploys are the captain's, so firstmate's live-ops wrapper refuses every budgeted step for it"
+}
+
+cmd_project_check() {
+  [ "$#" -eq 1 ] || die "project-check requires <project-name|project-path>"
+  budget_refuse_no_deploys "$1"
+}
 
 # ---- parser ----------------------------------------------------------------
 
@@ -278,6 +301,7 @@ cmd_run() {
   [ "$#" -ge 1 ] || die "run requires a command to run under the budget"
   case "$TASK" in ''|.|..|*[!A-Za-z0-9._-]*|[._-]*) die "invalid task id: $TASK" ;; esac
   resolve_dirs
+  budget_refuse_no_deploys "$(sed -n 's/^project=//p' "$STATE/$TASK.meta" 2>/dev/null | tail -n 1)"
   local brief="$DATA/$TASK/brief.md" rows row stop_arg outcome stop_rc
   [ -f "$brief" ] || die "no brief at $brief"
   # shellcheck disable=SC2094  # the first argument is only an error label
@@ -394,5 +418,6 @@ case "${1:-}" in
   parse) shift; cmd_parse "$@" ;;
   run) shift; cmd_run "$@" ;;
   backstop) shift; cmd_backstop "$@" ;;
+  project-check) shift; cmd_project_check "$@" ;;
   *) usage >&2; exit 2 ;;
 esac

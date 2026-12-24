@@ -214,8 +214,36 @@ test_watcher_escalates_progressing_step_until_resolved() {
   pass "watcher: a progressing over-budget step is escalated once as a keyed decision, and resolving it ends that"
 }
 
+# The live-ops wrapper is firstmate's deploy helper, so a project registered
+# no-deploys must not run any budgeted step: run refuses before the command
+# starts, while a registered project without the switch runs as before.
+test_no_deploys_project_refuses_budgeted_steps() {
+  local mark="$TMP_ROOT/no-deploys.ran" out rc=0
+  printf '%s\n' '- kcc-chatbot [no-mistakes-prod-only +no-deploys] - fixture (added 2026-01-01)' \
+    '- plain-proj [direct-PR] - fixture (added 2026-01-01)' > "$HOME_DIR/data/projects.md"
+  mkdir -p "$HOME_DIR/data/deploy1" "$HOME_DIR/data/plain1"
+  printf '# Task\nDeploy fixture.\n\nBudget: release 30s stop-signal TERM\n' > "$HOME_DIR/data/deploy1/brief.md"
+  printf '# Task\nPlain fixture.\n\nBudget: release 30s stop-signal TERM\n' > "$HOME_DIR/data/plain1/brief.md"
+  printf 'kind=ship\nproject=%s\n' "$HOME_DIR/projects/kcc-chatbot" > "$STATE/deploy1.meta"
+  printf 'kind=ship\nproject=%s\n' "$HOME_DIR/projects/plain-proj" > "$STATE/plain1.meta"
+
+  out=$(FM_HOME="$HOME_DIR" "$ROOT/bin/fm-budget.sh" run deploy1 release -- touch "$mark" 2>&1) || rc=$?
+  expect_code 2 "$rc" "a budgeted step for a no-deploys project"
+  assert_contains "$out" "registered no-deploys" "the refusal did not name the switch"
+  assert_absent "$mark" "the refused step still ran"
+  assert_absent "$STATE/deploy1.budget/release" "a refused step left a run record"
+
+  rc=0
+  FM_HOME="$HOME_DIR" "$ROOT/bin/fm-budget.sh" run plain1 release -- touch "$mark" || rc=$?
+  expect_code 0 "$rc" "a budgeted step for a project without the switch"
+  assert_present "$mark" "a step for a project without the switch did not run"
+  rm -f "$HOME_DIR/data/projects.md" "$STATE/deploy1.meta" "$STATE/plain1.meta"
+  pass "no-deploys: run refuses every budgeted step for the project, and an unswitched project runs"
+}
+
 test_signal_stop_at_deadline_not_before
 test_stop_command_runs_the_declared_action
+test_no_deploys_project_refuses_budgeted_steps
 test_late_wrapper_outcome_keeps_resolved_key_closed
 test_escalate_only_escalates_and_lets_the_step_finish
 test_budget_without_stop_action_is_refused
