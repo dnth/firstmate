@@ -12,6 +12,9 @@ set -u
 
 BEARINGS="$ROOT/bin/fm-bearings-snapshot.sh"
 TMP_ROOT=$(fm_test_tmproot fm-bearings)
+# The product's 8s per-home summary bound races slow CI runners (stock Bash 3.2
+# on macOS Intel). Only the timeout test exercises that bound, and it sets its own.
+export FM_SNAPSHOT_SECONDMATE_TIMEOUT=${FM_SNAPSHOT_SECONDMATE_TIMEOUT:-120}
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 
