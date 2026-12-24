@@ -16,7 +16,8 @@
 # A ship task with any accepted-blocked acceptance criterion is refused before
 # the fast-forward, naming the criteria and --captain-instruction, the only
 # override; bin/fm-merge-guard-lib.sh owns that guard and the override's
-# validation and durable record. Local-only work has no forge checks to read.
+# validation (the words must be the captain's own recorded words) and durable
+# record. Local-only work has no forge checks to read.
 # Usage: fm-merge-local.sh <task-id> [--captain-instruction <words>]
 set -eu
 
@@ -51,6 +52,10 @@ fi
 fm_pr_task_id_valid "$ID" || { echo "error: invalid task id: $ID" >&2; exit 2; }
 META="$STATE/$ID.meta"
 [ -f "$META" ] || { echo "error: no meta for task $ID at $META" >&2; exit 1; }
+if [ -n "$CAPTAIN_INSTRUCTION" ]; then
+  fm_merge_guard_instruction_recorded "${FM_DATA_OVERRIDE:-$FM_HOME/data}" \
+    "$CAPTAIN_INSTRUCTION" "$ID" "task $ID's local branch" || exit 1
+fi
 
 CONTROL_LOCK="$STATE/.control-$ID.lock"
 META_LOCK=$(fm_meta_lock_path "$META") || exit 1

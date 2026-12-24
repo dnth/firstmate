@@ -568,7 +568,7 @@ teardown_task() {  # <id> <home>
   FM_GATE_REFUSE_BYPASS=1 FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-teardown.sh" "$id" --force
+    "$FM_TEST_FORCE_TEARDOWN" "$ROOT/bin/fm-teardown.sh" "$id"
 }
 
 finish_concurrent_spawn() {  # <id> <status> <stdout> <stderr>

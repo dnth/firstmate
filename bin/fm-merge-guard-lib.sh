@@ -25,7 +25,11 @@
 #     cannot be written refuses the merge.
 #
 # Override: --captain-instruction "<words>" carries the captain's concrete
-# merge instruction verbatim; it must be one non-blank line. Standing yolo
+# merge instruction verbatim; it must be one non-blank line, and
+# fm_merge_guard_instruction_recorded refuses it before any guard runs unless
+# bin/fm-captain-words.sh finds those exact words in one captain message
+# recorded within the last 24 hours, so words the captain never said, or said
+# with a PR number added, never reach a guard. Standing yolo
 # merge authority never satisfies a guard, and destructive or
 # security-sensitive escalation rules are unchanged. When the flag overrides at
 # least one reason, one fm-merge-override.v1 JSON line (task, script, target,
@@ -37,6 +41,9 @@
 # Caller contract: set SCRIPT_DIR, FM_HOME, and FM_MERGE_GUARD_DATA (the data
 # directory) before calling; callers validate ids with fm_pr_task_id_valid
 # from bin/fm-pr-lib.sh.
+
+# shellcheck source=bin/fm-captain-words.sh
+. "$SCRIPT_DIR/fm-captain-words.sh"
 
 FM_MERGE_GUARD_REASONS=
 FM_MERGE_GUARD_DECISION_MODE=
@@ -57,19 +64,22 @@ fm_merge_guard_yolo_is_on() {  # <yolo-value>
   [ "${1:-}" = on ]
 }
 
-# Whether <text> names <task-id> as a standalone token or <pr-number> as a PR
-# reference (#N, PR N, PR #N, pull/N as in the PR URL, or merge N). A bare
-# integer such as a date, duration, or version never names the PR.
+# Whether <instruction> is the captain's own words: a verbatim match inside one
+# message in the captain's words record within the last 24 hours (owner:
+# bin/fm-captain-words.sh). Prints the refusal and returns 1 otherwise.
+fm_merge_guard_instruction_recorded() {  # <data-dir> <instruction> <task-id> <target>
+  local data=$1 instruction=$2 id=$3 target=$4
+  fm_captain_words_check "$data" "$instruction" 86400 '' '' 24h >/dev/null && return 0
+  printf 'error: refusing to merge %s for task %s: --captain-instruction must quote the captain'"'"'s own recorded words\n' \
+    "$target" "$id" >&2
+  return 1
+}
+
+# Whether <text> names <task-id> or PR <pr-number>; all three are required here.
+# The naming rule itself is owned by fm_captain_words_names.
 fm_merge_guard_names_pr_or_task() {  # <text> <task-id> <pr-number>
-  local text=${1:-} id=${2:-} number=${3:-} escaped_id
-  [ -n "$text" ] && [ -n "$id" ] && [ -n "$number" ] || return 1
-  if printf '%s\n' "$text" | LC_ALL=C grep -Eiq -- \
-    "(#|(^|[^a-z0-9])(pr[[:space:]]*|merge[[:space:]]+)#?|pull/)${number}([^0-9]|$)"; then
-    return 0
-  fi
-  escaped_id=$(printf '%s' "$id" | sed 's/[][\\.^$*+?(){}|/]/\\&/g')
-  printf '%s\n' "$text" | LC_ALL=C grep -Eq -- \
-    "(^|[^A-Za-z0-9._-])${escaped_id}([^A-Za-z0-9._-]|$)"
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${3:-}" ] || return 1
+  fm_captain_words_names "$1" "$2" "$3"
 }
 
 # Whether a recorded decision answer explicitly approves merging this task/PR.

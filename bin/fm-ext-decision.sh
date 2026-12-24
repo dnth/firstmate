@@ -74,8 +74,10 @@
 #        was not given; prints "Confirm: <label>?" and files nothing
 #     0  sent: claims the post once, files one request through
 #        bin/fm-ext-intake.sh --origin button carrying the key, its occurrence,
-#        the option, the decision text, any confirmation, and who and when;
-#        the post then updates under the display rules above
+#        the option, the decision text, any confirmation, and who and when,
+#        appends the option label to the captain's words record
+#        (bin/fm-captain-words.sh, channel discord-button); the post then
+#        updates under the display rules above
 #   Exit 1 means nothing was filed; the claim is released so the click can be
 #   tried again. Its failure line names the reason inline - a tool this script
 #   cannot find, an intake that could not be written - because the ledger read
@@ -747,6 +749,11 @@ command_click() {
     fm_ext_private_artifact_remove "$OUTBOX" "$stem.sent.json" 600 || true
     die "could not send the click to Firstmate; nothing was sent" 1
   fi
+  # The chosen label becomes the clicker's words in the captain's words record
+  # (bin/fm-captain-words.sh); this path is the only one that records a button.
+  printf '%s' "$label" | "$SCRIPT_DIR/fm-captain-words.sh" record --channel discord-button \
+    --author "$AUTHOR" --request-id "$(sent_field "$stem" '.request_id')" \
+    --decision-key "$DECISION_KEY" --at-epoch "$NOW" >/dev/null 2>&1 || true
   notice 0 "Sent: $label. Firstmate will record it, and the post updates when it does."
 }
 

@@ -93,6 +93,10 @@
 # and a captain call's close mode - and is recorded as the request's "decision"
 # field, with text cut to its first 1000 characters.
 #
+# A newly filed message or slash request from a standing-authority author is
+# also appended verbatim to the captain's words record (bin/fm-captain-words.sh);
+# a button click is not, because bin/fm-ext-decision.sh records it.
+#
 # Idempotent: the same message id claims the existing offer and does not
 # append a second wake. If the wake cannot be appended, the offer marker is
 # removed so a later intake or poll can retry. Canonical request_id keeps
@@ -526,6 +530,15 @@ if ! fm_ext_private_artifact_file_valid "$INBOX_DIR" "$SLUG.json" 600; then
       [ -z "$ATTACH_DIR" ] || rm -rf -- "$ATTACH_DIR" 2>/dev/null || true
       die "could not write inbox" 1
     }
+  # The captain's words record (owner: bin/fm-captain-words.sh) takes each
+  # newly filed typed request from a standing-authority author, once. A button
+  # click is recorded by the decision path instead, and a failed record leaves
+  # the request filed: those words then simply cannot authorize anything.
+  if [ "$AUTHORITY" = standing ] && [ "$ORIGIN" != button ] && [ -n "$TEXT" ]; then
+    printf '%s' "$TEXT" | "$SCRIPT_DIR/fm-captain-words.sh" record --channel discord \
+      --author "$AUTHOR" --request-id "$REQUEST_ID" --at-epoch "$NOW" 2>/dev/null \
+      || printf 'fm-ext-intake: warning: request %s is filed but its text was not added to the captain'"'"'s words record\n' "$REQUEST_ID" >&2
+  fi
 fi
 
 printf '%s\n' "$CONTEXT_JSON" \

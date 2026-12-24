@@ -355,6 +355,12 @@ Fleet-local operational facts and gotchas live locally in `data/learnings.md`; i
 The file is created lazily on first learning and follows the same dated, evidence-backed, curated style as `data/captain.md`: inspect the current file first, then rewrite or prune stale entries instead of appending forever.
 There is no shared learnings file by captain decision.
 
+## Captain's words record (data/captain-words.jsonl)
+
+Every captain terminal message in an OMP primary session, every Discord message from an author with standing authority, and every decision-button answer is appended verbatim to the home's gitignored `data/captain-words.jsonl`; Firstmate's own operational inputs are never recorded.
+Scripts that act on the captain's authority check the words they are handed against this record, so a paraphrase or an added PR number refuses: `bin/fm-pr-merge.sh` and `bin/fm-merge-local.sh` for `--captain-instruction`, and `bin/fm-teardown.sh` for `--force`, which also requires the words to name the task.
+The [`bin/fm-captain-words.sh`](../bin/fm-captain-words.sh) header owns the line format, the producers, the match and window rules, and the approval-marker interface for guards that cannot ask the captain directly.
+
 ## Startup memory budget (config/startup-memory-budget)
 
 `config/startup-memory-budget` is the primary-authoritative per-home allowance for the startup prompt-memory surface: `data/captain.md`, `data/captain-shared.md`, and `data/learnings.md` together.

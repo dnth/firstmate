@@ -408,9 +408,41 @@ export function installSilentWakeTurns(omp: Pick<ExtensionAPI, "on">): void {
   });
 }
 
+// The captain's words record (owner: bin/fm-captain-words.sh): every user
+// message in this primary session goes to its recorder, which refuses
+// Firstmate's own operational inputs, so FIRSTMATE_OP injections, nudges, and
+// from-firstmate routing never count as the captain's words. The message's own
+// timestamp is kept, so a replayed message never looks newer than it was.
+// Recording runs before the model sees the message, so words the captain just
+// typed are on record by the time any script checks them; a failed record only
+// means those words cannot authorize anything.
+export function installCaptainWordsRecord(
+  omp: Pick<ExtensionAPI, "on">,
+  recorder: string,
+  env: NodeJS.ProcessEnv,
+): void {
+  omp.on("message_start", (event) => {
+    const message = event.message;
+    if (message.role !== "user") return;
+    const text = userMessageText(message.content);
+    if (!text.trim()) return;
+    const stamp = "timestamp" in message ? message.timestamp : undefined;
+    const args = ["record", "--channel", "terminal", "--author", "captain"];
+    if (typeof stamp === "number" && Number.isFinite(stamp) && stamp > 0) {
+      args.push("--at-epoch", String(Math.floor(stamp / 1000)));
+    }
+    spawnSync(recorder, args, { input: text, stdio: ["pipe", "ignore", "ignore"], timeout: 5000, env });
+  });
+}
+
 export default function (omp: ExtensionAPI) {
   if (!primaryIntegrationApplies()) return;
   publishNativeProcessIdentity();
+  installCaptainWordsRecord(omp, `${fmRoot}/bin/fm-captain-words.sh`, {
+    ...process.env,
+    FM_HOME: fmHome,
+    FM_ROOT_OVERRIDE: fmRoot,
+  });
   // Attempt-private native error evidence for the secondmate launch ack. Read
   // only fresh message_end events, never errors replayed from a resumed pane.
   const launchErrorFile = process.env.FM_OMP_LAUNCH_ERROR;

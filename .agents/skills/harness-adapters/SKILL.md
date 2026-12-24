@@ -555,7 +555,7 @@ That degraded path never selects a process by its task token, so a token-bearing
 When lsof is unavailable teardown still reaps the tmux pane process group first, for the legacy fallback and for a token-proven task alike, and a process that is already defunct counts as terminated rather than as a survivor.
 The descendant closure is token-proven Hermes only; every other harness keeps the worktree cwd selection unchanged.
 Tmux recovery attributes the foreground Hermes process by the recorded executable in its argv or, for v0.23.1's launcher chain that leaves no executable path in argv, by the task's own `chat --tui --in <worktree>` arguments, while Herdr requires a registered live agent rather than upgrading a shell husk from the session sidecar.
-A spawn that finds `state/<id>.hermes-session` present but carrying no usable resumable id refuses instead of launching a fresh session against that stale sidecar, because the lifecycle bridge would then never acknowledge a turn; remove the sidecar or run `fm-teardown.sh <id> --force` and respawn.
+A spawn that finds `state/<id>.hermes-session` present but carrying no usable resumable id refuses instead of launching a fresh session against that stale sidecar, because the lifecycle bridge would then never acknowledge a turn; remove the sidecar or run `fm-teardown.sh <id> --force --captain-instruction "<the captain's words naming <id>>"` and respawn.
 `fm-crew-state` remains harness-generic: the Hermes hook's semantic busy/idle record drives its pane-state gate, then an idle worker falls through to the existing status-log or no-mistakes run reconciliation.
 
 ## agy (CREWMATE/SCOUT ONLY; VERIFIED 2026-12-02, Antigravity CLI 1.5.21)

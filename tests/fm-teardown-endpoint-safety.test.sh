@@ -57,7 +57,7 @@ run_case() {  # <case> <id>
   local dir=$1 id=$2
   FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" \
   FM_RUNTIME_LOG="$dir/runtime.log" PATH="$dir/fakebin:$PATH" \
-    "$TEARDOWN" "$id" --force
+    "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$id"
 }
 
 assert_refused_without_mutation() {  # <case> <id> <description>
@@ -273,7 +273,7 @@ SH
   set +e
   env -u TMUX -u TMUX_PANE FM_TEST_TMUX_SOCKET="$socket_id" \
     FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_RUNTIME_LOG="$dir/runtime.log" \
-    PATH="$dir/fakebin:$PATH" "$TEARDOWN" invalid --force \
+    PATH="$dir/fakebin:$PATH" "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" invalid \
     > "$dir/invalid.out" 2> "$dir/invalid.err"
   rc=$?
   set -e
@@ -309,7 +309,7 @@ SH
     "kind=scout" "mode=no-mistakes"
   env -u TMUX -u TMUX_PANE FM_TEST_TMUX_SOCKET="$socket_id" \
     FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_RUNTIME_LOG="$dir/runtime.log" \
-    PATH="$dir/fakebin:$PATH" "$TEARDOWN" "$target_id" --force \
+    PATH="$dir/fakebin:$PATH" "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$target_id" \
     > "$dir/valid.out" 2> "$dir/valid.err" \
     || fail "isolated valid endpoint teardown failed: $(cat "$dir/valid.err")"
   isolated_tmux_window_exists "$dir" "$socket" "$session" "$target" \
@@ -622,7 +622,7 @@ test_remote_seeded_home_returns_its_uncontested_slot() {
     || fail "remote-seeded teardown did not return its own pool slot: $(cat "$dir/runtime.log")"
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
     printf '# remote-seeded Treehouse teardown command\n'
-    printf '$ FM_HOME=%s bin/fm-teardown.sh %s --force\n' "$dir/home" "$id"
+    printf '$ FM_HOME=%s bin/fm-teardown.sh %s --force --captain-instruction "discard %s"\n' "$dir/home" "$id" "$id"
     printf 'stdout:\n'; cat "$dir/stdout"
     printf 'stderr:\n'; cat "$dir/stderr"
     printf 'exit=%s\nruntime calls:\n' "$rc"; cat "$dir/runtime.log"
@@ -669,7 +669,7 @@ test_remote_seeded_home_still_refuses_a_slot_its_child_holds() {
     "remote-layout refusal should name the task holding the slot"
   if [ "${FM_TEST_EVIDENCE:-0}" = 1 ]; then
     printf '# remote-seeded cross-home collision command\n'
-    printf '$ FM_HOME=%s bin/fm-teardown.sh %s --force\n' "$dir/home" "$id"
+    printf '$ FM_HOME=%s bin/fm-teardown.sh %s --force --captain-instruction "discard %s"\n' "$dir/home" "$id" "$id"
     printf 'stderr:\n'; cat "$dir/stderr"
     printf 'exit=%s\nruntime calls=%s\n' "$rc" \
       "$([ -s "$dir/runtime.log" ] && cat "$dir/runtime.log" || printf none)"

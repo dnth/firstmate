@@ -145,10 +145,19 @@
 # leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
-# Usage: fm-teardown.sh <task-id> [--force | --close-window | --close-window-idle]
+# Usage: fm-teardown.sh <task-id> [--force --captain-instruction <words>
+#                                  | --close-window | --close-window-idle]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks, and discards secondmate child work for kind=secondmate. Only use it
-#   when the captain has explicitly said to discard the work.
+#   when the captain has explicitly said to discard the work. It requires
+#   --captain-instruction carrying the captain's exact words, and refuses
+#   before touching anything unless bin/fm-captain-words.sh finds them inside
+#   one captain message recorded within the last 24 hours and the words name
+#   this task id (or its recorded pr= as PR N, #N, pull/N, or merge N).
+#   A remote secondmate's retirement forwards the words to the remote home's
+#   own teardown through bin/fm-remote-secondmate-control.sh, which sets
+#   FM_CAPTAIN_WORDS_VERIFIED_UPSTREAM=1 because the record it was checked
+#   against lives in this home, not there; nothing else sets it.
 #   --close-window runs every ordinary safety gate, closes this task's endpoint
 #   with the same locked backend close, reaps its stopped processes, and stops
 #   there: the worktree, branch, task record, and backlog row are all kept, so
@@ -315,7 +324,16 @@ if [ "$#" -lt 1 ] || ! fm_task_id_path_safe "$1"; then
 fi
 ID=$1
 FORCE=${2:-}
-[ "$#" -le 2 ] || { echo "error: fm-teardown.sh takes at most one flag" >&2; exit 2; }
+FORCE_WORDS=
+if [ "$FORCE" = --force ]; then
+  if [ "$#" -ne 4 ] || [ "$3" != --captain-instruction ] || [ -z "${4//[[:space:]]/}" ]; then
+    echo "error: --force discards work and needs the captain's own words: fm-teardown.sh $ID --force --captain-instruction \"<the captain's exact words, naming $ID>\"" >&2
+    exit 2
+  fi
+  FORCE_WORDS=$4
+else
+  [ "$#" -le 2 ] || { echo "error: fm-teardown.sh takes at most one flag" >&2; exit 2; }
+fi
 CLOSE_WINDOW_ONLY=0
 CLOSE_WINDOW_IDLE=0
 case "$FORCE" in
@@ -340,6 +358,18 @@ TEARDOWN_ACTOR=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
 if [ "$FORCE" = --force ] && [ "$TEARDOWN_ACTOR" = branch ]; then
   echo "error: forced teardown refused - the supervision branch cannot discard work" >&2
   exit "$FM_LEASE_REFUSE_EXIT"
+fi
+if [ "$FORCE" = --force ] && [ "${FM_CAPTAIN_WORDS_VERIFIED_UPSTREAM:-}" != 1 ]; then
+  # shellcheck source=bin/fm-captain-words.sh
+  . "$SCRIPT_DIR/fm-captain-words.sh"
+  FORCE_PR=
+  if [ -f "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    FORCE_PR=$(sed -n 's#^pr=.*/\([0-9][0-9]*\)$#\1#p' "$STATE/$ID.meta" | tail -1)
+  fi
+  if ! fm_captain_words_check "$DATA" "$FORCE_WORDS" 86400 "$ID" "$FORCE_PR" 24h >/dev/null; then
+    echo "REFUSED: forced teardown of $ID discards work, so it needs the captain's own recorded words naming $ID; nothing was touched" >&2
+    exit 1
+  fi
 fi
 DESCENDANT_LOCK_PATHS=()
 TREEHOUSE_PROJECT_LOCK=
@@ -567,7 +597,8 @@ remote_secondmate_teardown() {
   }
   "$FM_ROOT/bin/fm-guard.sh" || true
   if [ "$FORCE" = --force ]; then
-    if out=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh retire "$ID" --force < /dev/null 2>&1); then rc=0; else rc=$?; fi
+    if out=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh retire "$ID" --force \
+      --captain-instruction "$FORCE_WORDS" < /dev/null 2>&1); then rc=0; else rc=$?; fi
   else
     if out=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh retire "$ID" < /dev/null 2>&1); then rc=0; else rc=$?; fi
   fi

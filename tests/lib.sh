@@ -274,6 +274,23 @@ fm_write_secondmate_meta() {
     "projects=$projects"
 }
 
+# --- captain's words record -------------------------------------------------
+#
+# bin/fm-captain-words.sh owns the record every --captain-instruction is
+# checked against. fm_test_captain_said <data-dir> <words> files <words> in a
+# fixture data dir through the real recorder, as if the captain had just typed
+# them in the terminal.
+fm_test_captain_said() {
+  printf '%s' "$2" | FM_DATA_OVERRIDE="$1" "$ROOT/bin/fm-captain-words.sh" record \
+    --channel terminal --author captain >/dev/null
+}
+
+# A suite that only needs a forced teardown to run calls this wrapper in place
+# of bin/fm-teardown.sh: it files "discard <id>" in the teardown's own data dir
+# and passes those words (header: tests/fm-teardown-force.sh).
+# shellcheck disable=SC2034  # Consumed by sourcing test files, not here.
+FM_TEST_FORCE_TEARDOWN="$ROOT/tests/fm-teardown-force.sh"
+
 # --- PR review-manifest fixtures -------------------------------------------
 #
 # bin/fm-review-manifest.sh owns the review manifest and PR body contract, and
