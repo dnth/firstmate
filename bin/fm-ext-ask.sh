@@ -33,14 +33,16 @@
 # The post text keeps the question, optional explanation, numbered option
 # lines, and reply cue as separate sections for safe chunking and settlement.
 # The numbered option lines follow button order, and a recommended option shows
-# "⭐ " in both. --recommended marks the option just before it (at most one);
-# --confirm asks for a second click on the option just before it. Options whose
-# label matches FM_EXT_DECISION_CONFIRM_PATTERN in bin/fm-ext-lib.sh as a whole
-# word unless negated (delete, money, credentials, and other irreversible
-# destruction) get the confirmation click automatically. A merge, a deploy, or
-# another reversible production change takes one click instead: that click,
-# like the same author's clear typed reply, is the captain's word for that one
-# decision, so never pass --confirm for reversible work.
+# "⭐ " in both. --recommended marks the option just before it (at most one).
+# The confirmation click comes only from the one-way-door rule that
+# bin/fm-ext-lib.sh owns: an option whose label names a deletion, money,
+# credentials, or other irreversible destruction gets it automatically, and no
+# other option can have it. A merge, a deploy, a tag, a release, or another
+# reversible production change takes one click: that click, like the same
+# author's clear typed reply, is the captain's word for that one decision.
+# --confirm after an option that is not a one-way door is refused before any
+# hold, naming the label, and nothing is posted; after a one-way door it
+# changes nothing.
 # --mode is required and has no default: it chooses how a chosen option closes
 # the call, as in bin/fm-captain-hold.sh answers. done closes a question;
 # release lifts the hold so held work proceeds. A held build task that has not
@@ -244,6 +246,7 @@ if [ "$FREE_TEXT" = 0 ]; then
 $(jq -r '.[].label' <<<"$OPTIONS_JSON")
 EOF
 fi
+confirm_refusal=$(fm_ext_decision_confirm_refusal "$OPTIONS_JSON") || die "$confirm_refusal"
 
 # The captain's two standing answers to every call, appended after the caller's
 # own options so a stale or not-now decision can leave the live surface without

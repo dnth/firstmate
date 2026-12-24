@@ -1336,7 +1336,7 @@ PY
     || fail "the recommended label fallback lost its display label or original question: $out"
   open_key "$home" confirm-rec
   payload=$(emit_decision "$home" 2 '{"key":"key:'"$TASK"':confirm-rec","options":[
-    {"label":"Merge it","confirm":true,"recommended":true},{"label":"Hold"}]}')
+    {"label":"Delete it","confirm":true,"recommended":true},{"label":"Hold"}]}')
   out=$(plugin_py "$home" "$payload" <<'PY'
 import json, sys
 import decisions
@@ -1348,14 +1348,14 @@ PY
     >/dev/null || fail "confirm-plus-recommended renders green and other options keep their styles: $out"
   deliver "$home" 700000000000000031
   out=$(click "$home" "fmd:key:$TASK:confirm-rec:1" "$CAPTAIN" 880000000000000101 700000000000000031)
-  assert_contains "$out" '{"text": "Confirm: ⭐ Merge it?", "confirm": "fmc:700000000000000031:1"}' \
+  assert_contains "$out" '{"text": "Confirm: ⭐ Delete it?", "confirm": "fmc:700000000000000031:1"}' \
     "a confirm-plus-recommended option must still ask for a confirmation click"
   out=$(FM_EXT_NOW_OVERRIDE=1791720000 click "$home" "fmc:700000000000000031:1" "$CAPTAIN" 880000000000000102 700000000000000031)
-  assert_contains "$out" "Sent: ⭐ Merge it." "the confirmed recommended click was not sent"
+  assert_contains "$out" "Sent: ⭐ Delete it." "the confirmed recommended click was not sent"
   record=$(button_request "$home" option)
   [ "$(record_as_firstmate "$home" "$record")" = open ] || fail "Firstmate found the recommended decision no longer open"
   out=$(FM_EXT_NOW_OVERRIDE=1791720000 reconcile "$home" True)
-  printf '%s' "$out" | jq -e --arg expected "✅ ⭐ Merge it chosen by Dana <t:1791720000:f>" \
+  printf '%s' "$out" | jq -e --arg expected "✅ ⭐ Delete it chosen by Dana <t:1791720000:f>" \
     '.content | startswith("**" + $expected + "**\n\nWhich way")' >/dev/null \
     || fail "the recorded answer label or original question was lost: $out"
   open_key "$home" pre-starred

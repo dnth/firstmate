@@ -1486,8 +1486,8 @@ An option that deletes, moves money, touches credentials, or is otherwise irreve
 The first click answers with an ephemeral `Confirm: <label>?` and a Confirm button, and nothing is sent until that button is clicked; the request then carries the prompt, and Firstmate's record quotes it.
 A Confirm click edits that confirmation message in place, and once the post is sent or settled its Confirm button goes off with the post's own button treatment: green with a `✓` for the option the post shows as chosen, otherwise grey.
 A Confirm the gateway cannot edit in time, for example after a restart or a failed Discord edit, stays clickable until clicked; that click files nothing, shows the already-decided notice, and redraws it disabled.
-The [emit header](../bin/fm-ext-emit.sh) owns the explicit and label-based rules that require confirmation.
-One click on any other option - a merge, a production deploy, a restart, or another reversible production change - is that author's word for that one decision, exactly as the same author's typed reply naming the option is, so it is sent and recorded with no confirmation step.
+The confirmation comes only from the option's label: the one-way-door rule in [`bin/fm-ext-lib.sh`](../bin/fm-ext-lib.sh) decides it, and the ask and emit scripts refuse a requested confirmation on any other label before anything is held or posted.
+One click on any other option - a merge, a production deploy, a tag, a release, a restart, or another reversible production change - is that author's word for that one decision, exactly as the same author's typed reply naming the option is, so it is sent and recorded with no confirmation step.
 An optional recommended choice renders green with a star-prefixed label; the [emit header](../bin/fm-ext-emit.sh) owns the recommendation field, limit, and stored label format so the recorded answer quotes what the button showed.
 A recommended option that also needs confirmation still needs its second click.
 A click from a standing-rule author is that author's explicit word for that one decision only, never standing authority, and merge authority stays where `AGENTS.md` puts it.
