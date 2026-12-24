@@ -796,6 +796,10 @@ export default function (omp: ExtensionAPI) {
     if (python.code === 2) {
       return { block: true, reason: python.stderr.trim() || "denied by the python-runner seatbelt" };
     }
+    const shellGuard = await runChecker("fm-shell-guard-pretool-check.sh", "--command", command);
+    if (shellGuard.code === 2) {
+      return { block: true, reason: shellGuard.stderr.trim() || "denied by the shell-guard seatbelt" };
+    }
     const watcher = await runChecker("fm-arm-pretool-check.sh", "--command", command);
     if (watcher.code === 2) {
       return { block: true, reason: watcher.stderr.trim() || "denied by the watcher-arm seatbelt" };

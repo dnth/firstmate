@@ -504,6 +504,11 @@ SH
 case "${2:-}" in python3*|pip*|virtualenv*) printf 'python denied\n' >&2; exit 2 ;; esac
 exit 0
 SH
+  cat > "$fixture/bin/fm-shell-guard-pretool-check.sh" <<'SH'
+#!/usr/bin/env bash
+case "${2:-}" in *'projects/web fetch'*) printf 'shell guard denied\n' >&2; exit 2 ;; esac
+exit 0
+SH
   cat > "$fixture/bin/fm-arm-pretool-check.sh" <<'SH'
 #!/usr/bin/env bash
 case "${2:-}" in *fm-watch-arm.sh*) printf 'watcher arm denied\n' >&2; exit 2 ;; esac
@@ -695,6 +700,10 @@ if (directory?.block !== true || !directory.reason.includes("directory denied"))
 const python = await handlers.get("tool_call")({ type: "tool_call", toolName: "bash", input: { command: "python3 script.py" } });
 if (python?.block !== true || !python.reason.includes("python denied")) {
   throw new Error("OMP bare python command was not blocked");
+}
+const projectWrite = await handlers.get("tool_call")({ type: "tool_call", toolName: "bash", input: { command: "git -C projects/web fetch" } });
+if (projectWrite?.block !== true || !projectWrite.reason.includes("shell guard denied")) {
+  throw new Error("OMP project git write was not blocked");
 }
 const foregroundArm = await handlers.get("tool_call")({ type: "tool_call", toolName: "bash", input: { command: "bin/fm-watch-arm.sh" } });
 if (foregroundArm?.block !== true || !foregroundArm.reason.includes("watcher arm denied")) {

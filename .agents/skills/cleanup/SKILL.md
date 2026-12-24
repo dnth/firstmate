@@ -16,6 +16,8 @@ It removes nothing on its own, never forces, and runs only when the captain asks
 
 - Report first, always: no removal happens before the captain has seen the full report.
 - Remove only what the captain names, exactly as named; a category-level approval is not a name.
+- The shell guard refuses `rm -rf` outside scratch and every Docker prune unless the captain's recorded words name the exact items ([docs/shell-guard.md](../../../docs/shell-guard.md)).
+  For any item a report suggests removing that way, record the exact paths or ids with `bin/fm-delete-authority.sh offer --item <item>` and show the captain that offer's number; its header owns the words that approve it, and a Discord button's whole label must be those words.
 - Never pass `--force` to `bin/fm-teardown.sh`, never use an unguarded removal path, and never bypass or work around a refusal; a task scratch directory under `/tmp` and a damaged or orphaned pooled slot are the items with no guarded removal owner, so each is removed only with `rm -rf` on the exact path the captain names.
 - A `remove` suggestion for a working copy requires a verified read-only inventory of that copy taken in this pass: uncommitted files and commits not on the backing repo's default ref.
 - A dirty or unpushed pooled slot is removable only when the captain names its exact path, and then only through `bin/fm-treehouse-sweep.sh --apply-slot <path> --captain-approved`.
@@ -147,7 +149,7 @@ Buckets and their owning commands:
 
 - Docker - report the whole `docker system df` line first, then these as separate rows, each with Docker's own reclaimable figure:
   - unused build cache - tool cache; `docker builder prune` removes only dangling build cache; use `docker builder prune --all` only when the captain approves the whole unused build cache; removal costs rebuild time on the next build.
-  - dangling images - unowned build leftovers, belonging to no recorded task; `docker image prune`; removal costs only rebuilding them.
+  - dangling images - unowned build leftovers, belonging to no recorded task; `docker image prune`, offered with every dangling image id; removal costs only rebuilding them.
   - named images no container uses - task-owned when the name matches a finished task and tool-owned otherwise; resolve each candidate tag to its immutable image ID and compare those IDs against every container's image, because several tags can share one ID and a tag can look unused while a stopped container still references that image; exclude images belonging to work that is still running; remove one with `docker image rm <image>` only after the captain names that image or that exact list, say when removing one alias of a shared ID only untags it and reclaims nothing, and count the cost as a rebuild or re-pull.
   - unused volumes - task-owned only when a finished task's own record proves it, and `not ready` otherwise; `docker volume ls -f dangling=true` and `docker system df -v` give the names and sizes; a volume holds whatever state the stack wrote, so removal is data loss; remove one with `docker volume rm <name>` only after the captain names that name.
 - `uv` cache - `du -sh "$(uv cache dir)"`; tool cache; `uv cache prune` drops unreachable objects and `uv cache clean` empties the cache; removal costs re-downloading wheels and interpreters.

@@ -56,6 +56,9 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
 | `fm-subagent-pretool-check.sh` | Primary-home delegation-shape PreToolUse guard (docs/subagent-guard.md) |
+| `fm-shell-guard-pretool-check.sh` | Stable PreToolUse transport for the shell guard: filtered drains, project git writes, unnamed deletions, printed secrets (docs/shell-guard.md) |
+| `fm-shell-guard-policy.mjs` | Semantic owner of the shell guard PreToolUse policy (docs/shell-guard.md) |
+| `fm-delete-authority.sh` | Record a numbered cleanup offer, and check that the captain's recorded words name each exact item before it is deleted |
 | `fm-supervision-instructions.sh` | Render the session-start primary-harness supervision block or the one-line repair instruction |
 | `fm-home-seed.sh`        | Transactionally provision a local secondmate home and maintain `data/secondmates.md` |
 | `fm-remote-home-seed.sh` | Register and provision a whole secondmate home on an SSH-reachable host              |
