@@ -14,7 +14,10 @@
 # Every number named that way is checked. A label that names no number
 # ("Merge it") cannot be checked and is not refused.
 #
-# Which repository, first match wins:
+# Which repository. A label that names its repository ("owner/name#107" or a
+# github.com/owner/name/pull/107 URL) is read from that repository and nothing
+# else; one that is not a valid <owner>/<name> refuses. For a plain number,
+# first match wins:
 #   1. --repo <owner>/<name>, or --repo <project> for a project cloned in this
 #      home, whose origin remote names the GitHub repository; a --repo that
 #      resolves to none is refused rather than skipped;
@@ -41,23 +44,29 @@ _FM_EXT_MERGE_OFFER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/nul
 # shellcheck source=bin/fm-pr-checks-lib.sh
 . "$_FM_EXT_MERGE_OFFER_DIR/fm-pr-checks-lib.sh"
 
-# fm_ext_merge_offer_prs <options-json-array>: print each pull request number
-# the labels offer to merge, one per line. Returns 1 when unreadable.
+# fm_ext_merge_offer_prs <options-json-array>: print each pull request the
+# labels offer to merge, one per line: "<number>", or "<number><tab><owner/name>"
+# when the label names its repository. Returns 1 when unreadable.
 fm_ext_merge_offer_prs() {
   jq -r --arg negation "$FM_EXT_DECISION_CONFIRM_NEGATION_PATTERN" '
     def number: "#?[0-9]+\\b(?![.][0-9])";
     def more: "(?:\\s*(?:,\\s*and\\b|,|and\\b|&|\\+|/)\\s*" + number + ")*";
+    def name: "([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)";
+    def numbers: scan("[0-9]+") | tonumber | select(. > 0);
     [ .[].label as $lbl
       | first($lbl
           | match("\\b(?:auto-?)?merg(?:e|es|ing)\\b"; "gi") as $m
           | select($lbl[0:$m.offset] | test($negation; "i") | not)
-          | $lbl[$m.offset + $m.length:])
-      | (match("^\\s*" + number + "(?!\\s+(?:PRs?|pull requests?|commits?|branch(?:es)?|files?|docs?)\\b)" + more; "gi"),
-         match("^\\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+\\b"; "g"),
-         match("(?:\\b(?:PRs?|pull requests?)\\s*|/pull/)" + number + more; "gi"))
-      | .string | sub("^\\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#"; "#")
-      | scan("[0-9]+") | tonumber | select(. > 0) ]
-    | unique | .[]
+          | $lbl[$m.offset + $m.length:]) as $tail
+      | ($tail | match("^\\s*" + number + "(?!\\s+(?:PRs?|pull requests?|commits?|branch(?:es)?|files?|docs?)\\b)" + more; "gi")
+           | {repo: null, n: (.string | numbers)}),
+        ($tail | match("\\b(?:PRs?|pull requests?)\\s*" + number + more; "gi")
+           | {repo: null, n: (.string | numbers)}),
+        ($tail | match("^\\s*" + name + "#[0-9]+\\b(?![.][0-9])" + more; "g")
+           | {repo: .captures[0].string, n: (.string | sub("^[^#]*#"; "") | numbers)}),
+        ($tail | match("(?:github[.]com/" + name + ")?/pull/" + number + more; "gi")
+           | {repo: .captures[0].string, n: (.string | sub("^.*/pull/"; "") | numbers)}) ]
+    | unique | .[] | "\(.n)" + (if .repo then "\t\(.repo)" else "" end)
   ' <<<"$1" 2>/dev/null
 }
 
@@ -186,7 +195,7 @@ _fm_ext_merge_offer_judge() {  # <number> <owner/name>
 # FM_EXT_MERGE_OFFER_REFUSAL. Both are globals, so never call it in a subshell.
 fm_ext_merge_offer_check() {
   local options=$1 flag=$2 task=$3 slug=$4 override_set=$5 override=$6
-  local prs number repo problems=''
+  local prs number named target repo='' plain='' problems=''
   FM_EXT_MERGE_OFFER_REFUSAL=
   FM_EXT_MERGE_OFFER_WARNINGS=
   if ! prs=$(fm_ext_merge_offer_prs "$options"); then
@@ -205,18 +214,27 @@ fm_ext_merge_offer_check() {
     return
   fi
   [ -n "$prs" ] || return 0
-  if ! repo=$(fm_ext_merge_offer_repo "$flag" "$task" "$slug"); then
+  while IFS=$'\t' read -r number named; do
+    if [ -z "$named" ]; then
+      plain="${plain:+$plain, }$number"
+    elif ! _fm_ext_merge_offer_full_name "$named" >/dev/null; then
+      FM_EXT_MERGE_OFFER_REFUSAL="'$named#$number' does not name a GitHub <owner>/<name>, so PR $number cannot be checked before it is offered; name it as <owner>/<name>#$number"
+      return 1
+    fi
+  done <<<"$prs"
+  if [ -n "$plain" ] && ! repo=$(fm_ext_merge_offer_repo "$flag" "$task" "$slug"); then
     if [ -n "$flag" ]; then
-      FM_EXT_MERGE_OFFER_REFUSAL="--repo '$flag' is neither <owner>/<name> nor a project cloned in this home with a GitHub origin, so PR ${prs//$'\n'/, } cannot be checked before it is offered; pass --repo <owner>/<name>"
+      FM_EXT_MERGE_OFFER_REFUSAL="--repo '$flag' is neither <owner>/<name> nor a project cloned in this home with a GitHub origin, so PR $plain cannot be checked before it is offered; pass --repo <owner>/<name>"
     else
-      FM_EXT_MERGE_OFFER_REFUSAL="could not tell which repository PR ${prs//$'\n'/, } belongs to, so its checks cannot be read before it is offered; pass --repo <owner>/<name> or --repo <project>"
+      FM_EXT_MERGE_OFFER_REFUSAL="could not tell which repository PR $plain belongs to, so its checks cannot be read before it is offered; pass --repo <owner>/<name> or --repo <project>"
     fi
     return 1
   fi
-  while IFS= read -r number; do
-    _fm_ext_merge_offer_judge "$number" "$repo"
+  while IFS=$'\t' read -r number named; do
+    target=${named:-$repo}
+    _fm_ext_merge_offer_judge "$number" "$target"
     [ -z "$_FM_EXT_MERGE_OFFER_PROBLEMS" ] \
-      || problems="${problems:+$problems; }PR $number ($repo): $_FM_EXT_MERGE_OFFER_PROBLEMS"
+      || problems="${problems:+$problems; }PR $number ($target): $_FM_EXT_MERGE_OFFER_PROBLEMS"
   done <<<"$prs"
   [ -n "$problems" ] || return 0
   FM_EXT_MERGE_OFFER_REFUSAL="only a green pull request may be offered for merge - $problems; ask again once it is green, drop the merge option, or pass --merge-offer-override \"<reason>\" to post it anyway and log why"

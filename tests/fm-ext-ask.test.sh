@@ -997,14 +997,25 @@ LIST
 
   # Only the pull requests the label offers are read, not a "#N" it mentions.
   : > "$home/gh.log"
-  ask_merge mention-call --repo octo/widget --option "Merge PR 5 after #12 lands" --option "Merge octo/widget#388" \
-    --no-standard-options
+  ask_merge mention-call --repo octo/widget --option "Merge PR 5 after #12 lands" --option "Merge other/repo#388 and 389" \
+    --option "Merge https://github.com/third/app2/pull/77" --no-standard-options
   [ "$rc" -eq 0 ] || fail "ask refused labels naming green pull requests: $out"
   assert_grep "pr checks 5 --repo octo/widget" "$home/gh.log" "the offered PR 5 was not read"
-  assert_grep "pr checks 388 --repo octo/widget" "$home/gh.log" "the repository-qualified PR 388 was not read"
-  if grep -q "pr checks 12 " "$home/gh.log"; then
-    fail "a '#12' mentioned after the offered PR was read as a merge offer"
+  assert_grep "pr checks 388 --repo other/repo" "$home/gh.log" "PR 388 was not read from the repository its label names"
+  assert_grep "pr checks 389 --repo other/repo" "$home/gh.log" "PR 389 was not read from the repository its label names"
+  assert_grep "pr checks 77 --repo third/app2" "$home/gh.log" "PR 77 was not read from the repository its URL names"
+  if grep -qE "pr checks (12|2) |pr checks (388|389|77) --repo octo/widget" "$home/gh.log"; then
+    fail "a mentioned number was read, or a named PR was read from --repo: $(cat "$home/gh.log")"
   fi
+
+  # A label that names its repository needs no other source of one.
+  : > "$home/gh.log"
+  generation=$((generation + 1))
+  out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation "$generation" \
+    --task named-call --title "Merge call" --reason "needs a call" --mode "done" \
+    --text-file "$home/body.txt" --option "Merge other/repo#388" --recommended --option "Hold" 2>&1) \
+    || fail "ask refused a label that names its own repository: $out"
+  assert_grep "pr checks 388 --repo other/repo" "$home/gh.log" "the named repository was not read"
 
   # --repo also takes a project cloned here; no known repository is refused.
   mkdir -p "$home/projects/widget-app"
