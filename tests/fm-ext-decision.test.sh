@@ -1202,6 +1202,17 @@ test_13_published_requests_retry_the_original_identity() {
     [ "$record" = "$original" ] || fail "retry changed the original choice or audit"
     [ -f "$home/state/ext-context/$(jq -r '.slug' <<<"$record").offered.json" ] || fail "retry did not offer the original request"
     [ "$(resolved_lines "$home" pick)" = 0 ] || fail "retry recorded an answer itself"
+    if [ "$choice" = option ]; then
+      jq -se --arg request "$request" --arg captain "$CAPTAIN" '
+        map(select(.channel == "discord-button")) | length == 1
+        and .[0].text == "South" and .[0].request_id == $request and .[0].author == $captain' \
+        "$home/data/captain-words.jsonl" >/dev/null \
+        || fail "a published click whose notification failed did not record its label exactly once: $(cat "$home/data/captain-words.jsonl" 2>&1)"
+    else
+      [ ! -f "$home/data/captain-words.jsonl" ] \
+        || jq -se 'map(select(.channel == "discord-button")) | length == 0' "$home/data/captain-words.jsonl" >/dev/null \
+        || fail "a Discuss click recorded words as a button answer"
+    fi
   done
   pass "13 option and Discuss retries preserve published request identity and payload after notification failure"
 }
