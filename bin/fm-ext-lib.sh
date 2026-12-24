@@ -569,10 +569,14 @@ fm_ext_text_choice_shaped() {
   printf '%s\n' "$text" | grep -qiE -e "$FM_EXT_CHOICE_CUE_RE"
 }
 
-# Option labels naming a deletion, money, credentials, or another irreversible
-# destruction always need a second confirmation click, whatever the emitter
-# declared. Merges, deploys, releases, and other reversible production changes
-# are deliberately absent: one click, or the same author's clear typed reply, is
+# The one-way-door rule for decision buttons, stated once here: an option label
+# naming a deletion, money, credentials, or another irreversible destruction is
+# a one-way door and always needs a second confirmation click, and no other
+# label may have one. The click comes only from the label: an emitter's
+# explicit confirm on a label that is not a one-way door is refused
+# (fm_ext_decision_confirm_refusal), and on a one-way door it changes nothing.
+# Merges, deploys, tags, releases, and other reversible production changes are
+# deliberately absent: one click, or the same author's clear typed reply, is
 # the captain's word for that one decision, and docs/configuration.md's
 # decision-buttons contract owns that policy.
 # Matching is case-insensitive and whole-word: \b boundaries are shared by
@@ -596,6 +600,34 @@ FM_EXT_DECISION_CONFIRM_PATTERN='\b((delet|remov|wip|purg|eras|overwrit|revok|ro
 # cannot hide a separate unnegated one.
 # shellcheck disable=SC2034 # Read by the sourcing emit script.
 FM_EXT_DECISION_CONFIRM_NEGATION_PATTERN='(^|[^[:alnum:]_])(don'\''t|do not|never|no|keep)[[:space:]]+$'
+# jq definition of the rule above: a label piped to
+# fm_one_way_door($pattern; $negation), given the two patterns, is true when it
+# is a one-way door.
+# shellcheck disable=SC2016 # jq variables, expanded by jq.
+FM_EXT_DECISION_ONE_WAY_DOOR_JQ='def fm_one_way_door($pattern; $negation):
+  . as $lbl
+  | [$lbl | match($pattern; "gi") as $m
+      | ([$lbl[0:$m.offset] | match($negation; "i")] | first) as $n
+      | ($n == null)
+        or (($n.captures[1].string | ascii_downcase) == "keep"
+            and ($m.string | test("ing\\b"; "i")))] | any;'
+
+# fm_ext_decision_confirm_refusal <options-json-array>: prints the refusal and
+# returns 1 when an option declares confirm on a label that is not a one-way
+# door; returns 0 when none does and 2 when the options cannot be read. Every
+# path that builds decision buttons calls this before holding or posting.
+fm_ext_decision_confirm_refusal() {
+  local label
+  label=$(jq -r --arg pattern "$FM_EXT_DECISION_CONFIRM_PATTERN" \
+    --arg negation "$FM_EXT_DECISION_CONFIRM_NEGATION_PATTERN" \
+    "$FM_EXT_DECISION_ONE_WAY_DOOR_JQ"'
+    first(.[] | select((.confirm // false) == true
+      and (.label | fm_one_way_door($pattern; $negation) | not)) | .label) // empty
+  ' <<<"$1" 2>/dev/null) || { printf 'could not read the decision options\n'; return 2; }
+  [ -n "$label" ] || return 0
+  printf '%s\n' "option '$label' may not ask for a confirmation click: only a one-way door - a label naming a deletion, money, credentials, a force-push, or other irreversible destruction (FM_EXT_DECISION_CONFIRM_PATTERN in bin/fm-ext-lib.sh) - gets one, and it gets it automatically; a merge, deploy, tag, release, or other reversible change takes one click, so drop the confirmation"
+  return 1
+}
 
 _fm_ext_decision_part_valid() {
   case "$1" in

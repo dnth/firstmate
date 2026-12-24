@@ -83,12 +83,12 @@
 # The key must name a decision that is open right now (a held captain
 # call, or a worker's open keyed status decision). For a decision with options,
 # the key must fit Discord's 100-byte custom_id as fmd:<key>:d, the Discuss
-# button ID. An option needs a confirmation
-# click when it declares confirm, and always when its label matches
-# FM_EXT_DECISION_CONFIRM_PATTERN in bin/fm-ext-lib.sh as a whole word unless
-# the label immediately negates it - the deletion, money, credential, and
-# irreversible-destruction labels. A merge, a deploy, or another reversible
-# production label takes one click. The post text and labels
+# button ID. An option needs a confirmation click exactly when its label is a
+# one-way door under the rule bin/fm-ext-lib.sh owns (the deletion, money,
+# credential, and irreversible-destruction labels); a merge, a deploy, a tag, a
+# release, or another reversible production label takes one click. A declared
+# "confirm": true on any other label is refused before anything is posted
+# (fm_ext_decision_confirm_refusal). The post text and labels
 # are refused when they name the key or its task id, because only the button
 # custom_ids may carry the key. The payload's decision field also carries
 # the mode, numbered options, post text cut to its first 1000 characters,
@@ -389,6 +389,8 @@ if [ -n "$DECISION_FILE" ]; then
     && jq -e '[.options[] | select(.recommended // false)] | length > 0' "$DECISION_FILE" >/dev/null 2>&1; then
     die "--no-recommendation cannot accompany a decision that marks a recommended option"
   fi
+  confirm_refusal=$(fm_ext_decision_confirm_refusal "$(jq -c '.options' "$DECISION_FILE")") \
+    || die "$confirm_refusal"
   DECISION_KEY=$(jq -r '.key' "$DECISION_FILE")
   DECISION_MODE=$(jq -r '.mode // "done"' "$DECISION_FILE")
   DECISION_OPTIONS=$(jq '.options | length' "$DECISION_FILE")
@@ -437,27 +439,22 @@ if [ -n "$DECISION_FILE" ]; then
       || die "could not build default decision sections" 1
   fi
   DECISION_JSON=$(jq -c \
+    "$FM_EXT_DECISION_ONE_WAY_DOOR_JQ"'
+    {key, mode: $mode, occurrence: $occurrence, sections: $sections,
+     options: [.options | to_entries[] | ({"id": (.key + 1),
+       "label": (if (.value.recommended // false) and ((.value.label | startswith("⭐")) | not) then ("⭐ " + .value.label) else .value.label end),
+       "confirm": (.value.label | fm_one_way_door($pattern; $negation))}
+       + if (.value.recommended // false) then {recommended: true} else {} end)],
+     text: (if ($text | length) > $text_max
+            then ($text | .[0:$text_max]) + "…" else $text end)}' \
     --arg pattern "$FM_EXT_DECISION_CONFIRM_PATTERN" \
     --arg negation "$FM_EXT_DECISION_CONFIRM_NEGATION_PATTERN" \
     --arg mode "$DECISION_MODE" \
     --arg occurrence "$DECISION_OCCURRENCE" \
     --arg text "$TEXT" \
     --argjson text_max "$FM_EXT_DECISION_TEXT_MAX" \
-    --argjson sections "$DECISION_SECTIONS" '
-    {key, mode: $mode, occurrence: $occurrence, sections: $sections,
-     options: [.options | to_entries[] | ({"id": (.key + 1),
-       "label": (if (.value.recommended // false) and ((.value.label | startswith("⭐")) | not) then ("⭐ " + .value.label) else .value.label end),
-       "confirm": ((.value.confirm // false) or (
-         .value.label as $lbl
-         | ([$lbl | match($pattern; "gi") as $m
-             | ([$lbl[0:$m.offset] | match($negation; "i")] | first) as $n
-             | ($n == null)
-               or (($n.captures[1].string | ascii_downcase) == "keep"
-                   and ($m.string | test("ing\\b"; "i")))] | any)))}
-       + if (.value.recommended // false) then {recommended: true} else {} end)],
-     text: (if ($text | length) > $text_max
-            then ($text | .[0:$text_max]) + "…" else $text end)}
-  ' "$DECISION_FILE") || die "could not build the decision payload" 1
+    --argjson sections "$DECISION_SECTIONS" \
+    "$DECISION_FILE") || die "could not build the decision payload" 1
 fi
 
 # Media is staged last, after every other refusal, so a refused emit stages

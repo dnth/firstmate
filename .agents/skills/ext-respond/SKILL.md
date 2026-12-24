@@ -75,10 +75,11 @@ Emit refuses a `needs-you` answer, followup, or final without a `--decision-file
   A worker's own open keyed decision (`key:<task-id>:<slug>`) is the one case outside it: post that with `bin/fm-ext-emit.sh --decision-file` directly, per the emit header.
 - Write the text without the numbered options; the script numbers them.
   Give short, concrete, public-safe labels such as "Merge" or "Hold" through `--option`.
-- Add `--recommended` after your recommended option and `--confirm` after any option that deletes, moves money, touches credentials, or is otherwise irreversible destruction, such as a force-push; those labels get the confirmation automatically.
+- Add `--recommended` after your recommended option.
+  Never add `--confirm`: an option that deletes, moves money, touches credentials, or is otherwise irreversible destruction, such as a force-push, gets the confirmation click automatically from its label, and the script refuses `--confirm` on any other label.
 - The ask appends the standard `Save and defer` and `Abandon` options after yours; never repeat them, and pass `--no-standard-options` only when the post genuinely needs all five button slots for its own options, because a caller's options plus that pair must fit one row.
   A click on either takes the same keyed-answer path as any other option, and the hold intake maps it to the deferral or abandonment mechanics owned by [the hold lifecycle](../../../docs/captain-hold-lifecycle.md#standing-answers-defer-and-abandon).
-- One click on any other option, such as a merge, a production deploy, or a restart, decides it: never add `--confirm` for reversible work, because the click is the captain's word for that one decision on its own.
+- One click on any other option, such as a merge, a production deploy, a tag, a release, or a restart, decides it, because the click is the captain's word for that one decision on its own.
 - Always pass `--mode`; it has no default.
   `release` lifts the hold so held work proceeds, including a queued build that has not spawned yet; `done` closes a question.
 - Never write the key or its task id into the text or a label; the script and emit both refuse it.

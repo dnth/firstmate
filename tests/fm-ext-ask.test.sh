@@ -86,7 +86,7 @@ test_1_ask_holds_and_posts_buttons_in_text_order() {
     --task "$TASK" --title "Pick the route" --repo sample --reason "route pending" --mode "done" \
     --text-file "$home/body.txt" --explanation-file "$home/explanation.txt" \
     --option "North" --recommended --option "South" --option "Merge it" \
-    --option "Hold" --confirm --no-standard-options) || fail "fm-ext-ask refused a valid choice"
+    --option "Hold" --no-standard-options) || fail "fm-ext-ask refused a valid choice"
   [ -n "$slug" ] || fail "fm-ext-ask printed no slug"
 
   show=$(cd "$home" && PATH="$home/fakebin:$BASE_PATH" tasks-axi show "$TASK" --full)
@@ -99,7 +99,7 @@ test_1_ask_holds_and_posts_buttons_in_text_order() {
     and .decision.key == $key and .decision.mode == "done"
     and ([.decision.options[] | .id] == [1,2,3,4])
     and ([.decision.options[] | .label] == ["⭐ North","South","Merge it","Hold"])
-    and ([.decision.options[] | .confirm] == [false,false,false,true])
+    and ([.decision.options[] | .confirm] == [false,false,false,false])
     and .decision.options[0].recommended == true
     and .decision.sections == {
       "question":"The fix can go two ways.",
@@ -767,6 +767,77 @@ test_14_standard_defer_and_abandon_options() {
 }
 
 
+# --- 15. the confirmation click comes only from the one-way-door rule ---
+#
+# The captain's rule: a merge, deploy, tag, or release button takes one click.
+# Asking for a confirmation on any label that is not a one-way door is refused
+# by ask before any hold and by emit for a direct decision file, so nothing is
+# posted; a one-way door still confirms, asked for or not.
+
+test_15_confirm_comes_only_from_one_way_doors() {
+  local home=$TMP_ROOT/c15 out rc payload generation=0 label
+  command -v tasks-axi >/dev/null 2>&1 || { echo "skip: 15 needs tasks-axi for the captain-call board"; return 0; }
+  BASE_PATH="$(dirname "$(command -v tasks-axi)"):$BASE_PATH"
+  setup_home "$home"
+  cp "$ROOT/.tasks.toml" "$home/.tasks.toml"
+  mkdir -p "$home/data"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  ln -sf "$(command -v tasks-axi)" "$home/fakebin/tasks-axi"
+  fm_fake_exit0 "$home/fakebin" treehouse no-mistakes gh gh-axi
+  printf 'Pick one.' > "$home/body.txt"
+
+  for label in "Merge PR 177" "Deploy to production" "Tag v1.2.0" "Release 2.0" "Hold"; do
+    generation=$((generation + 1))
+    out=$(home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation "$generation" \
+      --task reversible-call --title "Reversible call" --repo sample --reason "needs a call" --mode "done" \
+      --text-file "$home/body.txt" --option "$label" --recommended --confirm --option "Wait" 2>&1)
+    rc=$?
+    [ "$rc" -ne 0 ] || fail "ask accepted --confirm on '$label'"
+    assert_contains "$out" "option '$label' may not ask for a confirmation click" \
+      "the refusal for '$label' did not name the label"
+    assert_contains "$out" "only a one-way door" "the refusal for '$label' did not name the rule"
+  done
+  if home_env "$home" "$ROOT/bin/fm-captain-hold.sh" open reversible-call >/dev/null 2>&1; then
+    fail "a refused --confirm left a captain hold behind"
+  fi
+  [ -z "$(ls -A "$home/state/ext-outbox" 2>/dev/null)" ] || fail "a refused --confirm posted something"
+
+  home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 10 \
+    --task one-way-call --title "One-way call" --repo sample --reason "needs a call" --mode "done" \
+    --text-file "$home/body.txt" --option "Delete exactly these 14" --confirm \
+    --option "Merge PR 177" --recommended --option "Merge and delete the old backups" --confirm >/dev/null \
+    || fail "ask refused --confirm on a one-way door, including one that also names a merge"
+  payload=$(payload_of "$home" answer 10)
+  jq -e '[.decision.options[] | .confirm] == [true,false,true,false,false]' "$payload" >/dev/null \
+    || fail "one-way doors must confirm, asked for or not, and nothing else may: $(jq -c .decision.options "$payload")"
+  home_env "$home" "$ASK" --request-id "$RID" --kind answer --generation 11 \
+    --task one-way-auto --title "One-way auto" --repo sample --reason "needs a call" --mode "done" \
+    --text-file "$home/body.txt" --option "Deploy and drop the volume" --recommended --option "Hold" >/dev/null \
+    || fail "ask refused a mixed deploy-and-destroy label"
+  jq -e '[.decision.options[] | .confirm] == [true,false,false,false]' "$(payload_of "$home" answer 11)" >/dev/null \
+    || fail "a label that names a deploy and a one-way door must confirm automatically"
+
+  # A direct decision file is held to the same rule.
+  fm_write_meta "$home/state/$TASK.meta" "window=sess:fm-$TASK" "kind=ship"
+  printf 'needs-decision [key=route]: pick a route\n' >> "$home/state/$TASK.status"
+  jq -n --arg key "key:$TASK:route" \
+    '{key:$key, options:[{label:"Merge PR 177", confirm:true}, {label:"Hold"}]}' > "$home/decision.json"
+  emit_text "$home" 12 'Choose the action.' --decision-file "$home/decision.json"
+  [ "$RC" -ne 0 ] || fail "emit accepted a declared confirm on a merge label"
+  assert_contains "$OUT" "option 'Merge PR 177' may not ask for a confirmation click" \
+    "the emit refusal did not name the label"
+  [ -z "$(ls "$home"/state/ext-outbox/*.answer.12.json 2>/dev/null)" ] \
+    || fail "a refused decision file was posted"
+  jq -n --arg key "key:$TASK:route" \
+    '{key:$key, options:[{label:"Delete old dumps", confirm:true},
+      {label:"Deploy and drop the volume", confirm:true}, {label:"Hold"}]}' > "$home/decision.json"
+  emit_text "$home" 13 'Choose the action.' --decision-file "$home/decision.json"
+  [ "$RC" -eq 0 ] || fail "emit refused a declared confirm on a one-way door: $OUT"
+  jq -e '[.decision.options[] | .confirm] == [true,true,false]' "$(payload_of "$home" answer 13)" >/dev/null \
+    || fail "a declared confirm on a one-way door, mixed or not, must still confirm"
+  pass "15 the confirmation click comes only from one-way doors; merge, deploy, tag, and release refuse it"
+}
+
 test_1_ask_holds_and_posts_buttons_in_text_order
 test_2_mode_is_required_and_pre_hold_refusals
 test_3_emit_refuses_a_choice_without_buttons
@@ -782,3 +853,4 @@ test_12_force_push_flags_require_confirmation
 test_12b_confirm_keywords_match_whole_words_and_skip_negation
 test_13_free_text_asks_a_question_without_buttons
 test_14_standard_defer_and_abandon_options
+test_15_confirm_comes_only_from_one_way_doors
