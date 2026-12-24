@@ -412,7 +412,9 @@ jobs:
 
   macos-stock-bash:
     name: Stock macOS Bash snapshot compatibility
-    runs-on: macos-latest
+    # Intel, not macos-latest: the arm64 macOS pool is short of machines and GitHub
+    # cancels the job unrun after about 15 minutes in the queue.
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
