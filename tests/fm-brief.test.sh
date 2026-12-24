@@ -296,7 +296,7 @@ ROWS
 
 # The registry is the captain's standing posture, not this task's answer: the
 # scaffold must follow the explicit flag even when the project is registered
-# with a different mode, and must not consult the registry at all.
+# with a different mode, and must not consult the registered posture at all.
 test_ship_mode_is_explicit_not_registry() {
   local home brief
   home="$TMP_ROOT/explicit-over-registry-home"
@@ -1290,6 +1290,57 @@ release	1200	escalate-only	2026-12-11 captain: \"no supported abort, let it fini
   pass "fm-brief.sh: --budget scaffolds parseable live-ops budgets and refuses one with no stop action"
 }
 
+# Registry switches are enforced partly through the brief: a
+# draft-until-merge-word project's worker must be told to open and keep a draft
+# (the default contract tells it to mark the PR ready), and a no-deploys
+# project's ship and scout briefs must say deploys are the captain's, while
+# --budget is refused for it. A project without switches keeps the default
+# contract; the pre-preamble fixtures pin its bytes for an unregistered one.
+# shellcheck disable=SC2016  # the backticks are literal brief text
+test_registry_switches_shape_briefs() {
+  local home brief out status
+  home="$TMP_ROOT/switch-home"
+  mkdir -p "$home/data" "$home/state"
+  cat > "$home/data/projects.md" <<'EOF'
+- kcc-chatbot [no-mistakes-prod-only +draft-until-merge-word +no-deploys] - fixture (added 2026-01-01)
+- plain-proj [direct-PR] - fixture (added 2026-01-01)
+EOF
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-switch-dpr projects/kcc-chatbot --mode direct-PR >/dev/null 2>&1 \
+    || fail "direct-PR scaffold for a switched project failed"
+  brief="$home/data/brief-switch-dpr/brief.md"
+  assert_grep 'open a draft PR with `gh-axi pr create --draft`' "$brief" "direct-PR: the brief did not ask for a draft PR"
+  assert_grep 'convert it back with `gh-axi pr ready <number> --undo`' "$brief" "direct-PR: the brief did not keep the PR a draft"
+  assert_grep 'Never mark it ready yourself' "$brief" "direct-PR: the brief did not forbid marking the PR ready"
+  assert_no_grep 'that is ready for review, not a draft' "$brief" "direct-PR: the brief still asks for a ready PR"
+  assert_no_grep 'If you deliberately keep the PR a draft' "$brief" "direct-PR: the brief still treats a draft as a wait"
+  assert_grep 'registered `no-deploys`: deploys are the captain'"'"'s' "$brief" "direct-PR: the brief lacks the no-deploys rule"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-switch-nm kcc-chatbot --mode no-mistakes >/dev/null 2>&1 \
+    || fail "no-mistakes scaffold for a switched project failed"
+  brief="$home/data/brief-switch-nm/brief.md"
+  assert_grep 'if it is not a draft, convert it to one with `gh-axi pr ready <number> --undo`' "$brief" \
+    "no-mistakes: the brief did not keep the PR a draft after CI"
+  assert_no_grep 'if it is a draft, mark it ready' "$brief" "no-mistakes: the brief still marks the PR ready"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-switch-scout kcc-chatbot --scout >/dev/null 2>&1 \
+    || fail "scout scaffold for a switched project failed"
+  assert_grep 'registered `no-deploys`' "$home/data/brief-switch-scout/brief.md" "scout: the brief lacks the no-deploys rule"
+
+  status=0
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-switch-live kcc-chatbot --mode direct-PR \
+    --budget 'release 20m stop-signal TERM' 2>&1) || status=$?
+  [ "$status" -ne 0 ] || fail "a live-ops budget for a no-deploys project was scaffolded"
+  assert_contains "$out" "registered no-deploys" "the --budget refusal did not name the switch"
+  assert_absent "$home/data/brief-switch-live/brief.md" "a refused live-ops scaffold left a brief behind"
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-switch-plain plain-proj --mode direct-PR >/dev/null 2>&1 \
+    || fail "direct-PR scaffold for an unswitched project failed"
+  brief="$home/data/brief-switch-plain/brief.md"
+  assert_grep 'that is ready for review, not a draft' "$brief" "plain: an unswitched project lost the ready-PR contract"
+  assert_no_grep '# Project rules' "$brief" "plain: an unswitched project got project rules"
+  pass "fm-brief.sh: registry switches keep PRs draft, state no-deploys, and refuse live-ops budgets"
+}
+
 # The captain's worker-relevant standing preferences live in the active home's
 # private, gitignored config/brief-preamble.md. Every ship and scout scaffold
 # carries them verbatim, once, under one labeled section appended after the task
@@ -1545,3 +1596,4 @@ test_concurrent_ship_scaffold_has_one_owner
 test_ship_scaffold_rejects_destination_swap_and_retries_cleanly
 test_screen_change_criteria_are_declared_and_markable
 test_live_ops_budget_scaffold_and_refusal
+test_registry_switches_shape_briefs

@@ -9,7 +9,7 @@
 # Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--herdr-lab] [--orchestrate] [--screen-change] [--budget '<step> <duration> <stop>']...
 #        fm-brief.sh <task-id> <repo-name> --scout [--herdr-lab] [--budget '<step> <duration> <stop>']...
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
-#        fm-brief.sh --render-ship-delivery <task-id> <no-mistakes|direct-PR|local-only>
+#        fm-brief.sh --render-ship-delivery <task-id> <no-mistakes|direct-PR|local-only> [<project>]
 #        fm-brief.sh --mark-screen-change <task-id>
 #   --budget marks a ship or scout task as live-ops: it is repeatable, takes one
 #   step budget in the format bin/fm-budget.sh owns (everything after its
@@ -58,7 +58,7 @@
 # bin/fm-config-inherit-lib.sh.
 # For ship tasks, --mode is REQUIRED and shapes the definition of done. Firstmate
 # resolves it per task at intake (AGENTS.md section 7); data/projects.md holds the
-# captain's standing posture as context, and this script never reads it:
+# captain's standing posture as context, and this script never reads that posture:
 #   no-mistakes  implement -> /no-mistakes pipeline -> PR -> configured merge authority
 #   direct-PR    implement -> push + open PR via gh-axi (no pipeline) -> configured merge authority
 #   local-only   implement on branch, stop and report "ready in branch" (no push/PR);
@@ -102,6 +102,17 @@
 # Ship briefs begin with a worktree-isolation assertion before the branch step.
 # --mode is refused on scout and secondmate scaffolds: a scout's deliverable is a
 # report rather than a merge, and a charter is not a delivery contract.
+# This script does read the project's registry switches (bin/fm-project-mode.sh
+# owns their syntax), keyed by the basename of the repo argument, or of the
+# optional <project> given to --render-ship-delivery:
+#   draft-until-merge-word  direct-PR and no-mistakes definitions of done tell
+#                           the worker to open the PR as a draft and keep it a
+#                           draft, instead of marking it ready.
+#   no-deploys              ship and scout briefs carry a "# Project rules"
+#                           section saying deploys are the captain's, and
+#                           --budget is refused through bin/fm-budget.sh
+#                           project-check.
+# A project with neither switch gets exactly the scaffold it got before.
 # There is no --yolo flag here. The worker never owns merge decisions, so yolo is
 # a spawn-time and firstmate-side input only (AGENTS.md section 7).
 # Every scaffold's status protocol distinguishes the configured
@@ -173,8 +184,29 @@ Call a claim `ran` or `cited` only when the evidence is named next to it; otherw
 EOF
 CONFIDENCE_SECTION=${CONFIDENCE_SECTION%$'\n'}
 
+# Whether <project> carries registry switch <switch> in the registry under
+# <data-dir>; bin/fm-project-mode.sh owns the syntax.
+project_switch_on() {  # <data-dir> <switch> <project-name|project-path>
+  [ -n "$3" ] || return 1
+  FM_DATA_OVERRIDE="$1" "$SCRIPT_DIR/fm-project-mode.sh" --has "$2" "$3"
+}
+
+# The no-deploys rule, one owner for its brief text: ship briefs carry it in
+# their delivery block, so a promoted scout gets it too, and scout briefs carry
+# it before their setup. Ends with a blank line.
+no_deploys_section() {
+  cat <<'EOF'
+# Project rules
+This project is registered `no-deploys`: deploys are the captain's.
+Do not deploy, release, roll out, or promote this project to any environment, and do not run its deploy or release scripts; firstmate's live-ops wrapper refuses every budgeted step for it.
+If the task looks like it needs a deploy, append `needs-decision:` naming that deploy and stop.
+
+EOF
+}
+
 render_ship_delivery() {
-  local task_id=$1 delivery_mode operational_home data_dir artifact_dir
+  local task_id=$1 delivery_mode operational_home data_dir artifact_dir project=${3:-}
+  local draft=0 dpr_open dpr_readback dpr_paused nm_readback nm_paused draft_rule
   delivery_mode=$2
   operational_home=$(resolve_directory_input FM_HOME "${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}") || return 1
   if [ -n "${FM_DATA_OVERRIDE:-}" ]; then
@@ -187,6 +219,27 @@ render_ship_delivery() {
     no-mistakes|direct-PR|local-only) ;;
     *) echo "error: delivery renderer requires no-mistakes, direct-PR, or local-only" >&2; return 1 ;;
   esac
+  if [ "$delivery_mode" != local-only ] && project_switch_on "$data_dir" draft-until-merge-word "$project"; then
+    draft=1
+  fi
+  if [ "$draft" -eq 1 ]; then
+    draft_rule="Never mark it ready yourself: PR registration accepts the draft, and firstmate marks it ready only after the captain's merge approval, just before merging."
+    dpr_open="When it is implemented and committed, push your branch and open a draft PR with \`gh-axi pr create --draft\`: this project is registered \`draft-until-merge-word\`, so its PRs stay draft until the captain's merge word."
+    dpr_readback="Before you report done, read the PR back with \`gh-axi pr view <number> --fields isDraft\`; if it is not a draft, convert it back with \`gh-axi pr ready <number> --undo\`. $draft_rule"
+    dpr_paused=
+    nm_readback="After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back with \`gh-axi pr view <number> --fields isDraft\`; if it is not a draft, convert it to one with \`gh-axi pr ready <number> --undo\`: this project is registered \`draft-until-merge-word\`, so its PRs stay draft until the captain's merge word. $draft_rule"
+    nm_paused=
+  else
+    dpr_open="When it is implemented and committed, push your branch and open a PR with \`gh-axi\` that is ready for review, not a draft."
+    dpr_readback="Before you report done, read the PR back with \`gh-axi pr view <number> --fields isDraft\`; if it is a draft, mark it ready with \`gh-axi pr ready <number>\`, because a draft cannot be merged and PR registration refuses one."
+    dpr_paused="
+If you deliberately keep the PR a draft, append \`paused: {why the draft is held}\` instead of done."
+    nm_readback="After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back with \`gh-axi pr view <number> --fields isDraft\`; if it is a draft, mark it ready with \`gh-axi pr ready <number>\`, because a draft cannot be merged and PR registration refuses one."
+    nm_paused=$dpr_paused
+  fi
+  if project_switch_on "$data_dir" no-deploys "$project"; then
+    no_deploys_section
+  fi
   cat <<EOF
 # Acceptance evidence
 Before reporting implementation complete, record at least one compact receipt for every acceptance criterion with \`$FM_ROOT/bin/fm-receipt.sh $task_id <criterion> <type> <summary> <result> --outcome <success|failure|negative|zero|skipped|empty|placeholder|weak|accepted-blocked> [options]\`.
@@ -217,11 +270,10 @@ Do not reply publicly to a review unless this brief authorizes public comments.
 Delivery contract: mode=direct-PR
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch and every declared acceptance criterion has a receipt.
-When it is implemented and committed, push your branch and open a PR with \`gh-axi\` that is ready for review, not a draft.
-Before you report done, read the PR back with \`gh-axi pr view <number> --fields isDraft\`; if it is a draft, mark it ready with \`gh-axi pr ready <number>\`, because a draft cannot be merged and PR registration refuses one.
+$dpr_open
+$dpr_readback
 Then append \`done: PR {url}\` to the status file and stop; Firstmate's canonical PR-ready helper registers the PR.
-That \`done:\` is accepted only when your latest commit is pushed to the PR branch; the check tests that exact commit, so push every fix before you report.
-If you deliberately keep the PR a draft, append \`paused: {why the draft is held}\` instead of done.
+That \`done:\` is accepted only when your latest commit is pushed to the PR branch; the check tests that exact commit, so push every fix before you report.$dpr_paused
 The \`done:\` line must carry the PR URL - it is the delivery artifact - and PR registration and teardown refuse a \`done:\` that names none.
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 EOF
@@ -273,10 +325,9 @@ Two firstmate-specific rules layer on top of that guidance:
   When the decision comes back, feed it to the gate with \`no-mistakes axi respond\` and let the pipeline apply it - do not route the question to "the user" or implement the fix yourself.
 - Avoid \`--yes\`: it would silently bypass firstmate's authority check and any required captain escalation.
 
-After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back with \`gh-axi pr view <number> --fields isDraft\`; if it is a draft, mark it ready with \`gh-axi pr ready <number>\`, because a draft cannot be merged and PR registration refuses one.
+$nm_readback
 Then append \`done: PR {url} checks green\` to the status file and stop. You are finished.
-That CI-ready \`done:\` names the head the run pushed, so commit nothing after the run.
-If you deliberately keep the PR a draft, append \`paused: {why the draft is held}\` instead of done.
+That CI-ready \`done:\` names the head the run pushed, so commit nothing after the run.$nm_paused
 The \`done:\` line must carry the PR URL - it is the delivery artifact - and PR registration and teardown refuse a \`done:\` that names none.
 EOF
       ;;
@@ -296,9 +347,9 @@ screen_change_criteria() {
 }
 
 if [ "${1:-}" = --render-ship-delivery ]; then
-  [ "$#" -eq 3 ] || { echo "error: --render-ship-delivery requires <task-id> <mode>" >&2; exit 1; }
+  [ "$#" -eq 3 ] || [ "$#" -eq 4 ] || { echo "error: --render-ship-delivery requires <task-id> <mode> [<project>]" >&2; exit 1; }
   case "$2" in ''|.|..|*[!A-Za-z0-9._-]*|[._-]*) echo "error: invalid task id: $2" >&2; exit 1 ;; esac
-  render_ship_delivery "$2" "$3"
+  render_ship_delivery "$2" "$3" "${4:-}"
   exit $?
 fi
 
@@ -410,6 +461,7 @@ if [ -n "$BUDGET_LINES" ]; then
     echo "error: --budget refused; see bin/fm-budget.sh --help for the Budget line format" >&2
     exit 1
   }
+  FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-budget.sh" project-check "${POS[1]:-}" || exit 1
 fi
 
 BRIEF="$DATA/$ID/brief.md"
@@ -704,13 +756,18 @@ EOF
 fi
 
 if [ "$KIND" = scout ]; then
+PROJECT_RULES_SECTION=
+if project_switch_on "$DATA" no-deploys "$REPO"; then
+  PROJECT_RULES_SECTION=$(no_deploys_section; printf x)
+  PROJECT_RULES_SECTION=${PROJECT_RULES_SECTION%x}
+fi
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.
 
 # Task
 {TASK}
 
-${BUDGET_SECTION}$HERDR_SECTION
+${PROJECT_RULES_SECTION}${BUDGET_SECTION}$HERDR_SECTION
 
 # Setup
 You are in a disposable git worktree of $REPO, at a detached HEAD on a clean default branch.
@@ -786,7 +843,7 @@ case "$MODE" in
     RULE1='1. Never push to the default branch. Never merge a PR.'
     ;;
 esac
-DOD=$(render_ship_delivery "$ID" "$MODE")
+DOD=$(render_ship_delivery "$ID" "$MODE" "$REPO")
 
 ORCHESTRATION_FRONTMATTER=""
 ORCHESTRATION_SECTION=""

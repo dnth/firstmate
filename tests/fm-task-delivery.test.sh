@@ -1101,8 +1101,90 @@ EOF
   pass "fm-project-mode: the conditional policy is accepted, mapped for mechanical callers, and readable raw"
 }
 
+# Registry switches share the bracket with the mode and +yolo. A switch must be
+# readable by --has (the query every enforcer uses) without disturbing the mode
+# and yolo the mechanical consumers read, a bracket of switches alone must not
+# read as a typo'd mode, and a typo'd switch must warn and count as absent.
+test_project_mode_parses_registry_switches() {
+  local home out err rc
+  home="$TMP_ROOT/project-switches/home"
+  mkdir -p "$home/data"
+  cat > "$home/data/projects.md" <<'EOF'
+- kcc-chatbot [no-mistakes-prod-only +draft-until-merge-word +no-deploys] - fixture (added 2026-01-01)
+- firstmate [+never-auto-merge] - fixture (added 2026-01-01)
+- yoloproj [direct-PR +yolo +never-auto-merge] - fixture (added 2026-01-01)
+- typoproj [direct-PR +no-deploy] - fixture (added 2026-01-01)
+- plainproj [direct-PR] - fixture (added 2026-01-01)
+EOF
+  has() { FM_HOME="$home" "$PROJECT_MODE" --has "$1" "$2" 2>/dev/null; }
+
+  has draft-until-merge-word kcc-chatbot || fail "+draft-until-merge-word was not parsed"
+  has no-deploys kcc-chatbot || fail "+no-deploys was not parsed beside another switch"
+  ! has never-auto-merge kcc-chatbot || fail "an absent switch read as present"
+  has draft-until-merge-word "$TMP_ROOT/elsewhere/projects/kcc-chatbot" \
+    || fail "a project path was not keyed by its basename"
+  out=$(FM_HOME="$home" "$PROJECT_MODE" kcc-chatbot 2>/dev/null)
+  [ "$out" = "no-mistakes off" ] || fail "switches disturbed the mapped posture (got '$out')"
+
+  has never-auto-merge firstmate || fail "a bracket of switches alone did not carry its switch"
+  out=$(FM_HOME="$home" "$PROJECT_MODE" firstmate 2>/dev/null)
+  err=$(FM_HOME="$home" "$PROJECT_MODE" firstmate 2>&1 >/dev/null)
+  [ "$out" = "no-mistakes off" ] || fail "a switch-only bracket did not keep the default mode (got '$out')"
+  [ -z "$err" ] || fail "a switch-only bracket warned: $err"
+
+  out=$(FM_HOME="$home" "$PROJECT_MODE" yoloproj 2>/dev/null)
+  [ "$out" = "direct-PR on" ] || fail "a switch beside +yolo dropped the mode or yolo (got '$out')"
+  has never-auto-merge yoloproj || fail "never-auto-merge beside +yolo was not parsed"
+
+  ! has no-deploys typoproj || fail "a typo'd switch counted as the real one"
+  err=$(FM_HOME="$home" "$PROJECT_MODE" typoproj 2>&1 >/dev/null)
+  assert_contains "$err" 'unknown registry switch "+no-deploy"' "a typo'd registry switch did not warn"
+
+  ! has no-deploys plainproj || fail "a project with no switches reported one"
+  ! has no-deploys never-registered || fail "an unregistered project reported a switch"
+  rc=0
+  FM_HOME="$home" "$PROJECT_MODE" --has no-deploy kcc-chatbot >/dev/null 2>&1 || rc=$?
+  expect_code 2 "$rc" "querying an unknown switch name"
+  pass "fm-project-mode: registry switches parse beside the mode and +yolo, by name or path, and typos warn"
+}
+
+# A promoted scout gets its delivery block from the same renderer as a fresh ship
+# brief, so the project's registry switches must reach it through the task's
+# recorded project=, or a draft-until-merge-word worker would be told to mark its
+# PR ready.
+# shellcheck disable=SC2016  # the backticks are literal brief text
+test_promote_carries_registry_switches() {
+  local home brief out status
+  home="$TMP_ROOT/promote-switches/home"
+  mkdir -p "$home/data/promote-sw" "$home/state"
+  printf '%s\n' '- kcc-chatbot [no-mistakes-prod-only +draft-until-merge-word +no-deploys] - fixture (added 2026-01-01)' \
+    > "$home/data/projects.md"
+  printf 'window=fm-promote-sw\nkind=scout\nworktree=/tmp/wt\nproject=%s\n' "$TMP_ROOT/promote-switches/projects/kcc-chatbot" \
+    > "$home/state/promote-sw.meta"
+  brief="$home/data/promote-sw/brief.md"
+  rm -rf "$home/data/promote-sw"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" promote-sw kcc-chatbot --scout 2>&1)
+  status=$?
+  expect_code 0 "$status" "scout scaffold for a switched project: $out"
+  [ "$(grep -c '^# Project rules$' "$brief")" -eq 1 ] \
+    || fail "the no-deploys scout scaffold should carry one Project rules section"
+  sed 's/{TASK}/Promoted switch fixture./' "$brief" > "$brief.tmp" && mv "$brief.tmp" "$brief"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$PROMOTE" promote-sw --mode direct-PR --yolo off --criterion 'AC1: Fixture works' 2>&1)
+  status=$?
+  expect_code 0 "$status" "promotion of a switched project: $out"
+  [ "$(grep -c '^# Project rules$' "$brief")" -eq 1 ] \
+    || fail "the promoted brief should carry exactly one Project rules section"
+  assert_grep 'gh-axi pr create --draft' "$brief" "the promoted brief did not keep the PR a draft"
+  assert_no_grep 'that is ready for review, not a draft' "$brief" "the promoted brief still asks for a ready PR"
+  assert_grep 'registered `no-deploys`' "$brief" "the promoted brief lost the no-deploys rule"
+  pass "fm-promote: a promoted brief carries the project's registry switches"
+}
+
 test_ship_spawn_requires_a_valid_delivery_contract
 test_promote_transaction_help
+test_project_mode_parses_registry_switches
+test_promote_carries_registry_switches
 test_spawn_refuses_unresolved_brief_placeholders
 test_scout_spawn_refuses_unresolved_task_placeholder
 test_secondmate_spawn_refuses_unresolved_charter_placeholder

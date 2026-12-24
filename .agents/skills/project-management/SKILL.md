@@ -51,6 +51,7 @@ Registering a conditional policy is a one-time choice and never requires classif
 The optional `+yolo` posture changes merge authority only and does not change the delivery mode.
 Default it off for every project and every posture, and enable it only on the captain's explicit instruction.
 `AGENTS.md` section 7 owns the merge-authority contract.
+Add a restricting switch such as `+draft-until-merge-word`, `+no-deploys`, or `+never-auto-merge` only on the captain's explicit instruction; [`docs/configuration.md`](../../../docs/configuration.md#project-registry-switches-dataprojectsmd) lists what each one enforces.
 
 ## Add or clone an existing project
 
@@ -90,3 +91,4 @@ If any dependency or unlanded work exists, stop and report it before changing an
 Never issue a raw removal command from Firstmate.
 Once that preflight confirms none of the above and the captain's approval is concrete, AGENTS.md hard rule 1's captain-approved project operation exception authorizes firstmate to remove the clone directly and update its registry entry to match.
 When a clone has already been removed through an approved removal, or the registry is provably stale because no clone exists, remove its registry line so navigation matches reality.
+A line naming the home's own firstmate checkout directory has no clone under `projects/` by design, because it only carries registry switches for firstmate-repo tasks; it is never stale for that reason.

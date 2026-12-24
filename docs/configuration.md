@@ -327,6 +327,21 @@ It does not set `commands.test` to a complete `tests/*.test.sh` walk.
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the firstmate-specific local test policy and entry points.
 Portable shard evidence and coverage rules are in [fm-test-portable-shards.md](fm-test-portable-shards.md); [herdr-backend.md](herdr-backend.md#destructive-lab-safety) owns the real-Herdr lane's isolation boundary, and [runtime-backends.md](verification/runtime-backends.md#herdr) owns active evidence.
 
+## Project registry switches (data/projects.md)
+
+A project's line in the private `data/projects.md` registry may carry switches after its delivery posture, each written as `+<switch>` inside the brackets: `- kcc-chatbot [no-mistakes-prod-only +draft-until-merge-word +no-deploys] - <description>`.
+The [`bin/fm-project-mode.sh` header](../bin/fm-project-mode.sh) owns the line syntax, the switch list, and the `--has` query every consumer uses.
+Each switch only restricts, and each is enforced in code rather than by instruction:
+
+| Switch | Effect | Enforced by |
+|---|---|---|
+| `+draft-until-merge-word` | PRs stay draft until the captain's merge word: briefs tell the worker to open and keep a draft, PR registration accepts the draft, and the merge marks it ready only after the merge approval passes. | `bin/fm-brief.sh`, `bin/fm-pr-check.sh`, `bin/fm-pr-merge.sh` |
+| `+no-deploys` | Deploys are the captain's: ship and scout briefs say so, and the live-ops step wrapper refuses to scaffold or run any budgeted step for the project. | `bin/fm-brief.sh`, `bin/fm-budget.sh` |
+| `+never-auto-merge` | Standing merge authority does not apply: a task's `yolo=on` counts as off, so every merge needs an approval naming the PR or task. | `bin/fm-pr-merge.sh` |
+
+A switch is looked up by the basename of the project path a task records, so the home's own firstmate repo is registered under its checkout directory name.
+An unknown `+<switch>` warns rather than being ignored silently.
+
 ## Captain Preferences (data/captain.md / data/captain-shared.md)
 
 Domain-local preferences for one captain's fleet live locally in each home's `data/captain.md`; it is gitignored and printed in the session-start context digest after `data/projects.md` and optional `data/secondmates.md`.

@@ -404,6 +404,8 @@ tests/fm-watcher-lock.test.sh
 tests/fm-watch-arm.test.sh
 tests/fm-watch-recovery-loop.test.sh
 tests/fm-watch-triage.test.sh
+tests/fm-watch-triage-part2.test.sh
+tests/fm-watch-triage-part3.test.sh
 tests/fm-wake-drain-unread-status.test.sh
 tests/fm-wake-queue.test.sh
 tests/fm-wake-daemon-lifecycle-e2e.test.sh
