@@ -1161,12 +1161,20 @@ test_promote_carries_registry_switches() {
     > "$home/data/projects.md"
   printf 'window=fm-promote-sw\nkind=scout\nworktree=/tmp/wt\nproject=%s\n' "$TMP_ROOT/promote-switches/projects/kcc-chatbot" \
     > "$home/state/promote-sw.meta"
-  printf '# Task\nPromoted switch fixture.\n\n# Setup\nScout setup.\n' > "$home/data/promote-sw/brief.md"
+  brief="$home/data/promote-sw/brief.md"
+  rm -rf "$home/data/promote-sw"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" promote-sw kcc-chatbot --scout 2>&1)
+  status=$?
+  expect_code 0 "$status" "scout scaffold for a switched project: $out"
+  [ "$(grep -c '^# Project rules$' "$brief")" -eq 1 ] \
+    || fail "the no-deploys scout scaffold should carry one Project rules section"
+  sed 's/{TASK}/Promoted switch fixture./' "$brief" > "$brief.tmp" && mv "$brief.tmp" "$brief"
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$PROMOTE" promote-sw --mode direct-PR --yolo off --criterion 'AC1: Fixture works' 2>&1)
   status=$?
   expect_code 0 "$status" "promotion of a switched project: $out"
-  brief="$home/data/promote-sw/brief.md"
+  [ "$(grep -c '^# Project rules$' "$brief")" -eq 1 ] \
+    || fail "the promoted brief should carry exactly one Project rules section"
   assert_grep 'gh-axi pr create --draft' "$brief" "the promoted brief did not keep the PR a draft"
   assert_no_grep 'that is ready for review, not a draft' "$brief" "the promoted brief still asks for a ready PR"
   assert_grep 'registered `no-deploys`' "$brief" "the promoted brief lost the no-deploys rule"

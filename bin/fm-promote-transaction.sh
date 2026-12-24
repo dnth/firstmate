@@ -102,7 +102,11 @@ trap 'exit 1' HUP INT TERM
 
 SETUP_LINE=$(grep -n '^# Setup[[:space:]]*$' "$BRIEF" | tail -1 | cut -d: -f1 || true)
 [ -n "$SETUP_LINE" ] || { echo "error: scout brief is missing its scaffold setup boundary" >&2; exit 1; }
-head -n "$((SETUP_LINE - 1))" "$BRIEF" > "$BRIEF_TMP"
+head -n "$((SETUP_LINE - 1))" "$BRIEF" | awk '
+  /^# Project rules[[:space:]]*$/ { skip = 1; next }
+  skip && /^# / { skip = 0 }
+  !skip
+' > "$BRIEF_TMP"
 cp -p "$BRIEF" "$BRIEF_ORIGINAL"
 # The task's recorded project= keys its registry switches, so a promoted brief
 # gets the same draft and no-deploys text a fresh ship brief for it would.
