@@ -32,6 +32,8 @@ const REASONS = {
     "a recursive delete must name its literal paths: this target comes from a value, glob, or stdin the guard cannot resolve to exact items. Write each path out in the command.",
   "secret-print":
     "this would print a secrets file into the transcript. Source it inside the script that needs it, capture the value into a variable, or redirect it to a file; list data/secrets/ to see names only.",
+  "secret-search":
+    "this recursive search would print the home's .env or data/secrets/ files into the transcript. Search with rg, which skips hidden and ignored files by default, name only the folders you need, or add --exclude=.env and --exclude-dir=secrets.",
 };
 
 const SHELL_KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "time", "!"]);
@@ -46,6 +48,13 @@ const PRINTERS = new Set([
 // Printers whose first operand is a pattern or program, not a file.
 const PATTERN_FIRST = new Set(["grep", "egrep", "fgrep", "rg", "sed", "awk", "jq", "yq", "tr"]);
 const GREPS = new Set(["grep", "egrep", "fgrep", "rg"]);
+const GREP_VALUED_LONG = /^--(?:regexp|file|exclude|exclude-dir|exclude-from|include|directories|devices|max-count|after-context|before-context|context|label|binary-files|group-separator)$/;
+const RG_VALUED_LONG = /^--(?:regexp|file|glob|iglob|type|type-not|type-add|type-clear|max-count|max-depth|max-filesize|max-columns|after-context|before-context|context|replace|threads|encoding|engine|sort|sortr|path-separator|pre|pre-glob|color|colors|context-separator|ignore-file)$/;
+
+// Commands that run their arguments as a command the shared classifier does
+// not unwrap.
+const RUN_WRAPPERS = new Set(["nice", "ionice", "chrt", "taskset", "setsid", "stdbuf", "flock", "watch", "doas", "time", "unbuffer"]);
+const WRAPPED = new Set(["rm", "git", "docker", "find", "xargs", "fm-wake-drain.sh", "sh", "bash", "zsh", ...PRINTERS, ...RUN_WRAPPERS]);
 
 const GIT_READ_VERBS = new Set([
   "log", "show", "diff", "status", "rev-parse", "rev-list", "ls-files", "ls-tree", "ls-remote", "cat-file", "describe",
@@ -84,7 +93,8 @@ function real(path) {
 }
 
 // The physical spelling of a path whose tail may not exist. The last component
-// is never followed, because rm removes a symlink rather than its target.
+// is followed only on request, because rm removes a symlink rather than its
+// target unless the path ends in a slash.
 function physical(path, followLast) {
   const parts = path.split("/").filter((part) => part && part !== ".");
   let current = "/";
@@ -340,6 +350,37 @@ function argumentsOf(position) {
   return position.words.slice(position.index + 1);
 }
 
+// The command a run wrapper such as nice or flock starts, with any command
+// string it hands to a shell in runPayloads.
+function unwrap(position) {
+  let current = { ...position, runPayloads: [] };
+  while (RUN_WRAPPERS.has(commandName(current))) {
+    const name = commandName(current);
+    const args = argumentsOf(current);
+    if (name === "watch") {
+      let start = 0;
+      while (args[start]?.value.startsWith("-")) start += /^(?:-[nq]|--interval|--equexit)$/.test(args[start].value) ? 2 : 1;
+      const rest = args.slice(start);
+      if (rest.length > 0 && rest.every((word) => word.literal)) current.runPayloads.push(rest.map(({ value }) => value).join(" "));
+      break;
+    }
+    const found = args.findIndex(({ value }) => WRAPPED.has(basename(value)));
+    const option = name === "flock" ? args.findIndex(({ value }, index) => (found === -1 || index < found) && /^(?:-c|--command)$/.test(value)) : -1;
+    if (option !== -1) {
+      if (args[option + 1]?.literal) current.runPayloads.push(args[option + 1].value);
+      break;
+    }
+    if (found === -1) break;
+    const index = current.index + 1 + found;
+    current = { ...current, index, command: current.words[index] };
+  }
+  return current;
+}
+
+function positionOf(tokens) {
+  return unwrap(commandPosition(tokens));
+}
+
 function quietGrep(name, args) {
   if (!GREPS.has(name)) return false;
   const [quiet, valued] = name === "rg" ? ["qcl", "efmABCEgjMrtT"] : ["qclL", "efmABCdD"];
@@ -359,7 +400,7 @@ function outputOf(program, index, outer) {
   const file = redirections(program.nodes[index]).filter(({ fd, input }) => fd === 1 && !input).at(-1);
   if (file && !/^\/dev\/(?:stdout|stderr|tty)$/.test(file.target.value)) return { kind: "file" };
   if (!isPipe(program.separators[index])) return outer;
-  const next = commandPosition(program.nodes[index + 1] ?? []);
+  const next = positionOf(program.nodes[index + 1] ?? []);
   const rest = outputOf(program, index + 1, outer);
   const name = commandName(next);
   return { kind: "pipe", printed: PRINTERS.has(name) && !quietGrep(name, argumentsOf(next)) && reachesTerminal(rest) };
@@ -382,7 +423,7 @@ function checkDrain(program, index, position, output, report) {
   }
   for (const { target } of targets) {
     const readWhole = program.nodes.slice(index + 1).some((tokens, offset) => {
-      const later = commandPosition(tokens);
+      const later = positionOf(tokens);
       return commandName(later) === "cat"
         && argumentsOf(later).some((word) => word.value === target.value && word.subs.length === 0)
         && outputOf(program, index + 1 + offset, report.output).kind === "terminal";
@@ -489,10 +530,12 @@ function checkTargets(words, state, settings, report) {
       const fixed = glob ? raw.slice(0, raw.search(GLOB)) : raw;
       const climbs = glob && raw.slice(fixed.length).split("/").includes("..");
       const lexical = normalize(fixed).replace(/(.)\/+$/, "$1");
-      const scratch = !climbs && isScratch(settings, lexical) && isScratch(settings, physical(fixed, false));
+      const kept = physical(fixed, false);
+      const removed = !glob && /\/\.?$/.test(raw) ? physical(fixed, true) : kept;
+      const scratch = !climbs && isScratch(settings, lexical) && isScratch(settings, removed);
       if (scratch) continue;
       if (glob || /[\r\n\t]/.test(lexical)) report.deny("delete-unresolved");
-      else report.items.add(lexical);
+      else report.items.add(removed === kept ? lexical : removed);
     }
   }
 }
@@ -554,6 +597,72 @@ function checkSecret(tokens, position, output, state, settings, report) {
     const joined = word.next ? values.map((value) => value + word.next.value) : [];
     if ([...values, ...joined].some((value) => value && isSecret(settings, state.cwd, value))) report.deny("secret-print");
   }
+  checkSearch(name, args, state, settings, report);
+}
+
+function globMatches(glob, name) {
+  const pattern = glob.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  try {
+    return new RegExp(`^${pattern}$`).test(name);
+  } catch {
+    return false;
+  }
+}
+
+// A search tool's options as [name, value] pairs, and its file operands.
+function searchArguments(name, args) {
+  const [valued, long] = name === "rg" ? ["efmABCEgjMrtT", RG_VALUED_LONG] : ["efmABCdD", GREP_VALUED_LONG];
+  const options = [];
+  const operands = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index].value;
+    if (value === "--") {
+      operands.push(...args.slice(index + 1));
+      break;
+    }
+    if (/^--[^=]+=/.test(value)) options.push([value.slice(0, value.indexOf("=")), value.slice(value.indexOf("=") + 1)]);
+    else if (value.startsWith("--")) options.push([value, long.test(value) ? (args[++index]?.value ?? "") : ""]);
+    else if (/^-./.test(value)) {
+      for (let at = 1; at < value.length; at += 1) {
+        if (!valued.includes(value[at])) {
+          options.push([`-${value[at]}`, ""]);
+          continue;
+        }
+        options.push([`-${value[at]}`, at + 1 < value.length ? value.slice(at + 1) : (args[++index]?.value ?? "")]);
+        break;
+      }
+    } else operands.push(args[index]);
+  }
+  if (!options.some(([option]) => /^(?:-[ef]|--regexp|--file)$/.test(option))) operands.shift();
+  return { options, operands };
+}
+
+// A recursive search over a folder that holds the home's .env or data/secrets.
+function checkSearch(name, args, state, settings, report) {
+  if (!GREPS.has(name)) return;
+  const { options, operands } = searchArguments(name, args);
+  const given = (...names) => options.some(([option]) => names.includes(option));
+  let reaches;
+  if (name === "rg") {
+    const unrestricted = options.filter(([option]) => option === "-u").length;
+    const noIgnore = unrestricted >= 1 || given("--no-ignore");
+    reaches = { env: noIgnore && (unrestricted >= 2 || given("--hidden", "-.")), secrets: noIgnore };
+  } else {
+    const recursive = given("-r", "-R", "--recursive", "--dereference-recursive")
+      || options.some(([option, value]) => (option === "-d" || option === "--directories") && value === "recurse");
+    if (!recursive) return;
+    const excluded = (option, names) => options.some(([key, value]) => key === option && names.some((item) => globMatches(value, item)));
+    reaches = { env: !excluded("--exclude", [".env"]), secrets: !excluded("--exclude-dir", ["secrets", "data"]) };
+  }
+  const folders = operands.length > 0
+    ? operands.flatMap((word) => expand(word, state, settings) ?? [word.value])
+    : state.cwd === null ? [] : [state.cwd];
+  for (const value of folders) {
+    const raw = absolute(state.cwd ?? settings.home, value);
+    const paths = [normalize(raw).replace(/(.)\/+$/, "$1"), physical(raw, true)];
+    const holds = (target) => paths.some((path) => settings.homes.some((home) => inside(path, join(home, target))));
+    if ((reaches.env && holds(".env")) || (reaches.secrets && holds("data/secrets"))) report.deny("secret-search");
+  }
 }
 
 function changeDirectory(position, state, settings) {
@@ -573,7 +682,7 @@ function walk(source, state, settings, output, report, depth = 0) {
   const program = depth > 12 ? null : parse(source);
   if (program === null) return;
   program.nodes.forEach((tokens, index) => {
-    const position = commandPosition(tokens);
+    const position = positionOf(tokens);
     const forked = isPipe(program.separators[index]) || isPipe(program.separators[index - 1]) || program.separators[index] === "&";
     const local = forked ? copy(state) : state;
     const out = outputOf(program, index, output);
@@ -598,7 +707,7 @@ function walk(source, state, settings, output, report, depth = 0) {
     if (name === "read") argumentsOf(position).forEach(({ value }) => local.vars.set(value, null));
 
     const shell = shellInvocation(position);
-    const nested = [...position.wrapperPayloads, ...shellHeredocPayloads(tokens, position), ...shellHereStringPayloads(tokens, position)];
+    const nested = [...position.wrapperPayloads, ...position.runPayloads, ...shellHeredocPayloads(tokens, position), ...shellHereStringPayloads(tokens, position)];
     if (shell?.kind === "command" && shell.payload?.literal) nested.push(shell.payload.value);
     for (const payload of nested) walk(payload, copy(local), settings, out, report, depth + 1);
     const evaluated = evalPayload(position);

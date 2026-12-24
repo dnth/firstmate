@@ -36,6 +36,9 @@ mkdir -p "$PRIMARY/projects/web" "$PRIMARY/data/secrets" "$PRIMARY/data/task-a/s
 printf 'window=x\nworktree=%s\nkind=ship\n' "$WORKER" > "$PRIMARY/state/task-a.meta"
 ln -s "$PRIMARY/projects/web" "$TMP_ROOT/web-link"
 ln -s /srv "$TMP_ROOT/srv-link"
+WEB_TMP_LINK=$(mktemp -u /tmp/fm-shell-guard-web.XXXXXX)
+ln -s "$PRIMARY/projects/web" "$WEB_TMP_LINK"
+trap 'rm -f "$WEB_TMP_LINK"; fm_test_cleanup' EXIT
 
 expect() {  # allow|<code> <command>...
   local want=$1 command err rc
@@ -106,7 +109,9 @@ test_project_git_writes() {
     'x=$(git -C projects/web fetch 2>&1)' \
     '{ git -C projects/web fetch; }' \
     'f() { git -C projects/web fetch; }; f' \
-    'git -C projects/{web,api} fetch'
+    'git -C projects/{web,api} fetch' \
+    'cd projects/web && nice git push' \
+    "watch 'git -C projects/web fetch'"
   expect project-git-unresolved 'git -C "$SOMEWHERE" fetch' 'cd "$SOMEWHERE" && git fetch' \
     'git -C {projects/web,projects/api} fetch'
   expect allow \
@@ -130,6 +135,8 @@ test_project_git_writes() {
     'git fetch upstream' \
     '(cd projects/web && ls); git fetch' \
     'git commit -m "git -C projects/web fetch"' \
+    'nice git -C projects/web log' \
+    'git log --grep rm -r' \
     'echo git -C projects/web fetch'
   pass "git writes in projects and recorded copies are denied; reads, guarded scripts, and the home itself pass"
 }
@@ -162,7 +169,14 @@ test_unnamed_deletions() {
     'find -- /srv/cache -exec rm -rf {} +' \
     'cd projects/web && rm -rf {node_modules,dist}' \
     'rm -rf {a,b}' \
-    'rm -rf /srv/{a,b}'
+    'rm -rf /srv/{a,b}' \
+    "rm -rf $WEB_TMP_LINK/" \
+    "rm -rf $WEB_TMP_LINK/." \
+    'nice rm -rf /srv/x' \
+    'nice -n 10 rm -rf /srv/x' \
+    'stdbuf -oL rm -rf /srv/x' \
+    'flock /tmp/l rm -rf /srv/x' \
+    "flock /tmp/l -c 'rm -rf /srv/x'"
   expect delete-unresolved \
     'rm -rf {a,b}/x' \
     'rm -rf /tmp/{1..3}' \
@@ -174,6 +188,9 @@ test_unnamed_deletions() {
     'ls /srv | xargs rm -rf'
   expect allow \
     'rm -rf /tmp/build-x' \
+    "rm -rf $WEB_TMP_LINK" \
+    'nice rm -rf /tmp/x' \
+    'echo rm -rf /srv/x' \
     'rm -rf /tmp/build-*' \
     'rm -rf /tmp/{a,b}' \
     'cd /tmp && rm -rf build-x' \
@@ -233,7 +250,22 @@ test_printed_secrets() {
     'cat .env{,.local}' \
     'head {.env,x}' \
     'git status; cat {.e,x}nv' \
-    'cat data/{secrets/key,x}'
+    'cat data/{secrets/key,x}' \
+    'nice cat .env' \
+    'cat .env | nice grep TOKEN'
+  expect secret-search \
+    'grep -rn TOKEN .' \
+    'grep -r TOKEN data/' \
+    'grep -rn TOKEN' \
+    'cd data && grep -r TOKEN .' \
+    'grep -r --exclude=.env TOKEN .' \
+    'grep -R TOKEN ..' \
+    'grep -d recurse TOKEN .' \
+    'egrep --recursive TOKEN data' \
+    'rg -uu TOKEN .' \
+    'rg -u TOKEN data' \
+    'rg --hidden --no-ignore TOKEN .' \
+    'nice grep -rn TOKEN .'
   expect allow \
     '. ./.env' \
     'set -a; source data/secrets/api.env; set +a; ./deploy.sh' \
@@ -253,6 +285,19 @@ test_printed_secrets() {
     'ls data/secrets' \
     'cat .env.example' \
     'grep -rn ".env" docs' \
+    'grep -rln TOKEN .' \
+    'grep -rc TOKEN .' \
+    'grep -rn TOKEN bin docs' \
+    'grep -rn TOKEN projects/web /tmp/x' \
+    'grep -rn --exclude=.env --exclude-dir=secrets TOKEN .' \
+    "grep -rn --exclude='.env*' --exclude-dir=data TOKEN ." \
+    'grep -r --exclude-dir=secrets TOKEN data' \
+    'grep -rn TOKEN . > /tmp/hits' \
+    'x=$(grep -r TOKEN .)' \
+    'grep -n TOKEN README.md' \
+    'rg -n TOKEN .' \
+    'rg --hidden TOKEN .' \
+    'rg -u TOKEN bin' \
     'cat README.md' \
     'cat {README.md,AGENTS.md}' \
     'echo {a,b}'

@@ -31,13 +31,17 @@ It has no opt-in file and no environment setting that turns it off.
 | `unnamed-delete` | A recursive `rm` outside scratch, or a Docker `prune`, of items the captain has not named | The same command once the captain's words name every item |
 | `delete-unresolved` | A recursive `rm` outside scratch whose target is a glob, a brace range, a brace word that opens a path such as `{a,b}/x`, an unknown variable, or `xargs` input | Literal paths; comma-list braces such as `/srv/{a,b}` count as their expanded paths |
 | `secret-print` | A printing command such as `cat`, `head`, `tail`, `less`, or `grep` that sends a file under `data/secrets/` or a `.env` file to the terminal | Sourcing the file, capturing a value into a variable, redirecting to a file, piping into a command that does not echo, `grep -q`, `-l`, and `-c`, and `.env.example`-style templates |
+| `secret-search` | A recursive `grep`, `egrep`, or `fgrep` that prints to the terminal from a folder holding the home's `.env` or `data/secrets/`: the home, `data`, or a parent of them, and the current folder when none is named; `rg` over those folders only with `-u`, `--no-ignore`, `-uu`, or `--hidden` | `-l`, `-L`, `-c`, `-q`, other folders, captured or redirected output, plain `rg`, and `--exclude=.env` plus `--exclude-dir=secrets` (or `data`) covering every secret the folder holds |
 
 `git fetch` is a write, because it moves refs in the clone.
 The git folder is found from `-C`, `--git-dir`, `--work-tree`, `GIT_DIR=`, `GIT_WORK_TREE=`, and an earlier `cd` in the same command.
 
+Every rule also applies to the command a run wrapper starts: `nice`, `ionice`, `chrt`, `taskset`, `setsid`, `stdbuf`, `flock`, `watch`, `doas`, `time`, and `unbuffer`, including the command string of `flock -c` and `watch`.
+
 Scratch is anything below `/tmp`, and `data/<id>/scratch` in the home.
 A path counts as scratch only when both its written form and its symlink-resolved form are inside, and never when it is elsewhere in the home.
 `/tmp` itself and `/tmp/*` are not scratch.
+A target ending in `/` names the folder a symlink points to, because `rm -rf link/` empties it.
 
 A path is resolved from literal text, `~`, `HOME`, `FM_HOME`, `TMPDIR`, `PWD`, `$(pwd)`, `$(mktemp ...)`, and variables or `for` lists assigned earlier in the same command.
 
@@ -63,7 +67,7 @@ The two checks cover each other: OMP runs `head`, `grep`, and similar filters in
 ## Transport and output contract
 
 The transport shapes, fail-open behavior, and deny output are identical to the cd-guard's, which [`cd-guard.md`](cd-guard.md) owns.
-The prefilter hands the policy only commands that contain `git`, `rm`, `docker`, `fm-wake-drain`, `secrets`, `.env`, or a quoting-decoder marker.
+The prefilter hands the policy only commands that contain `git`, `rm`, `docker`, `fm-wake-drain`, `secrets`, `.env`, `grep`, `rg`, or a quoting-decoder marker.
 
 ## Harness wiring
 

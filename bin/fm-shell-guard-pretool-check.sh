@@ -88,7 +88,7 @@ case "$CMD" in
   *"\$'"*|*'$"'*) ;;
   *)
     case "$PREFILTER" in
-      *git*|*rm*|*docker*|*fm-wake-drain*|*secrets*|*.env*) ;;
+      *git*|*rm*|*docker*|*fm-wake-drain*|*secrets*|*.env*|*grep*|*rg*) ;;
       *) exit 0 ;;
     esac
     ;;
