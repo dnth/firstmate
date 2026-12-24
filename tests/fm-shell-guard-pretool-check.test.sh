@@ -274,7 +274,10 @@ test_printed_secrets() {
     'grep -rn TOKEN d*' \
     'grep -rn TOKEN data/s*' \
     'cd data && grep -r TOKEN *' \
-    'rg -u TOKEN *'
+    'rg -u TOKEN *' \
+    'cd data && grep -r --exclude-dir=data TOKEN .' \
+    'grep -rn --exclude-dir=data TOKEN data/*' \
+    'grep -rn TOKEN [[:lower:]]*'
   expect allow \
     '. ./.env' \
     'set -a; source data/secrets/api.env; set +a; ./deploy.sh' \

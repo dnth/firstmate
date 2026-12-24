@@ -629,6 +629,7 @@ function onPathTo(path, target) {
   const goal = target.split("/").filter(Boolean);
   return parts.slice(0, goal.length).every((part, index) => {
     if (!GLOB.test(part)) return part === goal[index];
+    if (/\[[:=.]/.test(part)) return true;
     if (goal[index].startsWith(".") && !part.startsWith(".")) return false;
     const pattern = part.replace(/[.+^$(){}|\\]/g, "\\$&").replace(/\[!/g, "[^").replace(/\*/g, ".*").replace(/\?/g, ".");
     try {
@@ -673,6 +674,7 @@ function checkSearch(name, args, state, settings, report) {
   const { options, operands } = searchArguments(name, args);
   const given = (...names) => options.some(([option]) => names.includes(option));
   let reaches;
+  let dataSkipped = false;
   if (name === "rg") {
     const unrestricted = options.filter(([option]) => option === "-u").length;
     const noIgnore = unrestricted >= 1 || given("--no-ignore");
@@ -682,7 +684,8 @@ function checkSearch(name, args, state, settings, report) {
       || options.some(([option, value]) => (option === "-d" || option === "--directories") && value === "recurse");
     if (!recursive) return;
     const excluded = (option, names) => options.some(([key, value]) => key === option && names.some((item) => globMatches(value, item)));
-    reaches = { env: !excluded("--exclude", [".env"]), secrets: !excluded("--exclude-dir", ["secrets", "data"]) };
+    reaches = { env: !excluded("--exclude", [".env"]), secrets: !excluded("--exclude-dir", ["secrets"]) };
+    dataSkipped = excluded("--exclude-dir", ["data"]);
   }
   const folders = operands.length > 0
     ? operands.flatMap((word) => expand(word, state, settings) ?? [word.value])
@@ -692,7 +695,12 @@ function checkSearch(name, args, state, settings, report) {
     const fixed = raw.slice(0, raw.search(GLOB) === -1 ? undefined : raw.lastIndexOf("/", raw.search(GLOB)));
     const paths = [raw, physical(fixed || "/", true) + raw.slice(fixed.length)];
     const holds = (target) => paths.some((path) => settings.homes.some((home) => onPathTo(path, join(home, target))));
-    if ((reaches.env && holds(".env")) || (reaches.secrets && holds("data/secrets"))) report.deny("secret-search");
+    const aboveData = !GLOB.test(raw) && paths.every((path) => {
+      const folder = path.replace(/(.)\/+$/, "$1");
+      return settings.homes.some((home) => folder !== join(home, "data") && inside(folder, join(home, "data")));
+    });
+    const secrets = reaches.secrets && !(dataSkipped && aboveData);
+    if ((reaches.env && holds(".env")) || (secrets && holds("data/secrets"))) report.deny("secret-search");
   }
 }
 
