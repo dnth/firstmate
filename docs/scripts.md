@@ -154,6 +154,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-promote-transaction.sh` | Execute the pinned store's recoverable scout-to-ship promotion phases              |
 | `fm-worktree-clean-lib.sh` | Own the shared fail-closed worktree cleanliness predicate and the named-head gate on a ship `done:` |
 | `fm-teardown.sh`         | Fail-closed teardown: return landed ship worktrees, archive worker sessions and inbox to `data/<id>/`, refuse post-terminal activity unless `--force`, require completed scout deliverables, retire secondmate homes; `--close-window` runs the same safety gates and stops at the endpoint close, and `--close-window-idle` closes only an idle worker without the landed-work gate; both keep the worktree, branch, record, and row |
+| `fm-session-activity-lib.sh` | Teardown's content check for a session file newer than the terminal boundary; owns the ignorable OMP bookkeeping entry list |
 | `fm-pane-autoclose.sh`   | Close a finished task's Herdr pane after its delivery receipt, gated on a terminal done: claim with its artifact and no remaining follow-on work |
 | `fm-harness.sh`          | Detect the running harness and resolve crew or secondmate harness, model, and effort |
 | `fm-pi-compatible-lib.sh` | Shared membership predicate for the verified Pi-compatible harness family            |
