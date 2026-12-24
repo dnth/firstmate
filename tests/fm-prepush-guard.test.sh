@@ -11,6 +11,11 @@
 # command, so no repository config, shared hooks dir, or sibling worktree is
 # ever written; fm-teardown removes both.
 #
+# It also refuses a history rewrite, a bitbucket.org push, and a push to a
+# branch the task did not create, each unless a single-use marker written by
+# bin/fm-push-approve.sh from the captain's recorded words approves that ref.
+# What counts as the captain's words is owned by tests/fm-captain-words.test.sh.
+#
 # Fixture discipline (post-incident rule): everything lives under a fresh
 # fm_test_tmproot root, every git call uses `git -C`, init/cd failures abort
 # the case, remotes are local bare repositories inside the root only, commit
@@ -481,8 +486,10 @@ test_teardown_retires_the_guard() {
   assert_grep "tasktmp=/tmp/fm-$id" "$HOME_DIR/state/$id.meta" \
     "task meta did not record the task temp root the guard lives under"
 
+  : > "$HOME_DIR/state/$id.allow-rewrite"
   out=$(run_teardown "$HOME_DIR" "$id")
   expect_code 0 "$?" "teardown failed: $out"
+  assert_absent "$HOME_DIR/state/$id.allow-rewrite" "teardown left an unused push approval for a reused task id"
   assert_absent "/tmp/fm-$id" "teardown left the task temp root (and the guard) behind"
   assert_absent "$hooks_dir" "teardown left the task's strip hooks dir behind"
 
@@ -565,6 +572,166 @@ SH
   pass "spawn preserves inherited config and appends a working pre-push guard"
 }
 
+# make_approval_case <name> <id>: a spawned worker copy with one commit ahead.
+# Sets the read_case_record globals plus HOOKS_DIR.
+make_approval_case() {
+  local rec out
+  rec=$(make_case "$1" "$2") || fail "fixture setup failed"
+  read_case_record "$rec"
+  FM_TEST_CLEANUP_DIRS+=("/tmp/fm-$2")
+  out=$(run_spawn "$2" --mode no-mistakes --yolo off)
+  expect_code 0 "$?" "$1 spawn failed: $out"
+  HOOKS_DIR=$(send_log_hooks_dir "$CASE_DIR/send.log")
+  wt_commit "$POOL_DIR" 'worker work' || fail "fixture commit failed"
+}
+
+approve() {  # <args...>: bin/fm-push-approve.sh in the case's home
+  FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' \
+    FM_SUPERVISION_ACTOR=main "$ROOT/bin/fm-push-approve.sh" "$@" 2>&1
+}
+
+expect_push_refused() {  # <label> <expected text> <push args...>
+  local label=$1 text=$2 out
+  shift 2
+  if out=$(worker_git "$HOOKS_DIR" "$POOL_DIR" push "$@" 2>&1); then
+    fail "$label was not refused"
+  fi
+  assert_contains "$out" "fm-prepush-guard: refused push" "$label: the refusal did not come from the guard"
+  assert_contains "$out" "$text" "$label: the refusal did not say why or how to approve"
+}
+
+expect_push_allowed() {  # <label> <push args...>
+  local label=$1 out
+  shift
+  out=$(worker_git "$HOOKS_DIR" "$POOL_DIR" push "$@" 2>&1) || fail "$label was refused: $out"
+}
+
+expect_approval_refused() {  # <label> <args...>
+  local label=$1 out
+  shift
+  if out=$(approve "$@"); then fail "$label was approved: $out"; fi
+  assert_contains "$out" "nothing was approved" "$label: approval failed for another reason"
+}
+
+test_history_rewrite_needs_one_approval_per_push() {
+  local id='prepush-rewrite-r1' marker before out
+  make_approval_case rewrite "$id"
+  marker="$HOME_DIR/state/$id.allow-rewrite"
+  expect_push_allowed "first task-branch push" origin "HEAD:refs/heads/fm/$id"
+  wt_commit "$POOL_DIR" 'more work' || fail "fixture commit failed"
+  expect_push_allowed "fast-forward task-branch push" origin "HEAD:refs/heads/fm/$id"
+  before=$(git -C "$ORIGIN_DIR" rev-parse "fm/$id")
+
+  git -C "$POOL_DIR" commit -q --amend --allow-empty -m 'reworded' || fail "amend failed"
+  expect_push_refused "unapproved force-push" "bin/fm-push-approve.sh $id rewrite --captain-instruction" \
+    --force origin "HEAD:refs/heads/fm/$id"
+  expect_push_refused "unapproved deletion" "rewrites or deletes history" origin ":refs/heads/fm/$id"
+  # A remote commit this copy never fetched cannot be proven kept.
+  git -C "$ORIGIN_DIR" update-ref "refs/heads/fm/$id" "$(git -C "$ORIGIN_DIR" \
+    commit-tree "$before^{tree}" -p "$before" -m 'pushed by someone else')" || fail "remote commit failed"
+  expect_push_refused "force-push over an unfetched commit" "rewrites or deletes history" \
+    --force origin "HEAD:refs/heads/fm/$id"
+
+  fm_test_captain_said "$HOME_DIR/data" "Force-push fm/$id. Looks good otherwise"
+  expect_approval_refused "words the captain never said" "$id" rewrite --captain-instruction "force-push $id now"
+  expect_approval_refused "words that do not name the task" "$id" rewrite --captain-instruction 'Looks good otherwise'
+  assert_absent "$marker" "a refused approval wrote a marker"
+  : > "$marker"
+  expect_push_refused "force-push behind a hand-made marker" "rewrites or deletes history" \
+    --force origin "HEAD:refs/heads/fm/$id"
+
+  out=$(approve "$id" rewrite --captain-instruction "force-push fm/$id") || fail "approval was refused: $out"
+  expect_push_allowed "approved force-push" --force origin "HEAD:refs/heads/fm/$id"
+  assert_equals "$(git -C "$POOL_DIR" rev-parse HEAD)" "$(git -C "$ORIGIN_DIR" rev-parse "fm/$id")" \
+    "the approved force-push did not land"
+  assert_absent "$marker" "the approval survived the push that used it"
+  git -C "$POOL_DIR" commit -q --amend --allow-empty -m 'reworded again' || fail "second amend failed"
+  expect_push_refused "second force-push on one approval" "rewrites or deletes history" \
+    --force origin "HEAD:refs/heads/fm/$id"
+  pass "a history rewrite needs an approval from the captain's recorded words, good for one push"
+}
+
+test_bitbucket_push_needs_approval() {
+  local id='prepush-bitbucket-r1' out url sha zero
+  make_approval_case bitbucket "$id"
+  # A stand-in for Bitbucket's SSH server: run the requested git command
+  # against the case's local bare remote.
+  cat > "$CASE_DIR/ssh" <<SH
+#!/bin/sh
+for command; do :; done
+exec "\${command%% *}" '$ORIGIN_DIR'
+SH
+  chmod +x "$CASE_DIR/ssh" || fail "fake ssh chmod failed"
+  export GIT_SSH_COMMAND="$CASE_DIR/ssh"
+  git -C "$PROJECT_DIR" remote set-url origin git@bitbucket.org:team/repo.git || fail "remote set-url failed"
+
+  expect_push_refused "unapproved Bitbucket push" "bin/fm-push-approve.sh $id bitbucket --captain-instruction" \
+    origin "HEAD:refs/heads/fm/$id"
+  ! git -C "$ORIGIN_DIR" rev-parse --verify --quiet "refs/heads/fm/$id" >/dev/null \
+    || fail "the refused Bitbucket push landed"
+  fm_test_captain_said "$HOME_DIR/data" "push $id to bitbucket"
+  out=$(approve "$id" bitbucket --captain-instruction "push $id to bitbucket") || fail "approval was refused: $out"
+  expect_push_allowed "approved Bitbucket push" origin "HEAD:refs/heads/fm/$id"
+  git -C "$ORIGIN_DIR" rev-parse --verify --quiet "refs/heads/fm/$id" >/dev/null \
+    || fail "the approved Bitbucket push did not land"
+  wt_commit "$POOL_DIR" 'more work' || fail "fixture commit failed"
+  expect_push_refused "second Bitbucket push on one approval" "goes to bitbucket.org" \
+    origin "HEAD:refs/heads/fm/$id"
+
+  # The other URL forms git hands the hook, straight through its interface.
+  sha=$(git -C "$POOL_DIR" rev-parse HEAD)
+  zero=$(printf '%s' "$sha" | tr '0-9a-f' 0)
+  for url in https://user:p%40ss@bitbucket.org/team/repo.git ssh://git@BitBucket.org:22/team/repo.git \
+    ssh://git@altssh.bitbucket.org:443/team/repo.git; do
+    if printf 'HEAD %s refs/heads/fm/%s %s\n' "$sha" "$id" "$zero" |
+      (cd "$POOL_DIR" && "$HOOKS_DIR/pre-push" origin "$url" >/dev/null 2>&1); then
+      fail "a push to $url was not refused"
+    fi
+  done
+  for url in https://github.com/bitbucket.org/repo.git git@github.com:bitbucket.org/repo.git /srv/bitbucket.org/repo.git; do
+    printf 'HEAD %s refs/heads/fm/%s %s\n' "$sha" "$id" "$zero" |
+      (cd "$POOL_DIR" && "$HOOKS_DIR/pre-push" origin "$url" 2>&1) || fail "a push to $url was refused as Bitbucket"
+  done
+  unset GIT_SSH_COMMAND
+  pass "a bitbucket.org push needs an approval, good for one push"
+}
+
+test_foreign_branch_push_needs_approval() {
+  local id='prepush-foreign-r1' out
+  make_approval_case foreign "$id"
+  git -C "$ORIGIN_DIR" branch feat/teammate main || fail "teammate branch fixture failed"
+
+  expect_push_refused "unapproved push to a teammate's branch" \
+    "bin/fm-push-approve.sh $id branch --branch feat/teammate --captain-instruction" origin HEAD:feat/teammate
+  fm_test_captain_said "$HOME_DIR/data" "$id is good to push. Push $id to feat/teammate"
+  expect_approval_refused "words that name only the task" "$id" branch --branch feat/teammate \
+    --captain-instruction "$id is good to push"
+  out=$(approve "$id" branch --branch feat/teammate --captain-instruction "push $id to feat/teammate") \
+    || fail "approval was refused: $out"
+  git -C "$ORIGIN_DIR" branch feat/other main || fail "second teammate branch fixture failed"
+  expect_push_refused "push to a branch the approval does not name" "did not create that branch" \
+    origin HEAD:feat/other
+  expect_push_allowed "approved push to the named branch" origin HEAD:feat/teammate
+  wt_commit "$POOL_DIR" 'more work' || fail "fixture commit failed"
+  expect_push_refused "second push to a teammate's branch on one approval" "did not create that branch" \
+    origin HEAD:feat/teammate
+
+  # A branch the task itself creates with approval is its own from then on.
+  expect_push_refused "unapproved push creating a non-task branch" "did not create that branch" \
+    origin HEAD:refs/heads/release-prep/v1
+  fm_test_captain_said "$HOME_DIR/data" 'cut release-prep/v1'
+  out=$(approve "$id" branch --branch release-prep/v1 --captain-instruction 'cut release-prep/v1') \
+    || fail "approval was refused: $out"
+  expect_push_allowed "approved push creating a branch" origin HEAD:refs/heads/release-prep/v1
+  wt_commit "$POOL_DIR" 'release fix' || fail "fixture commit failed"
+  expect_push_allowed "later push to the branch the task created" origin HEAD:release-prep/v1
+  expect_push_allowed "new tag push" origin HEAD:refs/tags/v1
+  pass "a branch the task did not create needs an approval naming it; one it created does not"
+}
+
+test_history_rewrite_needs_one_approval_per_push
+test_bitbucket_push_needs_approval
+test_foreign_branch_push_needs_approval
 test_spawn_preserves_inherited_git_config
 test_spawn_installs_guard_and_blocks_default_branch_pushes
 test_guard_blocks_nonstandard_default_branch

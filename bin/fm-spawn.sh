@@ -226,7 +226,9 @@
 #   git worktree root distinct from the primary project checkout.
 #   Every ship and scout working copy also gets a per-copy pre-push guard
 #   (bin/fm-prepush-guard.sh) refusing pushes to main, master, and the repo's
-#   default branch; its hooks-path entry is appended after every inherited
+#   default branch, and history rewrites, bitbucket.org pushes, and pushes to
+#   branches the task did not create without an approval marker
+#   (bin/fm-push-approve.sh); its hooks-path entry is appended after every inherited
 #   command-scope GIT_CONFIG_* entry without touching repository config or
 #   sibling worktrees.
 #   A no-mistakes ship additionally gets the per-worker PR guard
@@ -5187,7 +5189,7 @@ if [ "$KIND" != secondmate ]; then
     echo "error: pre-push guard path must be a non-symlink directory: $PUSH_GUARD_HOOKS_DIR" >&2
     exit 1
   fi
-  "$SCRIPT_DIR/fm-prepush-guard.sh" install "$WT" "$PUSH_GUARD_HOOKS_DIR" || {
+  "$SCRIPT_DIR/fm-prepush-guard.sh" install "$WT" "$PUSH_GUARD_HOOKS_DIR" "$STATE" "$ID" || {
     echo "error: could not install the per-copy pre-push guard for worktree $WT" >&2
     exit 1
   }
@@ -5810,6 +5812,8 @@ fi
       delivery_value=$(fm_meta_get "$RELAUNCH_META" "$delivery_key")
       [ -z "$delivery_value" ] || echo "$delivery_key=$delivery_value"
     done
+    # So do the branches the task created (writer: bin/fm-prepush-guard.sh).
+    grep '^push_branch=' "$RELAUNCH_META" || true
     # The original dispatch's placement audit survives a restart too.
     for capacity_key in capacity_gate capacity_reading stay_local; do
       capacity_value=$(fm_meta_get "$RELAUNCH_META" "$capacity_key")
