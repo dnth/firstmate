@@ -27,8 +27,8 @@
 # Override: --captain-instruction "<words>" carries the captain's concrete
 # merge instruction verbatim; it must be one non-blank line, and
 # fm_merge_guard_instruction_recorded refuses it before any guard runs unless
-# bin/fm-captain-words.sh finds those exact words in one captain message
-# recorded within the last 24 hours, so words the captain never said, or said
+# bin/fm-captain-words.sh finds those words as one whole captain message,
+# sentence, or line recorded within the last 24 hours, so words the captain never said, or said
 # with a PR number added, never reach a guard. Standing yolo
 # merge authority never satisfies a guard, and destructive or
 # security-sensitive escalation rules are unchanged. When the flag overrides at
@@ -64,8 +64,8 @@ fm_merge_guard_yolo_is_on() {  # <yolo-value>
   [ "${1:-}" = on ]
 }
 
-# Whether <instruction> is the captain's own words: a verbatim match inside one
-# message in the captain's words record within the last 24 hours (owner:
+# Whether <instruction> is the captain's own words: one whole message, sentence,
+# or line in the captain's words record within the last 24 hours (owner:
 # bin/fm-captain-words.sh). Prints the refusal and returns 1 otherwise.
 fm_merge_guard_instruction_recorded() {  # <data-dir> <instruction> <task-id> <target>
   local data=$1 instruction=$2 id=$3 target=$4

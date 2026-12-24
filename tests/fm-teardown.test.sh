@@ -1721,16 +1721,19 @@ test_local_only_force_overrides_unpushed() {
 }
 
 # --force discards work, so it runs only on the captain's own recorded words
-# naming the task (bin/fm-captain-words.sh): words never said, words said
-# without naming the task, and a bare --force each refuse with the unpushed
-# work still in place; the captain's verbatim words naming the task allow it.
+# naming the task (bin/fm-captain-words.sh): words never said (even with
+# FM_CAPTAIN_WORDS_VERIFIED_UPSTREAM=1 set), a fragment of a longer sentence,
+# words said without naming the task, and a bare --force each refuse with the
+# unpushed work still in place; one whole recorded sentence naming the task
+# allows it.
 test_force_requires_recorded_captain_words() {
   local case_dir rc
   case_dir=$(make_case force-captain-words)
   write_meta "$case_dir" local-only ship
   wt_commit "$case_dir" "unpushed work"
   fm_test_captain_said "$case_dir/data" "Agree with recs"
-  fm_test_captain_said "$case_dir/data" "ok, discard task-x1 and move on"
+  fm_test_captain_said "$case_dir/data" "Ok. Discard task-x1."
+  fm_test_captain_said "$case_dir/data" "don't discard task-x1 yet"
 
   set +e
   FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
@@ -1750,6 +1753,24 @@ test_force_requires_recorded_captain_words() {
   expect_code 1 "$rc" "force-captain-words: words the captain never said must refuse"
   assert_grep 'not in the captain' "$case_dir/stderr-unsaid" \
     "force-captain-words: the refusal did not say the words are not on record"
+
+  set +e
+  FM_CAPTAIN_WORDS_VERIFIED_UPSTREAM=1 run_teardown "$case_dir" --force \
+    --captain-instruction "Agree with recs (discard task-x1)" > "$case_dir/stdout" 2> "$case_dir/stderr-env"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "force-captain-words: an environment setting skipped the recorded-words check"
+  assert_grep 'not in the captain' "$case_dir/stderr-env" \
+    "force-captain-words: the environment-set refusal did not say the words are not on record"
+
+  set +e
+  run_teardown "$case_dir" --force --captain-instruction "discard task-x1 yet" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr-fragment"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "force-captain-words: a fragment cut from \"don't discard task-x1 yet\" must refuse"
+  assert_grep 'not in the captain' "$case_dir/stderr-fragment" \
+    "force-captain-words: the fragment refusal did not say the words are not on record"
 
   set +e
   run_teardown "$case_dir" --force --captain-instruction "Agree with recs" \

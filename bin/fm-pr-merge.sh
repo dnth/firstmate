@@ -67,8 +67,8 @@
 # requires. A decision recorded on another task never qualifies, and neither
 # does an instruction naming neither this PR nor the task. Any
 # --captain-instruction is refused first, before anything is recorded, unless
-# it quotes words from one captain message in the captain's words record
-# within the last 24 hours (bin/fm-captain-words.sh). Every approval used
+# it quotes one whole captain message, sentence, or line in the captain's words
+# record within the last 24 hours (bin/fm-captain-words.sh). Every approval used
 # for a yolo-off merge is appended to the task's durable merge record
 # (data/<id>/captain-merge-instructions.jsonl) as an fm-merge-approval.v1 line
 # before the merge runs; a record that cannot be written refuses the merge.

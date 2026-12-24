@@ -151,13 +151,14 @@
 #   checks, and discards secondmate child work for kind=secondmate. Only use it
 #   when the captain has explicitly said to discard the work. It requires
 #   --captain-instruction carrying the captain's exact words, and refuses
-#   before touching anything unless bin/fm-captain-words.sh finds them inside
-#   one captain message recorded within the last 24 hours and the words name
-#   this task id (or its recorded pr= as PR N, #N, pull/N, or merge N).
-#   A remote secondmate's retirement forwards the words to the remote home's
-#   own teardown through bin/fm-remote-secondmate-control.sh, which sets
-#   FM_CAPTAIN_WORDS_VERIFIED_UPSTREAM=1 because the record it was checked
-#   against lives in this home, not there; nothing else sets it.
+#   before touching anything unless bin/fm-captain-words.sh finds them as one
+#   whole captain message, sentence, or line recorded within the last 24 hours
+#   and the words name this task id (or its recorded pr= as PR N, #N, pull/N,
+#   or merge N). The check always runs; no environment setting skips it.
+#   A remote secondmate's retirement forwards the words and the matching
+#   record line through bin/fm-remote-secondmate-control.sh retire, which
+#   imports that line into the remote parent-route record so the remote
+#   home's own teardown runs this same check.
 #   --close-window runs every ordinary safety gate, closes this task's endpoint
 #   with the same locked backend close, reaps its stopped processes, and stops
 #   there: the worktree, branch, task record, and backlog row are all kept, so
@@ -359,14 +360,15 @@ if [ "$FORCE" = --force ] && [ "$TEARDOWN_ACTOR" = branch ]; then
   echo "error: forced teardown refused - the supervision branch cannot discard work" >&2
   exit "$FM_LEASE_REFUSE_EXIT"
 fi
-if [ "$FORCE" = --force ] && [ "${FM_CAPTAIN_WORDS_VERIFIED_UPSTREAM:-}" != 1 ]; then
+FORCE_RECORD=
+if [ "$FORCE" = --force ]; then
   # shellcheck source=bin/fm-captain-words.sh
   . "$SCRIPT_DIR/fm-captain-words.sh"
   FORCE_PR=
   if [ -f "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     FORCE_PR=$(sed -n 's#^pr=.*/\([0-9][0-9]*\)$#\1#p' "$STATE/$ID.meta" | tail -1)
   fi
-  if ! fm_captain_words_check "$DATA" "$FORCE_WORDS" 86400 "$ID" "$FORCE_PR" 24h >/dev/null; then
+  if ! FORCE_RECORD=$(fm_captain_words_check "$DATA" "$FORCE_WORDS" 86400 "$ID" "$FORCE_PR" 24h); then
     echo "REFUSED: forced teardown of $ID discards work, so it needs the captain's own recorded words naming $ID; nothing was touched" >&2
     exit 1
   fi
@@ -598,7 +600,7 @@ remote_secondmate_teardown() {
   "$FM_ROOT/bin/fm-guard.sh" || true
   if [ "$FORCE" = --force ]; then
     if out=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh retire "$ID" --force \
-      --captain-instruction "$FORCE_WORDS" < /dev/null 2>&1); then rc=0; else rc=$?; fi
+      --captain-instruction "$FORCE_WORDS" --captain-record "$FORCE_RECORD" < /dev/null 2>&1); then rc=0; else rc=$?; fi
   else
     if out=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh retire "$ID" < /dev/null 2>&1); then rc=0; else rc=$?; fi
   fi

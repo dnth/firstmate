@@ -2632,7 +2632,7 @@ test_captain_instruction_must_be_the_captains_recorded_words() {
     "captain-words-unsaid: the forge merge ran on unsaid words"
   assert_absent "$case_dir/$OVERRIDE_LOG" "captain-words-unsaid: a refusal wrote an approval record"
 
-  fm_test_captain_said "$case_dir/data" "ok merge pr 93"
+  fm_test_captain_said "$case_dir/data" "Ok. Merge pr 93."
   set +e
   FM_TEST_UNSAID_WORDS=1 run_pr_merge "$case_dir" task-x1 "$url" \
     --captain-instruction "merge pr 93" > "$case_dir/stdout" 2> "$case_dir/stderr"

@@ -30,11 +30,15 @@
 # text. A failed record never blocks its producer: the words are then simply
 # absent, so every check below refuses them.
 #
-# Check: words match when, after collapsing every whitespace run to one space
-# and trimming both ends, they appear case-sensitively inside one recorded
-# message. A paraphrase, an added PR number, or words split across two
-# messages never match. The newest matching message must fall inside the
-# window (default 24h). --names-task/--names-pr also require the quoted words
+# Check: words match only a whole recorded message, or one whole sentence or
+# line of it, never a fragment cut from inside one. Sentences end at . ! or ?
+# followed by whitespace or the end; lines end at a newline. Both sides are
+# compared after collapsing every whitespace run to one space, trimming both
+# ends, dropping trailing . ! ?, and folding ASCII case. A decision-button
+# answer matches only its full label. A paraphrase, an added PR number, a
+# fragment such as "discard fm-abc" from "don't discard fm-abc yet", or words
+# split across two messages never match. The newest matching message must fall
+# inside the window (default 24h). --names-task/--names-pr also require the quoted words
 # themselves to name that task id as a standalone token, or that PR as #N,
 # PR N, PR #N, pull/N, or merge N; a bare number never names a PR. When both
 # are given, either one satisfies it.
@@ -42,7 +46,10 @@
 # Consumers: bin/fm-merge-guard-lib.sh verifies --captain-instruction for
 # bin/fm-pr-merge.sh and bin/fm-merge-local.sh; bin/fm-teardown.sh verifies
 # --force's --captain-instruction with --names-task (and --names-pr when the
-# task records pr=).
+# task records pr=). A remote secondmate's forced retirement ships the parent's
+# matching record line with the call; bin/fm-remote-secondmate-control.sh
+# imports it into the remote parent-route record, where the remote teardown
+# runs this same check. No environment setting skips it.
 #
 # Approval markers (the interface for guards that cannot ask, such as a
 # worker's pre-push hook or a shell pre-tool check): an approval step runs
@@ -122,7 +129,7 @@ fm_captain_words_data_dir() {
 # fm_captain_words_record <data-dir> <channel> <author> <request-id> <decision-key> <at-epoch> <text>
 fm_captain_words_record() {
   local data=$1 channel=$2 author=$3 request_id=$4 decision_key=$5 at_epoch=$6 text=$7
-  local kind record line at
+  local kind line at
   case "$channel" in
     terminal|discord|discord-button) ;;
     *) printf 'fm-captain-words: unknown channel: %s\n' "$channel" >&2; return 2 ;;
@@ -141,7 +148,6 @@ fm_captain_words_record() {
   fi
   [ -n "$at_epoch" ] || at_epoch=$(date -u +%s)
   at=$(jq -rn --argjson s "$at_epoch" '$s | todate') || return 3
-  record=$(fm_captain_words_path "$data")
   line=$(printf '%s' "$text" | jq -Rsc --arg schema "$FM_CAPTAIN_WORDS_SCHEMA" --arg at "$at" \
     --arg channel "$channel" --arg request_id "$request_id" --arg author "$author" \
     --arg decision_key "$decision_key" '
@@ -149,6 +155,29 @@ fm_captain_words_record() {
        request_id:(if $request_id == "" then null else $request_id end),
        author:$author, text:.}
       + if $decision_key == "" then {} else {decision_key:$decision_key} end') || return 3
+  fm_captain_words_append "$data" "$line"
+}
+
+# fm_captain_words_import <data-dir> <record-line>: append one record line
+# another home's check printed, unchanged, after validating its shape.
+fm_captain_words_import() {
+  local data=$1 line
+  line=$(printf '%s' "$2" | jq -sc --arg schema "$FM_CAPTAIN_WORDS_SCHEMA" '
+    if length == 1 and (.[0] | type == "object" and .schema == $schema
+      and (.channel == "terminal" or .channel == "discord" or .channel == "discord-button")
+      and (.author | type == "string" and length > 0)
+      and (.text | type == "string") and ((try (.at | fromdateiso8601) catch null) != null))
+    then .[0] else error("not a record line") end' 2>/dev/null) || {
+    printf 'fm-captain-words: refused: not one captain'"'"'s words record line\n' >&2
+    return 2
+  }
+  fm_captain_words_append "$data" "$line"
+}
+
+# fm_captain_words_append <data-dir> <json-line>
+fm_captain_words_append() {
+  local data=$1 line=$2 record
+  record=$(fm_captain_words_path "$data")
   if [ -L "$data" ] || ! mkdir -p "$data"; then
     printf 'fm-captain-words: cannot prepare the data directory %s\n' "$data" >&2
     return 3
@@ -186,20 +215,24 @@ fm_captain_words_check() {
   match=
   if [ -f "$record" ] && [ ! -L "$record" ]; then
     match=$(jq -Rnr --arg schema "$FM_CAPTAIN_WORDS_SCHEMA" --arg words "$words" '
-      def norm: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
-      ($words | norm) as $w
+      def key: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")
+        | sub("[.!?]+$"; "") | sub(" $"; "") | ascii_downcase;
+      def units: if .channel == "discord-button" then [.text | key]
+        else [.text | key] + [.text | splits("[.!?]+(?=\\s|$)|[\\r\\n]+") | key] end
+        | map(select(. != ""));
+      ($words | key) as $w
       | [inputs
          | (try fromjson catch null)
          | select(type == "object" and .schema == $schema
              and (.text | type == "string") and (.at | type == "string"))
          | (try (.at | fromdateiso8601) catch null) as $epoch
-         | select($epoch != null and ((.text | norm) | contains($w)))
+         | select($epoch != null and $w != "" and any(units[]; . == $w))
          | {epoch: $epoch, line: .}]
       | sort_by(.epoch) | last // empty
       | "\(.epoch)\n\(.line | tojson)"' "$record" 2>/dev/null) || match=
   fi
   if [ -z "$match" ]; then
-    printf 'fm-captain-words: refused: the words "%s" are not in the captain'"'"'s words record (%s) as part of one message; quote the captain'"'"'s own message verbatim\n' \
+    printf 'fm-captain-words: refused: the words "%s" are not in the captain'"'"'s words record (%s) as one whole message, sentence, or line; quote the captain'"'"'s own message, sentence, or line verbatim\n' \
       "$words" "$record" >&2
     return 1
   fi

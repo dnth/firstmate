@@ -6,10 +6,11 @@
 #   (b) Discord intake records a standing-authority author's message once per
 #       request id, and never a confirm-authority member's
 #   (c) record refuses every operational-input kind and blank text
-#   (d) check matches the captain's words verbatim inside one message,
-#       ignoring only whitespace runs
-#   (e) check refuses a near miss: an added PR number, a case change, or words
-#       spread over two messages
+#   (d) check matches one whole recorded message, sentence, or line, ignoring
+#       only whitespace runs, trailing . ! ?, and ASCII case
+#   (e) check refuses a near miss: an added PR number, a fragment cut from a
+#       sentence, or words spread over two messages; a button answer matches
+#       only its full label
 #   (f) check refuses words older than the window and accepts a wider one
 #   (g) --names-task/--names-pr require the quoted words to name the target
 # The button channel is pinned where its producer lives
@@ -136,15 +137,17 @@ test_check_match_near_miss_and_window() {
   fm_test_captain_said "$data" "Agree with recs"
   fm_test_captain_said "$data" $'ok\n\nmerge   pr 330 when green'
   fm_test_captain_said "$data" "then also tidy"
-  old_line "$data" "2026-01-01T00:00:00Z" "discard fm-old now"
+  old_line "$data" "2026-01-01T00:00:00Z" "Discard fm-old now."
 
-  out=$(words "$data" check --words "merge pr 330") || fail "check refused words inside one recorded message"
+  out=$(words "$data" check --words "merge pr 330 when green") || fail "check refused one whole recorded line"
   printf '%s' "$out" | jq -e '.channel == "terminal" and (.text | contains("merge   pr 330"))' >/dev/null \
     || fail "check did not print the matching record entry: $out"
-  words "$data" check --words $'ok merge pr\t330' >/dev/null \
-    || fail "check did not treat whitespace runs alike"
+  words "$data" check --words $'ok merge pr\t330 when green' >/dev/null \
+    || fail "check did not match the whole message with whitespace runs alike"
+  words "$data" check --words "agree with recs." >/dev/null \
+    || fail "check did not fold case and trailing punctuation"
 
-  for near in "Agree with recs (PR 1548)" "agree with recs" "when green then also tidy"; do
+  for near in "Agree with recs (PR 1548)" "merge pr 330" "when green then also tidy"; do
     rc=0
     out=$(words "$data" check --words "$near" 2>&1) || rc=$?
     expect_code 1 "$rc" "check accepted the near miss \"$near\""
@@ -152,19 +155,72 @@ test_check_match_near_miss_and_window() {
   done
 
   rc=0
-  out=$(words "$data" check --words "discard fm-old" 2>&1) || rc=$?
+  out=$(words "$data" check --words "discard fm-old now" 2>&1) || rc=$?
   expect_code 1 "$rc" "check accepted words older than the default 24h window"
   assert_contains "$out" "outside the 24h window" "the stale refusal did not name the window: $out"
-  words "$data" check --words "discard fm-old" --within 3650d >/dev/null \
+  words "$data" check --words "discard fm-old now" --within 3650d >/dev/null \
     || fail "check refused old words inside an explicitly wider window"
-  pass "check matches verbatim words in one message and refuses near misses and stale words"
+  pass "check matches one whole message, sentence, or line and refuses near misses and stale words"
+}
+
+# A fragment cut from a longer sentence is not the captain's instruction,
+# even when it names the target: "don't discard fm-abc yet" never authorizes
+# "discard fm-abc", and "should we merge #93?" never authorizes "merge #93".
+test_check_refuses_fragments_of_a_sentence() {
+  local data="$TMP_ROOT/fragment/data" out rc near
+  mkdir -p "$data"
+  fm_test_captain_said "$data" "don't discard fm-abc yet"
+  fm_test_captain_said "$data" "should we merge #93?"
+  for near in "discard fm-abc" "fm-abc" "merge #93"; do
+    rc=0
+    out=$(words "$data" check --words "$near" --names-task fm-abc --names-pr 93 2>&1) || rc=$?
+    expect_code 1 "$rc" "check accepted the fragment \"$near\""
+    assert_contains "$out" "not in the captain's words record" "the fragment refusal did not say why: $out"
+  done
+  words "$data" check --words "Should we merge #93?" --names-pr 93 >/dev/null \
+    || fail "check refused the captain's whole sentence"
+  pass "check refuses a fragment cut from a captain sentence"
+}
+
+test_button_answer_matches_only_its_full_label() {
+  local data="$TMP_ROOT/button/data" rc
+  mkdir -p "$data"
+  printf 'Merge. Then deploy' | words "$data" record --channel discord-button --author "$DISCORD_CAPTAIN" \
+    --decision-key k1 >/dev/null || fail "record refused a button label"
+  rc=0
+  words "$data" check --words "Merge" >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "check matched one sentence of a button label"
+  words "$data" check --words "merge. then deploy" >/dev/null \
+    || fail "check refused the button's full label"
+  pass "a button answer matches only its full label"
+}
+
+# The remote retire hop imports the one record line the parent's check printed;
+# anything else is refused and writes nothing.
+test_import_accepts_only_one_record_line() {
+  local data="$TMP_ROOT/import/data" src="$TMP_ROOT/import/src" line rc bad
+  mkdir -p "$data" "$src"
+  fm_test_captain_said "$src" "Discard fm-r1."
+  line=$(words "$src" check --words "discard fm-r1" --names-task fm-r1) || fail "check refused the source words"
+  for bad in "$line"$'\n'"$line" '{"schema":"fm-captain-words.v1","text":"discard fm-r1"}' "discard fm-r1"; do
+    rc=0
+    /bin/bash -c '. "$1/bin/fm-captain-words.sh"; fm_captain_words_import "$2" "$3"' _ "$ROOT" "$data" "$bad" \
+      2>/dev/null || rc=$?
+    expect_code 2 "$rc" "import accepted a payload that is not one record line"
+  done
+  assert_absent "$data/captain-words.jsonl" "a refused import wrote to the record"
+  /bin/bash -c '. "$1/bin/fm-captain-words.sh"; fm_captain_words_import "$2" "$3"' _ "$ROOT" "$data" "$line" \
+    || fail "import refused the parent's record line"
+  words "$data" check --words "discard fm-r1" --names-task fm-r1 >/dev/null \
+    || fail "the imported line did not satisfy the same check"
+  pass "import accepts exactly one record line and the imported line passes the same check"
 }
 
 test_check_names_requirement() {
   local data="$TMP_ROOT/names/data" out rc
   mkdir -p "$data"
   fm_test_captain_said "$data" "Agree with recs"
-  fm_test_captain_said "$data" "merge pr 330, and discard fm-x when it lands"
+  fm_test_captain_said "$data" $'merge pr 330\ndiscard fm-x when it lands'
 
   rc=0
   out=$(words "$data" check --words "Agree with recs" --names-pr 1548 --names-task fm-y 2>&1) || rc=$?
@@ -172,7 +228,7 @@ test_check_names_requirement() {
   assert_contains "$out" "do not name task fm-y or PR 1548" "the naming refusal did not name the targets: $out"
   words "$data" check --words "merge pr 330" --names-pr 330 >/dev/null \
     || fail "check refused words naming the PR"
-  words "$data" check --words "discard fm-x" --names-task fm-x --names-pr 999 >/dev/null \
+  words "$data" check --words "discard fm-x when it lands" --names-task fm-x --names-pr 999 >/dev/null \
     || fail "check refused words naming the task when either target is enough"
   rc=0
   words "$data" check --words "merge pr 330" --names-pr 33 >/dev/null 2>&1 || rc=$?
@@ -184,4 +240,7 @@ test_omp_primary_records_terminal_words_only
 test_discord_intake_records_standing_author_once
 test_record_refuses_operational_input_and_blank_text
 test_check_match_near_miss_and_window
+test_check_refuses_fragments_of_a_sentence
+test_button_answer_matches_only_its_full_label
+test_import_accepts_only_one_record_line
 test_check_names_requirement

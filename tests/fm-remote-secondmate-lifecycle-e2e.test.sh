@@ -685,7 +685,7 @@ if remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh route ios
   || remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh key ios Enter >/dev/null 2>&1 \
   || remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh capture ios >/dev/null 2>&1 \
   || remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh observe ios >/dev/null 2>&1 \
-  || remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh retire ios --force --captain-instruction 'discard ios' >/dev/null 2>&1 \
+  || remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh retire ios --force --captain-instruction 'discard ios' --captain-record "$(jq -cn --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{schema:"fm-captain-words.v1",at:$at,channel:"terminal",request_id:null,author:"captain",text:"discard ios"}')" >/dev/null 2>&1 \
   || remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh launch ios codex - - herdr - - - >/dev/null 2>&1; then
   fail "legacy default-session metadata remained operational"
 fi
