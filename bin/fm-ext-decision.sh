@@ -74,8 +74,11 @@
 #        was not given; prints "Confirm: <label>?" and files nothing
 #     0  sent: claims the post once, files one request through
 #        bin/fm-ext-intake.sh --origin button carrying the key, its occurrence,
-#        the option, the decision text, any confirmation, and who and when;
-#        the post then updates under the display rules above
+#        the option, the decision text, any confirmation, and who and when,
+#        appends the option label to the captain's words record
+#        (bin/fm-captain-words.sh, channel discord-button) once per click
+#        request, also when only notification failed or on a retry; the post
+#        then updates under the display rules above
 #   Exit 1 means nothing was filed; the claim is released so the click can be
 #   tried again. Its failure line names the reason inline - a tool this script
 #   cannot find, an intake that could not be written - because the ledger read
@@ -561,6 +564,25 @@ settle_if_closed() {  # <stem> [newer]
 # filed from the thread the post lives in so Firstmate answers it there, like
 # a typed message in that thread. The request id is fixed by its caller, so
 # sending it again files nothing new.
+# record_button_words <stem>: append the claimed option label to the captain's
+# words record (bin/fm-captain-words.sh, channel discord-button) once per click
+# request id; this decision path is the only one that records a button.
+record_button_words() {
+  local stem=$1 request record
+  request=$(sent_field "$stem" '.request_id')
+  request_published "$request" || return 0
+  record=$("$SCRIPT_DIR/fm-captain-words.sh" path) || return 0
+  if [ -f "$record" ] && jq -Rne --arg request "$request" '
+    [inputs | (try fromjson catch null)
+      | select(type == "object" and .channel == "discord-button" and .request_id == $request)]
+    | length > 0' "$record" >/dev/null 2>&1; then
+    return 0
+  fi
+  printf '%s' "$(sent_field "$stem" '.option')" | "$SCRIPT_DIR/fm-captain-words.sh" record --channel discord-button \
+    --author "$(sent_field "$stem" '.author')" --request-id "$request" \
+    --decision-key "$DECISION_KEY" --at-epoch "$(sent_field "$stem" '.at')" >/dev/null 2>&1 || true
+}
+
 request_published() {
   [ -n "$1" ] && [ -f "$(fm_ext_inbox_dir)/$(fm_ext_request_slug "$1").json" ]
 }
@@ -663,6 +685,7 @@ command_click() {
   fi
   if sent "$stem"; then
     request=$(sent_field "$stem" '.request_id')
+    record_button_words "$stem"
     if request_published "$request" && ! fm_ext_private_artifact_file_valid "$(fm_ext_context_dir)" "$(fm_ext_request_slug "$request").offered.json" 600; then
       if send_request "$stem" "${request##*:}" '' '{}'; then
         notice 0 "Sent: $(sent_field "$stem" '.option'). Firstmate will record it, and the post updates when it does."
@@ -742,11 +765,13 @@ command_click() {
   fi
   if [ -z "$choice_json" ] || ! send_request "$stem" "$INTERACTION_ID" "$text" "$choice_json"; then
     if request_published "$(sent_field "$stem" '.request_id')"; then
+      record_button_words "$stem"
       notice 0 "Sent: $label. The request is filed, but notification needs recovery; retry this click to notify Firstmate."
     fi
     fm_ext_private_artifact_remove "$OUTBOX" "$stem.sent.json" 600 || true
     die "could not send the click to Firstmate; nothing was sent" 1
   fi
+  record_button_words "$stem"
   notice 0 "Sent: $label. Firstmate will record it, and the post updates when it does."
 }
 

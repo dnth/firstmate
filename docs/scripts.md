@@ -27,6 +27,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-backlog-handoff.sh`  | Validate and delegate queued backlog-item moves into a secondmate home               |
 | `fm-backlog-receive.sh`  | Idempotently ingest one confined remote handoff outbox through tasks-axi             |
 | `fm-captain-hold.sh`     | Create, verify, complete, answer, reconcile, and resolve captain-held backlog tasks  |
+| `fm-captain-words.sh`    | Append-only record of the captain's exact terminal, Discord, and decision-button words, and the verbatim check every captain-authority flag runs against it |
 | `fm-captain-answer-lib.sh` | Shared standing-answer vocabulary and deferral-date rules for the ask surface and the hold intake |
 | `fm-decision-hold.sh`    | Transitional compatibility shim mapping the retired decision verbs onto fm-captain-hold.sh |
 | `fm-bearings-board.sh`   | Build and arm the interactive Lavish fleet board; writes the durable state/decision-cards store |

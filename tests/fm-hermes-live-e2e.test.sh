@@ -252,7 +252,7 @@ live_cleanup() {  # <original-exit-code>
   live_force_reap || cleanup_rc=1
   for id in "$WORKER" "$SCOUT"; do
     [ ! -f "$FM_LIVE_HOME/state/$id.meta" ] \
-      || run_tmux_env "$ROOT/bin/fm-teardown.sh" "$id" --force >/dev/null 2>&1 \
+      || run_tmux_env "$FM_TEST_FORCE_TEARDOWN" "$ROOT/bin/fm-teardown.sh" "$id" >/dev/null 2>&1 \
       || cleanup_rc=1
   done
   if leftovers=$(live_owned_pids); then

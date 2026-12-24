@@ -3126,7 +3126,7 @@ case "$LAUNCH" in
         *) [ "${#HERMES_RESUME_ID}" -le 200 ] || HERMES_RESUME_ID= ;;
       esac
       if [ -z "$HERMES_RESUME_ID" ]; then
-        echo "error: refusing Hermes spawn: $HERMES_SESSION_FILE exists but carries no usable resumable session id; a fresh session would be bound to that stale sidecar and its lifecycle bridge would never acknowledge a turn. Remove it (or run fm-teardown.sh $ID --force) and respawn" >&2
+        echo "error: refusing Hermes spawn: $HERMES_SESSION_FILE exists but carries no usable resumable session id; a fresh session would be bound to that stale sidecar and its lifecycle bridge would never acknowledge a turn. Remove it (or run fm-teardown.sh $ID --force --captain-instruction \"<the captain's words naming $ID>\") and respawn" >&2
         exit 1
       fi
     fi

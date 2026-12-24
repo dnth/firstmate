@@ -16,7 +16,15 @@
 #   fm-remote-secondmate-control.sh runpod-crews <id>
 #   fm-remote-secondmate-control.sh sync <id>
 #   fm-remote-secondmate-control.sh update <id>
-#   fm-remote-secondmate-control.sh retire <id> [--force]
+#   fm-remote-secondmate-control.sh retire <id> [--force --captain-instruction <words>
+#       --captain-record <record-line>]
+#
+# retire --force is the parent home's bin/fm-teardown.sh --force hop. The
+# captain's words record (bin/fm-captain-words.sh) lives in the parent home,
+# so the parent ships the record line its own check matched. retire imports
+# that line into this home's parent-route record, and the remote teardown then
+# runs the same recorded-words check against it; nothing skips that check.
+# A --force without the words and a record line is refused.
 #
 # Remote placement ends here, but the second-mate agent always runs on the
 # Herdr backend in the dedicated fm-remote session, so launch refuses any other
@@ -707,22 +715,26 @@ cmd_update() {
 }
 
 cmd_retire() {
-  local id=$1 force=${2:-} rc
+  local id=$1 force=${2:-} words=${4:-} record=${6:-} rc
+  [ -z "$force" ] || { [ "$force" = --force ] && [ "${3:-}" = --captain-instruction ] \
+    && [ -n "${words//[[:space:]]/}" ] && [ "${5:-}" = --captain-record ] && [ -n "$record" ]; } || usage
   validate_id "$id"
   validate_home "$id" yes || rc=$?
   if [ "${rc:-0}" -eq 2 ]; then
     printf 'already-retired: %s\n' "$id"
     return 0
   fi
-  [ -z "$force" ] || [ "$force" = --force ] || usage
   remote_endpoint_require "$id"
   FM_HOME="$TARGET_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$TARGET_HOME/state" \
     FM_CONFIG_OVERRIDE="$TARGET_HOME/config" "$SCRIPT_DIR/fm-guard.sh" || true
   if [ -n "$force" ]; then
+    # shellcheck source=bin/fm-captain-words.sh
+    . "$SCRIPT_DIR/fm-captain-words.sh"
+    fm_captain_words_import "$CONTROL_DATA" "$record" || die "retire --force needs the parent's captain's words record line"
     FM_HOME="$FM_ROOT" FM_ROOT_OVERRIDE="$FM_ROOT" \
       FM_STATE_OVERRIDE="$CONTROL_STATE" FM_DATA_OVERRIDE="$CONTROL_DATA" \
       FM_CONFIG_OVERRIDE="$TARGET_HOME/config" FM_TEARDOWN_GUARD_DONE=1 \
-      "$SCRIPT_DIR/fm-teardown.sh" "$id" --force
+      "$SCRIPT_DIR/fm-teardown.sh" "$id" --force --captain-instruction "$words"
   else
     FM_HOME="$FM_ROOT" FM_ROOT_OVERRIDE="$FM_ROOT" \
       FM_STATE_OVERRIDE="$CONTROL_STATE" FM_DATA_OVERRIDE="$CONTROL_DATA" \
@@ -747,7 +759,7 @@ case "${1:-}" in
   runpod-crews) shift; [ "$#" -eq 1 ] || usage; cmd_runpod_crews "$@" ;;
   sync) shift; [ "$#" -eq 1 ] || usage; cmd_sync "$@" ;;
   update) shift; [ "$#" -eq 1 ] || usage; cmd_update "$@" ;;
-  retire) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_retire "$@" ;;
+  retire) shift; [ "$#" -eq 1 ] || [ "$#" -eq 6 ] || usage; cmd_retire "$@" ;;
   ''|-h|--help|help) usage ;;
   *) die "unknown command: $1" ;;
 esac

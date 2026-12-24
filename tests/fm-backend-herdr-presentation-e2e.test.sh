@@ -565,10 +565,12 @@ spawn_secondmate_task() {
 
 teardown_task() {  # <id> <home>
   local id=$1 home=$2
+  printf 'discard %s' "$id" | FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-captain-words.sh" record \
+    --channel terminal --author captain >/dev/null || return 2
   FM_GATE_REFUSE_BYPASS=1 FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-teardown.sh" "$id" --force
+    "$ROOT/bin/fm-teardown.sh" "$id" --force --captain-instruction "discard $id"
 }
 
 finish_concurrent_spawn() {  # <id> <status> <stdout> <stderr>

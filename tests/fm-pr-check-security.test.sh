@@ -504,7 +504,7 @@ test_invalid_entrypoints_have_zero_side_effects() {
     before=$(state_snapshot "$dir/home/state")
     set +e
     FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/root" FM_TEST_GUARD_LOG="$dir/guard.log" \
-      "$TEARDOWN" "$value" --force > "$dir/stdout" 2> "$dir/stderr"
+      "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" "$value" > "$dir/stdout" 2> "$dir/stderr"
     rc=$?
     set -e
     [ "$rc" -ne 0 ] || fail "teardown accepted invalid task ID"
@@ -695,7 +695,7 @@ SH
   chmod 0700 "$dir/fakebin/tmux"
   touch "$dir/home/state/.last-watcher-beat"
   FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" PATH="$dir/fakebin:$BASE_PATH" \
-    "$TEARDOWN" Task_A.1 --force > "$dir/teardown.out" 2> "$dir/teardown.err" \
+    "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" Task_A.1 > "$dir/teardown.out" 2> "$dir/teardown.err" \
     || fail "safe lifecycle-compatible task ID could not be torn down"
   [ ! -e "$dir/home/state/Task_A.1.meta" ] \
     || fail "safe lifecycle-compatible task teardown retained metadata"
@@ -1385,7 +1385,7 @@ SH
   chmod +x "$fakebin/tmux"
   touch "$dir/home/state/.last-watcher-beat"
   FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" PATH="$fakebin:$BASE_PATH" \
-    "$TEARDOWN" task-a --force > "$dir/teardown.out" 2> "$dir/teardown.err" \
+    "$FM_TEST_FORCE_TEARDOWN" "$TEARDOWN" task-a > "$dir/teardown.out" 2> "$dir/teardown.err" \
     || fail "teardown cleanup fixture failed"
   [ ! -e "$dir/home/state/task-a.pr-poll-merge-notified" ] \
     || fail "teardown left the merge-notified marker"
