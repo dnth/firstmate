@@ -67,6 +67,7 @@ data/                personal fleet records; LOCAL, gitignored as a whole
   <id>/sessions/     teardown evidence archive of the worker's harness session directories under its tasktmp, mode 0700, byte-verified; a timestamped sibling when the destination exists; survives teardown (bin/fm-teardown.sh)
   <id>/inbox/        teardown evidence archive of state/<id>.inbox/, mode 0700, byte-verified; a timestamped sibling when the destination exists; survives teardown (bin/fm-teardown.sh)
   <id>/dispatch-resolution.json  the task's latest typed dispatch resolution record, written by bin/fm-dispatch-resolve.sh and bound by fm-spawn (docs/configuration.md "Typed dispatch resolution")
+  <id>/merge-offer-overrides.jsonl  append-only log of each --merge-offer-override reason, written by bin/fm-ext-emit.sh before it publishes a merge offer whose checks were skipped (bin/fm-ext-merge-offer-lib.sh)
 projects/            cloned repos; gitignored; read-only except under hard rule 1's concrete captain-approved project operation exception
 state/               volatile runtime signals; gitignored
   <id>.status        appended by crewmates: "<state>: <note>" wake-event lines, not current-state truth
