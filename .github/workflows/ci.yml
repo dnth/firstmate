@@ -415,7 +415,7 @@ jobs:
     # Intel, not macos-latest: the arm64 macOS pool is short of machines and GitHub
     # cancels the job unrun after about 15 minutes in the queue.
     runs-on: macos-26-intel
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - name: Run snapshot consumers with stock Bash
