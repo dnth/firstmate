@@ -14,6 +14,15 @@
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
 #
+# Filtered-output guard (every actor): a drain whose stdout is another pipeline
+# stage's input (`| grep`, `| head`, ...) presents nothing, advances no
+# cursor, and exits 5, because rows cut from that output are not printed again.
+# It also leaves state/.wake-drain-filtered-<actor>, and while that marker
+# exists --ack-through refuses with exit 5 and acknowledges nothing; the next
+# drain presented whole removes it. The stage is found through /proc, so a host
+# without /proc, or a harness that runs filters inside its own process, relies on
+# the shell guard's pre-tool check instead (docs/shell-guard.md).
+#
 # Communication Officer guard (main actor, only while the local ext-bridge is
 # active): --ack-through refuses with exit 4, acknowledging nothing and leaving
 # the queue untouched, while any request in state/ext-inbox/ has no reply
@@ -297,6 +306,43 @@ case "${1:-}" in
 esac
 
 [ "$ACTOR" != branch ] || require_branch_eligible_rows || exit 1
+
+FILTERED_MARKER="$STATE/.wake-drain-filtered-$ACTOR"
+
+# Whether this process's stdout, where the rows go, is a pipe that some process
+# reads as its standard input, which is what a later pipeline stage is. A
+# harness or a command substitution that captures the output reads it on
+# another descriptor, so it never matches. Stderr is not checked: a pipe there
+# is often inherited from an outer `2>&1 | tee log` wrapper.
+output_is_filtered() {
+  local reader
+  [ -p /proc/self/fd/1 ] || return 1
+  for reader in /proc/[0-9]*/fd/0; do
+    [ ! "$reader" -ef /proc/self/fd/1 ] || return 0
+  done
+  return 1
+}
+
+refuse_filtered_output() {
+  : > "$FILTERED_MARKER" || true
+  echo "wake drain: refusing - this output is piped into another command, so rows could be cut and never shown again; run bin/fm-wake-drain.sh alone and read all of it. Acknowledgement is refused until then." >&2
+  exit 5
+}
+
+# End a presentation: it counts as whole only if no filter was attached.
+finish_presentation() {
+  ! output_is_filtered || refuse_filtered_output
+  rm -f -- "$FILTERED_MARKER" || exit 1
+  assert_watcher_liveness
+  exit 0
+}
+
+if [ -z "$ACK_THROUGH" ]; then
+  ! output_is_filtered || refuse_filtered_output
+elif [ -e "$FILTERED_MARKER" ]; then
+  echo "wake drain: refusing to acknowledge - the last drain was piped into another command, so its full output was not presented; nothing was acknowledged. Run bin/fm-wake-drain.sh alone, handle everything it prints, then run the WAKE_ACK_REQUIRED command it prints." >&2
+  exit 5
+fi
 
 # Defense in depth for the supervision chain: this script runs at the top of
 # every wake-handling and recovery turn, so assert supervision health here too. A
@@ -1028,8 +1074,7 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
     printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
   fi
-  assert_watcher_liveness
-  exit 0
+  finish_presentation
 fi
 
 if [ "$SCOPED" = true ] && [ "$ACTOR" = main ]; then
@@ -1048,8 +1093,7 @@ if [ "$SCOPED" = true ] && [ "$ACTOR" = main ]; then
       echo "wake drain: status could not be presented safely" >&2
       exit 1
     }
-    assert_watcher_liveness
-    exit 0
+    finish_presentation
   fi
 fi
 
@@ -1127,5 +1171,4 @@ DRAIN_LOCK_HELD=false
   echo "wake drain: status could not be presented safely" >&2
   exit 1
 }
-assert_watcher_liveness
-exit 0
+finish_presentation

@@ -51,9 +51,11 @@
 # task records pr=). A remote secondmate's forced retirement ships the parent's
 # matching record line with the call; bin/fm-remote-secondmate-control.sh
 # imports it into the remote parent-route record, where the remote teardown
-# runs this same check. bin/fm-push-approve.sh checks the words before
-# writing a pre-push approval marker; its header owns which target they must
-# name. No environment setting skips it.
+# runs this same check. bin/fm-delete-authority.sh finds the words naming a
+# deletion's items with units and verifies them with check.
+# bin/fm-push-approve.sh checks the words before writing a pre-push approval
+# marker; its header owns which target they must name. No environment setting
+# skips it.
 #
 # Approval markers (the interface for guards that cannot ask, such as a
 # worker's pre-push hook or a shell pre-tool check): an approval step runs
@@ -71,6 +73,7 @@
 #       [--at-epoch <seconds>]                      # exact text on stdin
 #   fm-captain-words.sh check --words <text> [--within <N>[s|m|h|d]]
 #       [--names-task <task-id>] [--names-pr <number>]
+#   fm-captain-words.sh units [--within <N>[s|m|h|d]]
 #   fm-captain-words.sh path
 #
 # record: exit 0 recorded, 1 excluded (nothing written; reason on stderr),
@@ -78,10 +81,33 @@
 # check: exit 0 and print the newest matching record line; exit 1 with the
 #   refusal reason on stderr (not in the record, outside the window, or not
 #   naming the target); exit 2 bad usage.
+# units: print every message, sentence, or line check would match inside the
+#   window (default 24h), one {"epoch":<seconds>,"text":"<words>"} per line,
+#   oldest first, for a guard that must find which words name its target. The
+#   guard still passes the chosen words to check.
 # path: print the record path this home resolves.
 
 FM_CAPTAIN_WORDS_SCHEMA=fm-captain-words.v1
 FM_CAPTAIN_WORDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The one definition of which words a record holds: `units` is the matchable
+# text of a record line, `key` is how two units compare, and `entries` reads
+# the valid lines.
+# shellcheck disable=SC2016 # jq program text, not shell expansion.
+FM_CAPTAIN_WORDS_JQ='
+  def squeeze: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
+  def key: squeeze | sub("[.!]+$"; "") | sub(" $"; "") | ascii_downcase;
+  def units: if .channel == "discord-button" then [.text]
+    else [.text] + [.text | gsub("(?<t>[.!?]+)(?=\\s|$)"; "\(.t)\n") | splits("[\\r\\n]+")] end
+    | map(squeeze | select(key | . != "" and (endswith("?") | not)));
+  def entries: inputs
+    | (try fromjson catch null)
+    | select(type == "object" and .schema == $schema
+        and (.text | type == "string") and (.at | type == "string"))
+    | (try (.at | fromdateiso8601) catch null) as $epoch
+    | select($epoch != null)
+    | {epoch: $epoch, line: .};
+'
 
 # fm_captain_words_path <data-dir>
 fm_captain_words_path() {
@@ -218,21 +244,9 @@ fm_captain_words_check() {
   record=$(fm_captain_words_path "$data")
   match=
   if [ -f "$record" ] && [ ! -L "$record" ]; then
-    match=$(jq -Rnr --arg schema "$FM_CAPTAIN_WORDS_SCHEMA" --arg words "$words" '
-      def key: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")
-        | sub("[.!]+$"; "") | sub(" $"; "") | ascii_downcase;
-      def units: if .channel == "discord-button" then [.text | key]
-        else [.text | key]
-          + [.text | gsub("(?<t>[.!?]+)(?=\\s|$)"; "\(.t)\n") | splits("[\\r\\n]+") | key] end
-        | map(select(. != "" and (endswith("?") | not)));
+    match=$(jq -Rnr --arg schema "$FM_CAPTAIN_WORDS_SCHEMA" --arg words "$words" "$FM_CAPTAIN_WORDS_JQ"'
       ($words | key) as $w
-      | [inputs
-         | (try fromjson catch null)
-         | select(type == "object" and .schema == $schema
-             and (.text | type == "string") and (.at | type == "string"))
-         | (try (.at | fromdateiso8601) catch null) as $epoch
-         | select($epoch != null and $w != "" and any(units[]; . == $w))
-         | {epoch: $epoch, line: .}]
+      | [entries | select($w != "" and any(.line | units[]; key == $w))]
       | sort_by(.epoch) | last // empty
       | "\(.epoch)\n\(.line | tojson)"' "$record" 2>/dev/null) || match=
   fi
@@ -251,6 +265,17 @@ fm_captain_words_check() {
   fi
   # tojson keeps the record on one line, so the second line is the whole entry.
   printf '%s\n' "${match#*$'\n'}"
+}
+
+# fm_captain_words_units <data-dir> <within-seconds>
+fm_captain_words_units() {
+  local record now
+  record=$(fm_captain_words_path "$1")
+  [ -f "$record" ] && [ ! -L "$record" ] || return 0
+  now=$(date -u +%s)
+  jq -Rnc --arg schema "$FM_CAPTAIN_WORDS_SCHEMA" --argjson since "$((now - $2))" "$FM_CAPTAIN_WORDS_JQ"'
+    [entries | select(.epoch >= $since)] | sort_by(.epoch) | .[]
+    | {epoch, text: (.line | units | unique[])}' "$record"
 }
 
 fm_captain_words_target_label() {  # <task-id|''> <pr-number|''>
@@ -310,6 +335,15 @@ fm_captain_words_main() {
       seconds=$(fm_captain_words_window_seconds "$within") \
         || { printf 'fm-captain-words: --within takes N, Ns, Nm, Nh, or Nd\n' >&2; return 2; }
       fm_captain_words_check "$(fm_captain_words_data_dir)" "$words" "$seconds" "$task" "$pr" "$within"
+      ;;
+    units)
+      if [ "$#" -gt 0 ]; then
+        [ "$1" = --within ] && [ "$#" -eq 2 ] || return 2
+        within=$2
+      fi
+      seconds=$(fm_captain_words_window_seconds "$within") \
+        || { printf 'fm-captain-words: --within takes N, Ns, Nm, Nh, or Nd\n' >&2; return 2; }
+      fm_captain_words_units "$(fm_captain_words_data_dir)" "$seconds"
       ;;
     *)
       fm_captain_words_usage >&2

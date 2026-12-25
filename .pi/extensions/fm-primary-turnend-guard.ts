@@ -78,7 +78,8 @@ function runGuard(): Promise<{ code: number; stderr: string }> {
 
 // PreToolUse seatbelts (bin/fm-arm-pretool-check.sh, docs/arm-pretool-check.md;
 // bin/fm-cd-pretool-check.sh, docs/cd-guard.md;
-// bin/fm-python-pretool-check.sh, docs/python-guard.md). They piggyback on this
+// bin/fm-python-pretool-check.sh, docs/python-guard.md;
+// bin/fm-shell-guard-pretool-check.sh, docs/shell-guard.md). They piggyback on this
 // same extension file rather than separate ones so no extra Pi -e flag is needed
 // at launch - the primary already loads this file for the turn-end guard, and
 // pi.on("tool_call", ...) can block (verified 2026-07-09 against pi 0.80.5:
@@ -110,6 +111,10 @@ function runPythonCheck(command: string): Promise<{ code: number; stderr: string
   return runChecker("fm-python-pretool-check.sh", command);
 }
 
+function runShellGuardCheck(command: string): Promise<{ code: number; stderr: string }> {
+  return runChecker("fm-shell-guard-pretool-check.sh", command);
+}
+
 export default function (pi: ExtensionAPI) {
   pi.on?.("session_start", (event) => {
     const reason = String((event as { reason?: unknown }).reason ?? "");
@@ -138,6 +143,10 @@ export default function (pi: ExtensionAPI) {
     const pythonResult = await runPythonCheck(command);
     if (pythonResult.code === 2) {
       return { block: true, reason: pythonResult.stderr.trim() || "denied by the python-guard PreToolUse seatbelt" };
+    }
+    const shellGuardResult = await runShellGuardCheck(command);
+    if (shellGuardResult.code === 2) {
+      return { block: true, reason: shellGuardResult.stderr.trim() || "denied by the shell-guard PreToolUse seatbelt" };
     }
     const result = await runPretoolCheck(command);
     if (result.code !== 2) return {};

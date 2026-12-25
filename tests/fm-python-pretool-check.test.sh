@@ -447,7 +447,8 @@ test_stdio_harness_wiring() {
   cp "$ROOT/.claude/settings.json" "$repo/.claude/settings.json"
   cp "$ROOT/.codex/hooks.json" "$repo/.codex/hooks.json"
   cp "$ROOT/.grok/hooks/fm-primary-python-check.json" "$repo/.grok/hooks/fm-primary-python-check.json"
-  cp "$ROOT/bin/fm-arm-pretool-check.sh" "$ROOT/bin/fm-cd-pretool-check.sh" "$ROOT/bin/fm-cd-command-policy.mjs" "$repo/bin/"
+  cp "$ROOT/bin/fm-arm-pretool-check.sh" "$ROOT/bin/fm-cd-pretool-check.sh" "$ROOT/bin/fm-cd-command-policy.mjs" \
+    "$ROOT/bin/fm-shell-guard-pretool-check.sh" "$repo/bin/"
   for entry in claude codex grok; do
     case "$entry" in
       claude) config="$repo/.claude/settings.json" ;;

@@ -5,7 +5,7 @@ This document is the authoritative human-readable contract for the Python runner
 `bin/fm-python-pretool-check.sh` is the stable harness transport, opt-in gate, primary-checkout scope, and output renderer.
 The tracked harness adapters forward command text without classifying it.
 
-It belongs to the same family of primary-session guards as the watcher-arm seatbelt ([`arm-pretool-check.md`](arm-pretool-check.md)), the cd-guard ([`cd-guard.md`](cd-guard.md)), the subagent-shape guard ([`subagent-guard.md`](subagent-guard.md)), and the turn-end supervision guard ([`turnend-guard.md`](turnend-guard.md)).
+It belongs to the same family of primary-session guards as the watcher-arm seatbelt ([`arm-pretool-check.md`](arm-pretool-check.md)), the cd-guard ([`cd-guard.md`](cd-guard.md)), the shell guard ([`shell-guard.md`](shell-guard.md)), the subagent-shape guard ([`subagent-guard.md`](subagent-guard.md)), and the turn-end supervision guard ([`turnend-guard.md`](turnend-guard.md)).
 Those owners remain authoritative for their own contracts.
 
 ## Purpose and boundary

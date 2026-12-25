@@ -2130,8 +2130,8 @@ test_36_unanswered_requests_survive_filtered_drains_until_answered() {
   home="$TMP_ROOT/c36"
   setup_home "$home"
   slug=$(intake_ok "$home" "what is waiting on me" 360000000000000001)
-  out=$(home_env "$home" env -u FM_SUPERVISION_ACTOR "$DRAIN" 2>"$home/drain.err" \
-    | grep -v -E '^[0-9]{10}\s')
+  out=$(home_env "$home" env -u FM_SUPERVISION_ACTOR "$DRAIN" 2>"$home/drain.err")
+  out=$(printf '%s\n' "$out" | grep -v -E '^[0-9]{10}\s')
   assert_contains "$out" "EXT REQUESTS AWAITING ANSWER" "a row-filtered drain must still present the request section"
   assert_contains "$out" "ext-request $slug" "a row-filtered drain must still name the pending request"
   ack_receipt "$home" "$slug"
@@ -2163,8 +2163,8 @@ test_37_every_pending_request_is_listed_without_limit() {
     slug=$(intake_ok "$home" "pending request $i" "$message")
     slugs+=("$slug")
   done
-  out=$(home_env "$home" env -u FM_SUPERVISION_ACTOR "$DRAIN" 2>"$home/drain.err" \
-    | grep -v -E '^[0-9]{10}\s')
+  out=$(home_env "$home" env -u FM_SUPERVISION_ACTOR "$DRAIN" 2>"$home/drain.err")
+  out=$(printf '%s\n' "$out" | grep -v -E '^[0-9]{10}\s')
   assert_contains "$out" "EXT REQUESTS AWAITING ANSWER" "the drain must present the request section"
   for slug in "${slugs[@]}"; do
     printf '%s\n' "$out" | grep -Fx "ext-request $slug" >/dev/null \
@@ -3912,8 +3912,8 @@ PY
   [ -n "$slug" ] || fail "the attachment request must be filed"
   [ "$(jq -r '.skipped_attachments[0].reason' "$home/state/ext-inbox/$slug.json")" = uncached ] \
     || fail "the fixture must record the remote URL as uncached"
-  out=$(home_env "$home" env -u FM_SUPERVISION_ACTOR "$DRAIN" 2>/dev/null \
-    | grep -v -E '^[0-9]{10}\s')
+  out=$(home_env "$home" env -u FM_SUPERVISION_ACTOR "$DRAIN" 2>/dev/null)
+  out=$(printf '%s\n' "$out" | grep -v -E '^[0-9]{10}\s')
   assert_contains "$out" "Rejected attachment: remote.png (reason: uncached)" \
     "the drain must show a refused attachment with its name and reason"
   pass "61 a refused attachment is presented in the drain with its name and reason"

@@ -6,7 +6,7 @@ This document is the authoritative human-readable contract for the cd-guard PreT
 The tracked harness adapters forward command text without classifying it.
 
 It is one of a family of primary-session guards that share the same cross-harness hook machinery:
-the watcher-arm PreToolUse seatbelt (`bin/fm-arm-pretool-check.sh`, `docs/arm-pretool-check.md`), the cd-guard, the Python runner guard (`bin/fm-python-pretool-check.sh`, `docs/python-guard.md`), the subagent-shape guard (`bin/fm-subagent-pretool-check.sh`, `docs/subagent-guard.md`), and the turn-end supervision guard (`bin/fm-turnend-guard.sh`, `docs/turnend-guard.md`).
+the watcher-arm PreToolUse seatbelt (`bin/fm-arm-pretool-check.sh`, `docs/arm-pretool-check.md`), the cd-guard, the Python runner guard (`bin/fm-python-pretool-check.sh`, `docs/python-guard.md`), the shell guard (`bin/fm-shell-guard-pretool-check.sh`, `docs/shell-guard.md`), the subagent-shape guard (`bin/fm-subagent-pretool-check.sh`, `docs/subagent-guard.md`), and the turn-end supervision guard (`bin/fm-turnend-guard.sh`, `docs/turnend-guard.md`).
 
 ## Purpose and boundary
 

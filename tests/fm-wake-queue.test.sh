@@ -335,9 +335,49 @@ test_atomic_double_drain() {
   FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
     || fail "concurrent replay acknowledgement failed"
   [ ! -s "$state/.wake-queue" ] || fail "acknowledgement did not consume replayed records"
-  leftover=$(FM_STATE_OVERRIDE="$state" "$DRAIN" | awk -F '\t' 'NF == 5 { count++ } END { print count + 0 }')
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out1" 2>/dev/null || fail "post-acknowledgement drain failed"
+  leftover=$(awk -F '\t' 'NF == 5 { count++ } END { print count + 0 }' "$out1")
   [ "$leftover" -eq 0 ] || fail "acknowledged records replayed again"
   pass "concurrent drains replay until one post-handling acknowledgement consumes records"
+}
+
+# A drain read through a filter must not authorize an acknowledgement, whichever
+# end of the output the filter would have cut.
+test_filtered_drain_refuses_acknowledgement() {
+  local dir state out err sequence generation filter rc
+  dir=$(make_case filtered-drain)
+  state="$dir/state"
+  out="$dir/drain.out"
+  err="$dir/drain.err"
+  append_wake "$state" signal task-a.status "signal: $state/task-a.status" || fail "signal append failed"
+  append_wake "$state" stale 's:fm-task' 'stale: s:fm-task' || fail "stale append failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$err" || fail "first whole drain failed"
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9]*\) .*$/\1/p' "$err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation \(.*\)$/\1/p' "$err")
+  for filter in 'head -1' 'tail -1' 'grep stale'; do
+    # shellcheck disable=SC2086 # The filter is a command plus its arguments.
+    FM_STATE_OVERRIDE="$state" "$DRAIN" 2> "$err" | $filter > "$out"
+    rc=${PIPESTATUS[0]}
+    [ "$rc" -eq 5 ] || fail "a drain piped into '$filter' exited $rc instead of refusing"
+    [ ! -s "$out" ] || fail "a drain piped into '$filter' still presented rows: $(cat "$out")"
+    FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" 2> "$err"
+    rc=$?
+    [ "$rc" -eq 5 ] || fail "acknowledgement after a drain piped into '$filter' exited $rc instead of refusing"
+    grep -F 'full output was not presented' "$err" >/dev/null || fail "refusal did not say why: $(cat "$err")"
+    [ "$(awk 'END { print NR }' "$state/.wake-queue")" -eq 2 ] || fail "a refused acknowledgement consumed rows"
+  done
+  ( FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out"; echo "$?" > "$dir/inherited.rc" ) 2>&1 | cat > "$err"
+  [ "$(cat "$dir/inherited.rc")" -eq 0 ] || fail "a drain under an inherited stderr pipe was refused: $(cat "$err")"
+  [ "$(awk -F '\t' 'NF == 5' "$out" | wc -l)" -eq 2 ] || fail "a drain under an inherited stderr pipe lost rows: $(cat "$out")"
+
+  out=$(FM_STATE_OVERRIDE="$state" "$DRAIN" 2> "$err") || fail "a captured whole drain was refused: $(cat "$err")"
+  [ "$(printf '%s\n' "$out" | awk -F '\t' 'NF == 5' | wc -l)" -eq 2 ] || fail "the whole drain lost rows: $out"
+  sequence=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9]*\) .*$/\1/p' "$err")
+  generation=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation \(.*\)$/\1/p' "$err")
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
+    || fail "acknowledgement after a whole presentation was refused"
+  [ ! -s "$state/.wake-queue" ] || fail "acknowledgement after a whole presentation consumed nothing"
+  pass "a filtered drain presents nothing and blocks acknowledgement until a whole presentation"
 }
 
 test_drain_dedupes_obvious_duplicates() {
@@ -1935,6 +1975,7 @@ test_not_working_stale_enqueue_before_suppressor
 test_check_output_is_queued
 test_multiline_check_output_wakes_as_one_line
 test_atomic_double_drain
+test_filtered_drain_refuses_acknowledgement
 test_drain_dedupes_obvious_duplicates
 test_drain_presents_every_distinct_check_payload
 test_drain_asserts_watcher_liveness
