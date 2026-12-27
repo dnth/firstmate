@@ -171,12 +171,17 @@ def run_pass(
         finally:
             if process.poll() is None:
                 # Chrome runs in a process group of its own. Bombadil closes it on an interrupt, not when killed.
-                process.send_signal(signal.SIGINT)
+                previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
                 try:
-                    process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                    process.send_signal(signal.SIGINT)
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                finally:
+                    for sig, handler in previous.items():
+                        signal.signal(sig, handler)
     elapsed = time.monotonic() - started
     text = log_path.read_text(encoding="utf-8", errors="replace")
     read_hits(text, spec, hits)
