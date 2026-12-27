@@ -163,18 +163,20 @@ def run_pass(
     started = time.monotonic()
     timed_out = False
     with log_path.open("w", encoding="utf-8") as log:
-        # Its own process group, so the browser goes away with it whatever happens.
         process = subprocess.Popen(command, cwd=out / "rules", stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             process.wait(timeout=seconds + 120)
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
+            if process.poll() is None:
+                # Chrome runs in a process group of its own. Bombadil closes it on an interrupt, not when killed.
+                process.send_signal(signal.SIGINT)
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
     elapsed = time.monotonic() - started
     text = log_path.read_text(encoding="utf-8", errors="replace")
     read_hits(text, spec, hits)
