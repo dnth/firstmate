@@ -214,6 +214,7 @@ Recent equivalent evidence stands in for the pilot.
 Unrelated tasks run in parallel regardless.
 Write the task-specific brief under section 11 before spawning.
 Load `hillclimb` before scoping, briefing, or executing sustained improvement of one measurable metric toward a target.
+When preparing a release that changes a web UI, first have a worker run [`skills/bombadil-ui-check`](skills/bombadil-ui-check/SKILL.md) against a throwaway copy and report each hit it confirmed by hand; it informs the release decision and is never a CI job or required check.
 Load `upstream-port` before porting an upstream Firstmate change into this fork and on an `upstream-port-reminder` check wake; it owns the porting procedure and the weekly candidate-digest handling.
 
 ### Dispatch and supervision handoff

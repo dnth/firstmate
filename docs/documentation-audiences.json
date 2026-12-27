@@ -543,6 +543,10 @@
       "audience": "public-product"
     },
     {
+      "path": "skills/bombadil-ui-check/SKILL.md",
+      "audience": "public-product"
+    },
+    {
       "path": "skills/colab-operator/LICENSE.md",
       "audience": "public-product"
     },

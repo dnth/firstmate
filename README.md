@@ -271,6 +271,7 @@ Firstmate's skills live in two separate places with different audiences:
   `skills/stow` intentionally shares no code with the firstmate-internal `.agents/skills/stow` it is named after, so the two can evolve independently.
   [`skills/colab-operator`](skills/colab-operator/SKILL.md) provisions, drives, and stops Google Colab GPU/TPU sessions through the `colab` CLI, including one-shot jobs, file sync, and compute-unit checks.
   See the [license notice](skills/colab-operator/LICENSE.md) for Firstmate's modifications and upstream attribution.
+  [`skills/bombadil-ui-check`](skills/bombadil-ui-check/SKILL.md) clicks through a throwaway copy of a web app at random with [Bombadil](https://github.com/antithesishq/bombadil) and checks generic UI rules, for use by hand before a UI release.
 
 ## Documentation
 
