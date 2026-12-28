@@ -154,14 +154,27 @@ fm_pending_reply_extract_status_corrs() {  # <text>
     | tr 'A-F' 'a-f' || true
 }
 
-# 0 if <text> carries the exact correlation token for <corr_id>.
+# 0 if <text> carries the exact correlation token for <corr_id>, in the same
+# forms fm_pending_reply_extract_status_corrs prints. Status scans call this per
+# line, so it starts no process.
 fm_pending_reply_text_has_corr() {  # <text> <corr_id>
-  local text=$1 corr=$2 candidate
-  printf '%s' "$corr" | grep -Eq '^[A-Fa-f0-9]{16}$' || return 1
-  corr=$(printf '%s' "$corr" | tr 'A-F' 'a-f')
-  while IFS= read -r candidate; do
-    [ "$candidate" = "$corr" ] && return 0
-  done < <(fm_pending_reply_extract_status_corrs "$text")
+  local text=$1 corr=$2
+  case "$text" in *corr=*) ;; *) return 1 ;; esac
+  [ "${#corr}" -eq 16 ] || return 1
+  case "$corr" in *[!0123456789ABCDEFabcdef]*) return 1 ;; esac
+  # Only the id ignores case, so match it as a glob of [aA]-style pairs.
+  corr=${corr//[aA]/[aA]}
+  corr=${corr//[bB]/[bB]}
+  corr=${corr//[cC]/[cC]}
+  corr=${corr//[dD]/[dD]}
+  corr=${corr//[eE]/[eE]}
+  corr=${corr//[fF]/[fF]}
+  text=${text//[$'\t\n']/ }
+  text=" $text "
+  # shellcheck disable=SC2254 # $corr is a validated id glob, not free text.
+  case "$text" in
+    *\ corr=$corr\ *|*\ \[corr=$corr\]\ *|*\ \[corr=$corr\]:\ *|*\ \(corr=$corr\)\ *) return 0 ;;
+  esac
   return 1
 }
 

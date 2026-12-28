@@ -580,9 +580,7 @@ cmd_ingest() {
     fm_pending_reply_try_resolve "$STATE" "$corr" "$status_file" >/dev/null 2>&1 || true
   done < <(
     if [ -f "$tmp/accepted" ]; then
-      while IFS= read -r line || [ -n "$line" ]; do
-        fm_pending_reply_extract_status_corrs "$line"
-      done < "$tmp/accepted"
+      fm_pending_reply_extract_status_corrs "$(cat "$tmp/accepted")"
     fi | awk '!seen[$0]++'
   )
   if [ -n "$seq" ]; then
