@@ -16,6 +16,7 @@ import { createPrimaryWatchCore, ompNativeProcessIdentity, type WakeDeliveryEvid
 import {
   createBranchDispatchOffer,
   FM_BRANCH_DISPATCH_EVENT,
+  landedTaskOfTrigger,
   MERGE_NOTE_BOAT,
   scopeForUnreadWake,
 } from "./lib/fm-branch-dispatch.ts";
@@ -435,6 +436,72 @@ export function installCaptainWordsRecord(
   });
 }
 
+// Refusing `wait` on background commands (docs/supervision-protocols/omp.md).
+// OMP's `wait` holds the turn open until a job settles, and a captain message
+// that arrives meanwhile queues behind the whole turn. A background command's
+// result starts the supervisor's next turn by itself, so ending the turn loses
+// nothing. A wait that only agents can end stays allowed.
+export const WAIT_REFUSAL =
+  "wait refused: background commands are still running, and waiting on them keeps the captain's messages queued. " +
+  "End the turn now; each command's result starts your next turn. " +
+  "wait is allowed only for an answer an agent owes you, or while only agents are running.";
+
+type WaitContext = Partial<Pick<ExtensionContext, "getAsyncJobSnapshot">> & { agent?: { kind?: string } };
+
+function backgroundCommands(ctx: WaitContext | undefined): string[] {
+  return (ctx?.getAsyncJobSnapshot?.()?.running ?? []).filter((job) => job.type !== "task").map((job) => job.id);
+}
+
+// OMP counts an answer as owed from a direct message until that agent's first
+// real reply, within one run; a progress note or a broadcast is neither.
+function askedAgent(path: unknown): string {
+  const match = /^agent:\/\/([^/?#]+)([^#]*)/.exec(typeof path === "string" ? path : "");
+  return match && match[1] !== "all" && !/[?&]progress\b/.test(match[2]) ? match[1] : "";
+}
+
+export function installWaitRefusal(omp: Pick<ExtensionAPI, "on">): {
+  refuse(ctx: WaitContext | undefined): string;
+  turnResumesByItself(ctx: WaitContext | undefined): boolean;
+} {
+  const owedAnswers = new Set<string>();
+  const leftRunning = new Set<string>();
+  let refusedThisRun = false;
+  omp.on("tool_result", (event) => {
+    if (event.toolName !== "write" || event.isError) return;
+    const agent = askedAgent((event.input as { path?: unknown } | undefined)?.path);
+    if (agent) owedAnswers.add(agent);
+  });
+  omp.on("message_start", (event) => {
+    const message = event.message as { customType?: unknown; details?: { from?: unknown; progress?: unknown; broadcast?: unknown } };
+    if (message.customType !== "irc:incoming" || message.details?.progress || message.details?.broadcast) return;
+    owedAnswers.delete(String(message.details?.from ?? ""));
+  });
+  omp.on("agent_end", (event) => {
+    if (event.willContinue) return;
+    owedAnswers.clear();
+    refusedThisRun = false;
+  });
+  return {
+    refuse(ctx) {
+      // Runtimes without an agent identity only ever load this in the main agent.
+      if (ctx?.agent?.kind !== undefined && ctx.agent.kind !== "main") return "";
+      if (owedAnswers.size > 0 || backgroundCommands(ctx).length === 0) return "";
+      refusedThisRun = true;
+      return WAIT_REFUSAL;
+    },
+    // Ending the turn on a running command is what the refusal asks for, and
+    // that command's result starts the turn whose stop check covers the owed
+    // work. Each command excuses one such ending, or every one where a wait was
+    // refused, so a command that never finishes cannot hide owed work for good.
+    turnResumesByItself(ctx) {
+      const running = backgroundCommands(ctx);
+      const firstEnding = running.some((id) => !leftRunning.has(id));
+      for (const id of running) leftRunning.add(id);
+      return running.length > 0 && (refusedThisRun || firstEnding);
+    },
+  };
+}
+
 export default function (omp: ExtensionAPI) {
   if (!primaryIntegrationApplies()) return;
   publishNativeProcessIdentity();
@@ -477,6 +544,7 @@ export default function (omp: ExtensionAPI) {
   });
   const taskInboxDoorbell = installTaskInboxDoorbell(omp, { observeTurns: false, deferUntilTurnStart: true });
   installSilentWakeTurns(omp);
+  const waitRefusal = installWaitRefusal(omp);
   let pendingStartupNudge = "";
 
   // Hidden next-turn delivery with triggerTurn. OMP schedules an internal
@@ -525,8 +593,9 @@ export default function (omp: ExtensionAPI) {
   // event bus; a live, enabled branch extension calls accept() synchronously
   // inside its handler (EventBus.emit runs a synchronous handler to completion
   // before returning), so reading offer.accepted right after emit routes
-  // branch-vs-main. A check-kind trigger (merge polls, relay mentions,
-  // credential/auth failures) is never offered - it stays main-owned - and with
+  // branch-vs-main. A check-kind trigger (relay mentions, credential/auth
+  // failures) is never offered - it stays main-owned - except a merged PR whose
+  // landing row scopeForUnreadWake granted for task cleanup. With
   // no branch extension loaded no one accepts, so every wake falls through to
   // main exactly as before.
   // Whether one actionable-close message is decision-owned: a signal close
@@ -555,9 +624,10 @@ export default function (omp: ExtensionAPI) {
 
   const offerWakeToBranch = (message: string): Promise<void> | null => {
     const heartbeat = /^heartbeat($|:)/.test(message);
-    const isCheckTrigger = /^check:/.test(message);
     const scope = scopeForUnreadWake(state, heartbeat);
-    const eligible = !isCheckTrigger && !decisionOwnedTrigger(message, scope) && scope.eligible;
+    const landedTask = landedTaskOfTrigger(message);
+    const mainOwnedCheck = /^check:/.test(message) && !scope.landings.some(({ task }) => task === landedTask);
+    const eligible = !mainOwnedCheck && !decisionOwnedTrigger(message, scope) && scope.eligible;
     const offer = createBranchDispatchOffer(message, scope.projects, heartbeat, eligible);
     omp.events?.emit?.(FM_BRANCH_DISPATCH_EVENT, offer);
     return offer.accepted ? offer.settlement : null;
@@ -739,11 +809,13 @@ export default function (omp: ExtensionAPI) {
   // or Communication Officer requests still owed an answer). Owed work is only
   // checked for the lock-owning session outside away mode, the only states in
   // which this session is the one that drains, and it rides along with a
-  // supervision continuation so the single continuation carries both.
+  // supervision continuation so the single continuation carries both. Owed
+  // work is left to the turn a running background command will start
+  // (installWaitRefusal); the supervision check never is.
   omp.on("session_stop", async (event, ctx): Promise<SessionStopEventResult | undefined> => {
     stopCheckedThisRun = true;
     const guard = event.stop_hook_active ? undefined : await runGuard(event);
-    const work = await owedWorkHere();
+    const work = waitRefusal.turnResumesByItself(ctx) ? undefined : await owedWorkHere();
     const summary = work ? pendingWorkSummary(work) : "";
     if (event.stop_hook_active) {
       // The bound is spent; the turn may end, but never silently.
@@ -780,7 +852,11 @@ export default function (omp: ExtensionAPI) {
     return { continue: true, additionalContext: encodeOperationalInput("turn-end-guard", owedWork) };
   });
 
-  omp.on("tool_call", async (event) => {
+  omp.on("tool_call", async (event, ctx) => {
+    if (event.toolName === "wait") {
+      const reason = waitRefusal.refuse(ctx);
+      return reason ? { block: true, reason } : {};
+    }
     const delegation = await runChecker("fm-subagent-pretool-check.sh", "--tool", event.toolName);
     if (delegation.code === 2) {
       return { block: true, reason: delegation.stderr.trim() || "denied by the delegation-shape seatbelt" };

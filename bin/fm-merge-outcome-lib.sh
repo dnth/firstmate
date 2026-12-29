@@ -24,9 +24,10 @@
 # is committed, so a failed commit stays eligible for at-least-once retry and
 # may rarely duplicate rather than leave a merge silent.
 #
-# The main-home row is an ordinary check-kind wake, which every supervision
-# actor (including the OMP supervision branch's dispatch classifier) already
-# treats as main-owned, so a merge outcome never routes to the branch.
+# The local row is an ordinary check-kind wake. Its key and payload shape are
+# also what lets the OMP supervision branch take it for task cleanup, so change
+# them together with .omp/extensions/lib/fm-branch-dispatch.ts, which owns which
+# landings the branch may take and which stay on main.
 #
 # Sourced by bin/fm-pr-merge.sh, bin/fm-watch.sh, and tests. No side effects on
 # source beyond its sourced libraries.

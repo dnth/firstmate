@@ -30,6 +30,7 @@ For any custom `state/<id>.check.sh` you write yourself, keep it an ordinary sin
 Retire a custom check only through `bin/fm-check-unregister.sh <id>` (or `bin/fm-teardown.sh` for a spawned task); never hand-compose an `rm` with `$STATE`/`$ID`.
 
 Tear down a ship task only after landing is confirmed.
+On an OMP primary outside away mode, do not tear down straight after your own `bin/fm-pr-merge.sh`: report the landing, then clean up only once your own wake drain presents that task's merge-landed row, because the supervision branch may take that cleanup; [Merged PRs](../../../docs/omp-supervision-branch.md#merged-prs) owns this rule.
 For a remote second mate's PR, follow the [primary-owned landing procedure](../../../docs/remote-secondmates.md#landing-owner) before releasing its finished worker at PR-ready; the ordinary teardown proofs still apply.
 On the captain's merge word for such a PR, use the primary's landing id with `bin/fm-pr-merge.sh` (its header owns the invocation); relay any custody refusal and use only the captain's exact words for an override.
 Never run `bin/fm-pr-check.sh` on a second mate's own id; it refuses.

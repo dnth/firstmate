@@ -66,6 +66,7 @@ Every other direct `FM_GUARD_GRACE` reader (`bin/fm-guard.sh`, the strict-watche
 - Pi listens for `agent_settled` in `.pi/extensions/fm-primary-turnend-guard.ts`, runs once per logical agent run, and calls `pi.sendUserMessage(..., { deliverAs: "followUp" })` once when the guard returns 2.
 - OMP listens for its blocking `session_stop` event in `.omp/extensions/fm-primary-omp.ts` and returns `{ continue: true, additionalContext }` once when the guard returns 2.
   The same handler also checks owed work for the lock-owning session outside away mode: unacknowledged main-owned wake rows and Communication Officer requests still owed an answer under the rules owned by [`fm_ext_owed_requests`](../bin/fm-ext-overdue-lib.sh).
+  That owed-work check stands aside while a background command is running, once per command and after any refused `wait`, because the command's result starts a turn that is checked again; the supervision guard itself never stands aside.
   Owed work continues the turn once, riding the supervision continuation when both apply, and the prompt adds a visible-ack instruction when a provider refusal occurred in the run and a request has no reply yet or the scan was inconclusive.
   The handler stops waiting for the scan after 15 seconds, inside OMP's 30-second handler deadline, and leaves it running because its live-task lookup can be recording task metadata.
   A timeout, a nonzero scan-process exit, or malformed output is inconclusive and takes the same continuation or warning path as counted owed work.

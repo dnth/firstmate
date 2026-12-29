@@ -3564,6 +3564,71 @@ if (await stop(false) !== undefined) throw new Error("a lock-refused session was
 writeFileSync(`${state}/.lock`, `${process.pid}\n`);
 holder.kill();
 
+// `wait` holds the turn open while a background command runs, so messages queue
+// behind it. The supervisor session is refused; an answer an agent owes is not.
+{
+  const bash = { id: "sh-2", type: "bash", status: "running", label: "bin/fm-wake-drain.sh" };
+  const agentJob = { id: "Scout", type: "task", status: "running", label: "Scout" };
+  const wait = (running, extra = {}) => fire("tool_call", { type: "tool_call", toolName: "wait", input: {} }, {
+    ...context, agent: { kind: "main" }, getAsyncJobSnapshot: () => ({ running, recent: [] }), ...extra,
+  });
+  const send = (path, isError = false) =>
+    fire("tool_result", { type: "tool_result", toolName: "write", input: { path, content: "hi" }, isError }, context);
+  const reply = (from, details = {}) => fire("message_start", {
+    message: { role: "custom", customType: "irc:incoming", content: "reply", details: { from, ...details } },
+  }, context);
+  const refused = async (label, running, extra) => {
+    const result = await wait(running, extra);
+    if (result?.block !== true) throw new Error(`${label}: wait was not refused: ${JSON.stringify(result)}`);
+    return result.reason;
+  };
+  const allowed = async (label, running, extra) => {
+    const result = await wait(running, extra);
+    if (result?.block) throw new Error(`${label}: wait was refused: ${result.reason}`);
+  };
+  await fire("turn_start", { type: "turn_start" }, context);
+  await allowed("nothing running", []);
+  await allowed("only an agent running", [agentJob]);
+  await allowed("no job snapshot", [], { getAsyncJobSnapshot: () => null });
+  await allowed("a subagent's own command", [bash], { agent: { kind: "sub" } });
+  // A command left running can leave its row unacknowledged, so the stop check
+  // lets the turn end - once per command, or whenever a wait was refused.
+  writeFileSync(`${state}/.wake-queue`, "0\t9\tsignal\tcrew-w.status\tsignal: crew-w.status\n");
+  const running = { ...context, getAsyncJobSnapshot: () => ({ running: [bash], recent: [] }) };
+  const stopWith = (ctx) => fire("session_stop", {
+    type: "session_stop", messages: [], turn_id: 1, session_id: "sess-one",
+    stop_hook_active: false, signal: new AbortController().signal,
+  }, ctx);
+  if (await stopWith(running) !== undefined) throw new Error("the stop check forced a turn a running command will resume");
+  if ((await stopWith(running))?.continue !== true) throw new Error("one endless command hid owed work twice");
+  expectIncludes(await refused("a background command", [bash]), ["End the turn now", "starts your next turn", "answer an agent owes you"], "wait refusal");
+  await refused("a runtime without agent identity", [bash], { agent: undefined });
+  if (await stopWith(running) !== undefined) throw new Error("the stop check forced a turn the wait refusal ended");
+  if ((await stopWith(context))?.continue !== true) throw new Error("a finished command still hid owed work");
+  await settle();
+  if ((await stopWith(running))?.continue !== true) throw new Error("a wait refusal outlived its run");
+  writeFileSync(`${state}/.wake-queue`, "");
+  await settle();
+  // An answer an agent owes keeps the wait allowed until that agent replies.
+  await send("agent://Scout");
+  await allowed("an owed answer", [bash]);
+  await reply("Other");
+  await reply("Scout", { progress: true });
+  await reply("Scout", { broadcast: true });
+  await allowed("an answer still owed", [bash]);
+  await reply("Scout");
+  await refused("an answered question", [bash]);
+  await send("agent://Scout", true);
+  await send("agent://all");
+  await send("agent://Scout?progress");
+  await send("notes/agent.md");
+  await refused("no question asked", [bash]);
+  await send("agent://Scout");
+  await settle();
+  await refused("a question from an earlier run", [bash]);
+  await settle();
+}
+
 // Nothing owed: nothing forced, nothing warned on any path.
 rmSync(`${state}/ext-inbox/${slug}.json`);
 const before = notices.length;
@@ -3580,7 +3645,7 @@ JS
   printf 'stop\n' > "$fixture/state/watch-stop" 2>/dev/null || true
   expect_code 0 "$status" "OMP turn end with owed work"
   assert_contains "$out" omp-unacked-turn-end-ok "a turn ended silently with owed work: $out"
-  pass "OMP continues once for owed wakes or requests, rides supervision repair, and warns otherwise"
+  pass "OMP continues once for owed wakes or requests, rides supervision repair, warns otherwise, and refuses a wait on background commands"
 }
 
 test_native_omp_delivered_handoff_does_not_suppress_queue_notification() {

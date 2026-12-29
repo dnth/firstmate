@@ -99,6 +99,7 @@ import {
   scopeForUnreadWake,
   writeEligibleRowsSnapshot,
   type BranchDispatchOffer,
+  type BranchLanding,
   type BranchStatusSnapshotEntry,
 } from "./lib/fm-branch-dispatch.ts";
 import { buildBranchModelItems, FOLLOW_MAIN_VALUE } from "./lib/fm-branch-model-picker.ts";
@@ -488,6 +489,11 @@ export default function (pi: ExtensionAPI) {
   // During a signal or stale prompt, reports are restricted to the tasks named
   // by that prompt's granted rows. Heartbeat reviews remain unscoped.
   let wakeTaskScope: { rows: string[]; tasks: Set<string> } | null = null;
+  // The merged PRs granted to the open prompt, heartbeats included, and which
+  // of them it has reported. Cleanup removes the task's own records, so this is
+  // what still guarantees that main hears about each landing.
+  let wakeLandings = new Map<string, string>();
+  const reportedLandings = new Set<string>();
   // The granting-time status identity snapshot published beside the eligible
   // rows: task -> {endpoint, ident}. Outcome appends bind their covered event
   // span to it, and the settle check uses it to prove every granted
@@ -1075,7 +1081,7 @@ export default function (pi: ExtensionAPI) {
       execute: async (_toolCallId, params) => {
         const task = String((params as { task: unknown }).task || "").trim();
         const verdictRaw = String((params as { verdict: unknown }).verdict || "");
-        const summary = String((params as { summary: unknown }).summary || "").trim();
+        let summary = String((params as { summary: unknown }).summary || "").trim();
         const wake = String((params as { wake?: unknown }).wake ?? "").trim();
         const silent = (params as { silent?: unknown }).silent === true;
         if (
@@ -1090,7 +1096,11 @@ export default function (pi: ExtensionAPI) {
             isError: true,
           };
         }
-        const verdict = verdictRaw as Verdict;
+        // A landing is a finished work product: it always reaches the captain,
+        // with its link, whatever verdict the branch chose.
+        const landedUrl = wakeLandings.get(task);
+        const verdict: Verdict = landedUrl ? "captain" : verdictRaw as Verdict;
+        if (landedUrl && !summary.includes(landedUrl)) summary = `${summary} ${landedUrl}`;
         const scopeRefusal = wakeScopeRefusal(task);
         if (scopeRefusal) {
           return { content: [{ type: "text", text: scopeRefusal }], details: undefined, isError: true };
@@ -1111,7 +1121,10 @@ export default function (pi: ExtensionAPI) {
           }
           const span = grantStatusSnapshot?.get(task);
           if (span) {
-            appendArgs.push("--advisory-kind", wakeAdvisoryKind === "worker" ? "worker" : (span.advisoryKind ?? "status"));
+            // Cleanup removes the status log a worker or decision advisory is
+            // re-checked against, which would suppress a landing's only note.
+            const spanKind = wakeAdvisoryKind === "worker" ? "worker" : (span.advisoryKind ?? "status");
+            appendArgs.push("--advisory-kind", landedUrl ? "status" : spanKind);
             appendArgs.push("--advisory-key", span.advisoryKey ?? "-");
             appendArgs.push("--advisory-endpoint", String(span.endpoint), "--advisory-ident", span.ident);
           }
@@ -1156,6 +1169,7 @@ export default function (pi: ExtensionAPI) {
             };
           }
           durableReportRevision += 1;
+          if (landedUrl) reportedLandings.add(task);
           return {
             content: [{
               type: "text",
@@ -1349,6 +1363,33 @@ ${context.command}
     }
   }
 
+  // A landing row the branch acknowledged without a report is gone from the
+  // queue, so main would never learn of the merge: record and send it here. A
+  // row still queued needs nothing, because the released grant returns it to
+  // main. Returns every unreported landed task so the wake cannot settle.
+  async function recoverUnreportedLandings(
+    expectedGeneration: number,
+    landings: readonly BranchLanding[],
+  ): Promise<string[]> {
+    const unreported = landings.filter(({ task }) => !reportedLandings.has(task));
+    if (unreported.length === 0) return [];
+    let queued = new Set<string>();
+    try {
+      queued = new Set(readFileSync(`${state}/.wake-queue`, "utf8").split(/\r?\n/).map((line) => line.split("\t")[1] ?? ""));
+    } catch {
+      // An unreadable queue proves nothing is left for main, so send the note.
+    }
+    for (const { task, url } of unreported.filter(({ seq }) => !queued.has(seq))) {
+      const summary = `PR merged, but its cleanup was not reported; check whether the task is closed. ${url}`;
+      await enqueueDelivery(async () => {
+        if (!(await actingAsOwner(expectedGeneration))) return;
+        const appended = await runOutcomeScript(["append", "--task", task, "--verdict", "captain", "--summary", summary, "--advisory-kind", "status"]);
+        if (appended.ok) await mergeIntoMain(expectedGeneration, appended.stdout, task, "captain", summary, false);
+      });
+    }
+    return unreported.map(({ task }) => task);
+  }
+
   function enqueueWake(message: string, acceptedGeneration: number, recoveryProbe = false): Promise<void> {
     const delivery = branchChain
       .then(async () => {
@@ -1365,7 +1406,7 @@ ${context.command}
         }
         const heartbeat = /^heartbeat($|:)/.test(message);
         const scope = scopeForUnreadWake(state, heartbeat);
-        // A newly-arrived main-owned (check-kind) row never bounces this whole
+        // A newly-arrived main-owned check row never bounces this whole
         // recheck back to main - scopeForUnreadWake excludes it from
         // eligibleSeqs rather than vetoing the scan. A genuinely empty queue,
         // or one that simply has nothing (or nothing further) eligible for the
@@ -1418,6 +1459,8 @@ ${context.command}
         // reason lets the outcome store derive the advisory kind from the
         // covered status span (issue #74).
         wakeAdvisoryKind = /^stale[ :]/.test(message) ? "worker" : "";
+        reportedLandings.clear();
+        wakeLandings = new Map(scope.landings.map(({ task, url }) => [task, url]));
         try {
           await session.prompt(
             `FIRSTMATE SUPERVISION WAKE: ${message}\n\nHandle this per your operating procedure. Do not finish this turn until you have completed, in order: fm_branch_report, the exact WAKE_ACK_REQUIRED command, and release of every task lease you claimed.`,
@@ -1431,7 +1474,9 @@ ${context.command}
         } finally {
           wakeTaskScope = null;
           wakeAdvisoryKind = "";
+          wakeLandings = new Map();
         }
+        const unreportedLandings = await recoverUnreportedLandings(acceptedGeneration, scope.landings);
         const providerError = settledPromptProviderError(sessionManager, entryOffset);
         if (providerError) {
           const detail = `supervision branch provider failed after construction: ${providerError}`;
@@ -1443,11 +1488,16 @@ ${context.command}
         if (durableReportRevision <= reportRevisionBeforePrompt) {
           throw new Error("supervision branch prompt settled but produced no durable outcome for its claimed wake rows");
         }
+        if (unreportedLandings.length > 0) {
+          throw new Error(`supervision branch prompt settled without reporting the merged PR of ${unreportedLandings.join(", ")}`);
+        }
         // Per-completion coverage: every granted completion must be discharged
         // by a report (recorded) or a delivery receipt (delivered). A pending
         // row means the branch acknowledged a completion it never reported and
         // no receipt covers, so the wake can never settle silently.
         for (const [task, entry] of grantStatusSnapshot ?? new Map<string, BranchStatusSnapshotEntry>()) {
+          // A reported landing whose cleanup ran has no status log left to scan.
+          if (reportedLandings.has(task) && !existsSync(`${state}/${task}.status`)) continue;
           const scan = await enqueueDelivery(() =>
             runOutcomeScript([
               "completions",

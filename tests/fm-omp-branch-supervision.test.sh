@@ -302,6 +302,11 @@ test_role_partition_refuses_the_branch_actor() {
   [ $? -eq 6 ] || fail "forced teardown did not refuse the branch actor"
   assert_contains "$out" "cannot discard work" "forced-teardown refusal lost its diagnostic"
 
+  # Ordinary cleanup is shared: the branch is stopped only by the missing task.
+  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-teardown.sh" task-x 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] && [ "$status" -ne 6 ] || fail "unforced teardown did not reach its task lookup for the branch actor (exit $status): $out"
+
   # Main (no actor set) passes every guard: each fails later for its ordinary
   # reason (invalid args / missing task), never the lease refusal 6.
   FM_HOME="$home" "$ROOT/bin/fm-pr-merge.sh" >/dev/null 2>&1
@@ -488,6 +493,50 @@ test_omp_scope_resolves_reportable_tasks_from_granted_rows() {
   ' 2>&1) || fail "OMP dispatch scope failed: $out"
   assert_contains "$out" "scope resolved" "OMP dispatch scope did not resolve reportable tasks"
   pass "OMP dispatch resolves signal and stale rows to the branch report task and excludes checks"
+}
+
+# A merged PR leaves only cleanup, so its row is the one check row the branch
+# may take. A task that is held, waiting on a decision, owed a public reply, not
+# a ship, or unknown here keeps its landing on main without vetoing the rest.
+test_omp_scope_grants_only_plain_landings() {
+  local state out task seq=0 url
+  state="$TMP_ROOT/scope-landings/state"
+  mkdir -p "$state"
+  for task in plain held asked linked mention scout nostatus mismatch; do
+    printf 'project=project-a\nkind=ship\n' > "$state/$task.meta"
+    printf 'done: %s finished\n' "$task" > "$state/$task.status"
+  done
+  printf 'captain-held: waiting for the captain\n' >> "$state/held.status"
+  printf 'needs-decision: pick a route\n' >> "$state/asked.status"
+  printf 'ext_request=discord:1\n' >> "$state/linked.meta"
+  printf 'x_request=9\n' >> "$state/mention.meta"
+  printf 'project=project-a\nkind=scout\n' > "$state/scout.meta"
+  rm "$state/nostatus.status"
+  for task in plain held asked linked mention scout nostatus unknown; do
+    seq=$((seq + 1))
+    url="https://github.com/o/r/pull/$seq"
+    printf '1\t%s\tcheck\tmerged-%s-%s\tcheck: merge landed: %s %s\n' "$seq" "$task" "$url" "$task" "$url"
+  done > "$state/.wake-queue"
+  {
+    printf '1\t9\tcheck\tmerged-other-https://github.com/o/r/pull/9\tcheck: merge landed: mismatch https://github.com/o/r/pull/9\n'
+    printf '1\t10\tcheck\tci-main\tcheck: main is red\n'
+    printf '1\t11\tcheck\tmerged-plain-https://github.com/o/r/pull/11\tcheck: merge landed: plain https://github.com/o/r/pull/11\n'
+  } >> "$state/.wake-queue"
+  out=$(STATE_PATH="$state" DISPATCH_PATH="$ROOT/.omp/extensions/lib/fm-branch-dispatch.ts" node --experimental-strip-types --input-type=module -e '
+    const { scopeForUnreadWake, landedTaskOfTrigger } = await import(process.env.DISPATCH_PATH);
+    for (const heartbeat of [false, true]) {
+      const scope = scopeForUnreadWake(process.env.STATE_PATH, heartbeat);
+      const got = JSON.stringify([scope.eligible, scope.corrupted, scope.eligibleSeqs, scope.eligibleTasks, scope.landings]);
+      const want = JSON.stringify([true, false, ["1"], ["plain"], [{ seq: "1", task: "plain", url: "https://github.com/o/r/pull/1" }]]);
+      if (got !== want) throw new Error("heartbeat=" + heartbeat + ": " + got);
+    }
+    const triggers = ["check: /h/state/plain.check.sh: merged", "check: /h/state/plain.check.sh: review 1", "check: main is red", "signal: plain.status"];
+    const tasks = JSON.stringify(triggers.map(landedTaskOfTrigger));
+    if (tasks !== JSON.stringify(["plain", "", "", ""])) throw new Error(tasks);
+    console.log("landings scoped");
+  ' 2>&1) || fail "OMP landing scope failed: $out"
+  assert_contains "$out" "landings scoped" "OMP dispatch scope did not scope landings"
+  pass "OMP dispatch grants a plain landing and keeps held, undecided, linked, and foreign landings on main"
 }
 
 # An unresolvable row vetoes the offer, but the scan still finishes: the
@@ -808,6 +857,53 @@ JSON
   [ ! -e "$state/.branch-eligible-rows" ] || fail "the settled wake left its eligible-rows grant behind"
   [ ! -e "$state/.branch-eligible-status" ] || fail "the settled wake left its status snapshot behind"
   pass "a routine verdict on a granted completion opens a captain turn and settles"
+}
+
+# Cleanup deletes the landed task's own records before the branch reports it.
+# The captain must still hear about the merge, with its link, whatever verdict
+# the branch chose; and a landing acknowledged without any report must reach
+# main instead of vanishing with its row.
+test_landing_reaches_main_after_cleanup_or_without_a_report() {
+  local fixture state out url=https://github.com/o/r/pull/7
+  fixture="$TMP_ROOT/landing-note"
+  state="$fixture/state"
+  make_omp_branch_driver_fixture "$fixture"
+  mkdir -p "$state"
+  printf 'done: PR ready\nblocked: waiting on the merge\n' > "$state/task-a.status"
+  printf 'project=project-a\nkind=ship\n' | tee "$state/task-a.meta" > "$state/task-b.meta"
+  printf 'done: PR ready\n' > "$state/task-b.status"
+  printf '1\t1\tcheck\tmerged-task-a-%s\tcheck: merge landed: task-a %s\n' "$url" "$url" > "$state/.wake-queue"
+  cat > "$fixture/steps.json" <<JSON
+{
+  "steps": [
+    { "wake": "check: $state/task-a.check.sh: merged", "prompt": [
+      { "exec": "rm $state/task-a.status $state/task-a.meta && : > $state/.wake-queue" },
+      { "report": { "task": "task-a", "verdict": "routine", "summary": "task-a is merged and cleaned up" } }
+    ] },
+    { "exec": "printf '1\\t2\\tcheck\\tmerged-task-b-${url}2\\tcheck: merge landed: task-b ${url}2\\n1\\t3\\theartbeat\\theartbeat\\theartbeat\\n' > $state/.wake-queue" },
+    { "wake": "heartbeat", "prompt": [
+      { "exec": "rm $state/task-b.status $state/task-b.meta && : > $state/.wake-queue" },
+      { "report": { "task": "fleet", "verdict": "routine", "summary": "fleet reviewed" } }
+    ] }
+  ]
+}
+JSON
+
+  out=$(env -u FM_TASK_ID -u PI_CODING_AGENT -u FM_SUPERVISION_ACTOR \
+    FM_HOME="$fixture" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$fixture/config" \
+    EXTENSION_PATH="$fixture/.omp/extensions/fm-branch-supervision-omp.ts" \
+    DISPATCH_PATH="$fixture/.omp/extensions/lib/fm-branch-dispatch.ts" \
+    SCENARIO_PATH="$fixture/steps.json" \
+    node --experimental-strip-types "$fixture/driver.mjs" 2>&1) \
+    || fail "landing driver failed: $out"
+
+  assert_contains "$out" 'task-a.check.sh: merged","accepted":true,"rejected":""' "a reported landing did not settle: $out"
+  assert_contains "$out" "\"content\":\"task-a: task-a is merged and cleaned up $url\",\"display\":false,\"triggerTurn\":true" \
+    "the landing note lost its captain turn or its PR link: $out"
+  assert_contains "$out" 'without reporting the merged PR of task-b' "an unreported landing settled: $out"
+  assert_contains "$out" "task-b: PR merged, but its cleanup was not reported; check whether the task is closed. ${url}2\",\"display\":false,\"triggerTurn\":true" \
+    "an acknowledged, unreported landing never reached main: $out"
+  pass "a landing reaches main with its PR link after cleanup, and even when the branch never reports it"
 }
 
 # The settle check is per granted task: reporting one granted completion while
@@ -2001,6 +2097,47 @@ console.log("dual-driver-ok");
 JS
 }
 
+# The watcher's merged-PR close reaches the branch only for a landing it may
+# clean up after; a captain-held task's close, and any other check, wake main.
+test_merged_pr_close_routes_by_landing_ownership() {
+  local fixture state out status=0 url=https://github.com/o/r/pull
+  fixture="$TMP_ROOT/landing-route"
+  state="$fixture/state"
+  make_omp_dual_driver_fixture "$fixture"
+  cat > "$fixture/scenario.json" <<JSON
+{
+  "statuses": { "task-m": "done: PR ready", "task-h": "captain-held: waiting for the captain" },
+  "metas": { "task-m": "project=project-a\\nkind=ship", "task-h": "project=project-a\\nkind=ship" },
+  "steps": [
+    {
+      "promptActions": [{ "report": { "task": "task-m", "verdict": "captain", "summary": "merged $url/1" } }],
+      "append": { "kind": "check", "key": "merged-task-m-$url/1", "payload": "check: merge landed: task-m $url/1" },
+      "close": "check: $state/task-m.check.sh: merged",
+      "expect": { "prompts": 1, "offers": 1, "wakes": 0 },
+      "label": "plain landing accepted by the branch"
+    },
+    {
+      "append": { "kind": "check", "key": "merged-task-h-$url/2", "payload": "check: merge landed: task-h $url/2" },
+      "close": "check: $state/task-h.check.sh: merged",
+      "expect": { "prompts": 1, "offers": 2, "wakes": 1 },
+      "label": "captain-held landing wakes main"
+    }
+  ],
+  "final": { "promptCalls": 1, "wakeCount": 1, "offerNotAccepted": "task-h", "grantNeverContainedSeq": 2 }
+}
+JSON
+  out=$(env -u FM_TASK_ID -u FM_ROOT_OVERRIDE -u PI_CODING_AGENT -u FM_SUPERVISION_ACTOR \
+    FM_HOME="$fixture" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$fixture/config" \
+    PRIMARY_EXTENSION="$fixture/.omp/extensions/fm-primary-omp.ts" \
+    BRANCH_EXTENSION="$fixture/.omp/extensions/fm-branch-supervision-omp.ts" \
+    SCENARIO_PATH="$fixture/scenario.json" \
+    node --experimental-strip-types "$fixture/driver.mjs" 2>&1) || status=$?
+  printf 'stop\n' > "$state/watch-stop" 2>/dev/null || true
+  expect_code 0 "$status" "merged-PR close routing: $out"
+  assert_contains "$out" dual-driver-ok "merged-PR close routing did not finish: $out"
+  pass "a merged-PR close goes to the branch for cleanup, and to main when the task is captain-held"
+}
+
 # A decision-owned wake - a needs-decision signal payload, or a stale row for a
 # task with an open needs-decision - is never granted to the branch and never
 # offered to it. On main it must also bypass the fallback coalescing episode:
@@ -2175,8 +2312,10 @@ test_non_branch_home_is_untouched
 test_omp_extension_establishes_main_actor_context
 test_async_outcome_delivery_keeps_event_loop_responsive_and_ordered
 test_omp_scope_resolves_reportable_tasks_from_granted_rows
+test_omp_scope_grants_only_plain_landings
 test_omp_scope_vetoed_scan_keeps_decision_owned_keys
 test_routine_verdict_on_granted_completion_opens_a_main_turn
+test_landing_reaches_main_after_cleanup_or_without_a_report
 test_mixed_grant_settle_rejects_an_unreported_completion
 test_branch_merge_suppresses_a_resolved_decision_advisory
 test_branch_merge_suppresses_a_stale_worker_advisory
@@ -2189,6 +2328,7 @@ test_repeat_prior_uses_latest_same_task_outcome
 test_outcome_scans_stay_single_pass_on_a_large_store
 test_identical_repeat_routine_outcome_merges_silently
 test_decision_owned_wake_reaches_main_past_branch_and_episode
+test_merged_pr_close_routes_by_landing_ownership
 test_decision_owned_wake_forces_turn_without_episode
 test_turn_end_returns_without_waiting_for_a_busy_chain
 test_turn_end_mirror_lands_before_a_later_wake

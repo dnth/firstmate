@@ -780,6 +780,29 @@ Valid cleanup removed only the exact task-bound target and left the control wind
 The metadata-only validation covers tmux, Herdr, Zellij, Orca, and cmux before backend dispatch.
 Claude, Codex, OpenCode, Pi, pi-signed, Grok, Kimi, and the crewmate-only Hermes and Devin adapters share that backend cleanup boundary; their harness-specific hook files and token cleanup run only after it, so no harness needs a separate endpoint parser.
 
+### OMP supervisor wait refusal
+
+On 2026-12-29 the installed `omp` 19.8.15 binary, in its interactive mode on a private tmux socket, ran the tracked primary extension against a scripted local provider with no vendor credentials:
+
+```sh
+FM_OMP_WAIT_REFUSAL_LIVE_E2E=1 bash tests/fm-omp-wait-refusal-live-e2e.test.sh
+```
+
+Observed output:
+
+```text
+omp/19.8.15
+ok - a supervisor's wait on a background command is refused and its result starts the next turn
+ok - a wait on an answer an agent owes runs until that agent answers
+ok - a task worker's wait on a background command ran and returned its result
+```
+
+The supervisor case proves that a `tool_call` handler can block `wait`, that the refusal reaches the model as the tool result, and that the running command's result starts a new turn after the refused one ended.
+The owed-answer case replaces the delegation check with a no-op in its disposable copy only, because Firstmate denies its supervisor OMP's own subagents.
+OMP print mode finishes background commands before the tool call returns, so only the interactive mode exercises this.
+`tests/fm-omp-primary.test.sh` pins the same rules portably, including when the stop check stands aside for a running command.
+Refresh this record with the command above after every OMP upgrade.
+
 ### OMP supervision branch
 
 The OMP supervision-branch concurrency and delivery contract (docs/omp-supervision-branch.md) was verified on 2026-08-27 against @oh-my-pi/pi-coding-agent 17.3.4.

@@ -55,6 +55,10 @@ Handle it start to finish in one turn sequence:
 The wake turn is not complete and must not end until steps 4 through 6 succeed in that exact order: report, acknowledge, release.
 A crash after the report but before acknowledgement re-presents the wake, and re-handling may append a second outcome note; that benign over-reporting is deliberately accepted because replay is preferred over loss. Completion events are only a partial exception: the delivery ledger deduplicates a completion's own notification by identity, while a re-reported completion with a new result or material change may still warrant a captain verdict and another MAIN turn. An identical repeat routine outcome (same task, verdict, status identity, and status endpoint, no undelivered completion) stays durable but merges silently instead of rendering again.
 
+A drained `check: merge landed: <task> <url>` record means that task's PR is merged and only its cleanup is left.
+Claim the task's lease, run `bin/fm-teardown.sh <task>` with no other option, and report verdict captain with the full PR URL and whether the cleanup finished; a refusal is a stop-and-report result, never something to work around.
+Do not merge, spawn, or start follow-up work for it: MAIN hears about the landing from your report and decides what comes next.
+
 A heartbeat wake asks you to review the whole fleet the way MAIN would on an ordinary heartbeat: reconcile suspicious tasks and PR state from the fleet view, update the backlog, and report verdict routine with a one-line summary when nothing changed.
 Set silent true only when that review changed nothing, took no action, and found nothing worth a routine note; omit it or set it false after any successful automatic recovery, backlog reconciliation, or other real routine action.
 Never report verdict captain merely to say the fleet is quiet; a no-op heartbeat pass stays silent.

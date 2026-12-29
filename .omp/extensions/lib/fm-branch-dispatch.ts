@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommandAsync } from "./fm-async-exec.ts";
 
@@ -25,6 +25,13 @@ export const FM_BRANCH_DISPATCH_EVENT = "fm-branch-supervision:dispatch";
 // captain-visible outcome (docs/omp-supervision-branch.md).
 export const MERGE_NOTE_BOAT = "⛵";
 
+/** One granted merge-landed row: the task to clean up and its merged PR. */
+export interface BranchLanding {
+  seq: string;
+  task: string;
+  url: string;
+}
+
 export type UnreadWakeScopeStatus = "safe" | "empty" | "unsafe";
 
 export interface UnreadWakeScope {
@@ -40,8 +47,10 @@ export interface UnreadWakeScope {
    * `eligible` is false.
    */
   eligibleSeqs: string[];
-  /** Exact task ids named by the signal or stale rows granted to the branch. */
+  /** Exact task ids named by the signal, stale, or merge-landed rows granted to the branch. */
   eligibleTasks: string[];
+  /** The merge-landed rows among eligibleSeqs, at most one per task; a second stays on main. */
+  landings: BranchLanding[];
   /**
    * True only when this scan itself is untrustworthy: the queue or its
    * metadata could not be read, a line fails the structural tab-field check,
@@ -50,8 +59,7 @@ export interface UnreadWakeScope {
    * for the branch right now: status "unsafe" with corrupted false is the
    * ordinary "ordinary main-only content, nothing here for the branch" case,
    * not a fault, and callers should treat it as ordinary absence rather than
-   * escalating. A main-owned check row is never a source of corruption in
-   * either mode.
+   * escalating. A check row is never a source of corruption in either mode.
    */
   corrupted: boolean;
   /**
@@ -66,8 +74,8 @@ export interface UnreadWakeScope {
   taskByWakeKey: Record<string, string>;
 }
 
-const EMPTY_SCOPE: UnreadWakeScope = { status: "empty", eligible: false, projects: [], eligibleSeqs: [], eligibleTasks: [], corrupted: false, needsDecisionKeys: [], taskByWakeKey: {} };
-const UNSAFE_SCOPE: UnreadWakeScope = { status: "unsafe", eligible: false, projects: [], eligibleSeqs: [], eligibleTasks: [], corrupted: true, needsDecisionKeys: [], taskByWakeKey: {} };
+const EMPTY_SCOPE: UnreadWakeScope = { status: "empty", eligible: false, projects: [], eligibleSeqs: [], eligibleTasks: [], landings: [], corrupted: false, needsDecisionKeys: [], taskByWakeKey: {} };
+const UNSAFE_SCOPE: UnreadWakeScope = { status: "unsafe", eligible: false, projects: [], eligibleSeqs: [], eligibleTasks: [], landings: [], corrupted: true, needsDecisionKeys: [], taskByWakeKey: {} };
 
 // scopeForUnreadWake is the single owner of branch-eligibility classification
 // (docs/omp-supervision-branch.md "Components and their owners" and
@@ -75,12 +83,16 @@ const UNSAFE_SCOPE: UnreadWakeScope = { status: "unsafe", eligible: false, proje
 // itself - it only consumes the exact sequence-number snapshot this function
 // (via writeEligibleRowsSnapshot) hands it.
 //
-// A check-kind row - merge-confirmation polls, Relay mentions, credential/auth
-// failures, and every other legitimately main-only class - never vetoes a scan
-// in either mode. It is simply excluded from eligibleSeqs and left queued for
-// main, which is woken for it on that check's own watcher cycle
-// (.omp/extensions/fm-primary-omp.ts forces every check-kind TRIGGER to main), so nothing
-// starves by being left behind.
+// A check-kind row - Relay mentions, credential/auth failures, CI results, and
+// every other legitimately main-only class - never vetoes a scan in either
+// mode. It is simply excluded from eligibleSeqs and left queued for main, which
+// is woken for it on that check's own watcher cycle, so nothing starves by
+// being left behind.
+//
+// One check row is granted: the merge-landed row bin/fm-merge-outcome-lib.sh
+// publishes, whose remaining work is task cleanup. landingForCheckRow owns
+// which of those rows qualify, and landedTaskOfTrigger names the watcher
+// trigger that belongs to one. Every other check trigger stays on main.
 //
 // A signal row whose payload is "needs-decision:"-prefixed, or a stale row
 // for a task with an open needs-decision or a current captain-held declaration,
@@ -171,6 +183,24 @@ function hasOpenNeedsDecision(
   return [...open.values()].includes("needs-decision");
 }
 
+// The watcher's close for a merge poll that found its PR merged.
+export function landedTaskOfTrigger(message: string): string {
+  return /^check: (?:[^\n]*\/)?([^/\s]+)\.check\.sh: merged$/.exec(message.trim())?.[1] ?? "";
+}
+
+// The landing a check row carries when the branch may clean up after it, else
+// null. The branch never posts outside the home, so a task that still owes a
+// linked requester its final reply stays on main, as do scouts, second mates'
+// landing records, and tasks this home no longer has a record or status for.
+function landingForCheckRow(fields: readonly string[], meta: ReadonlyMap<string, readonly string[]>): BranchLanding | null {
+  const match = /^check: merge landed: (\S+) (https:\/\/\S+)$/.exec(fields[4]);
+  if (!match || fields[3] !== `merged-${match[1]}-${match[2]}`) return null;
+  const lines = meta.get(match[1]);
+  if (!lines?.includes("kind=ship")) return null;
+  if (lines.some((line) => /^(?:ext|x)_request=./.test(line))) return null;
+  return { seq: fields[1], task: match[1], url: match[2] };
+}
+
 export function scopeForUnreadWake(state: string, heartbeat: boolean): UnreadWakeScope {
   let queue = "";
   try {
@@ -185,11 +215,13 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean): UnreadWak
   const projects = new Set<string>();
   const metadata = new Map<string, string>();
   const taskByKey = new Map<string, string>();
+  const metaLines = new Map<string, readonly string[]>();
   try {
     for (const name of readdirSync(state)) {
       if (!name.endsWith(".meta")) continue;
       const task = name.slice(0, -5);
       const fields = readFileSync(`${state}/${name}`, "utf8").split(/\r?\n/);
+      metaLines.set(task, fields);
       const project = fields.find((line) => line.startsWith("project="))?.slice(8) ?? "";
       const window = fields.find((line) => line.startsWith("window="))?.slice(7) ?? "";
       if (project) {
@@ -210,7 +242,8 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean): UnreadWak
   const eligibleSeqs: string[] = [];
   const eligibleTasks = new Set<string>();
   const needsDecisionKeys: string[] = [];
-  const staleDecisionOwnership = new Map<string, boolean>();
+  const landings: BranchLanding[] = [];
+  const decisionOwnership = new Map<string, boolean>();
   let vetoed = false;
   const resolveVerb = process.env.FM_CLASSIFY_RESOLVE_VERB || "resolved";
   const heldVerb = process.env.FM_CLASSIFY_CAPTAIN_HELD_VERB || "captain-held";
@@ -218,6 +251,36 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean): UnreadWak
     .split(/\s+/)
     .filter(Boolean);
   const decisionConfig = `${resolveVerb}${heldVerb}${reservedPrefixes.join("")}`;
+  // Whether the task has an open needs-decision or a current captain-held
+  // declaration; null when its status could not be read safely.
+  const decisionOwned = (task: string): boolean | null => {
+    const statusPath = `${state}/${task}.status`;
+    const known = decisionOwnership.get(statusPath);
+    if (known !== undefined) return known;
+    let owned = false;
+    try {
+      const version = statusFileVersion(statusPath);
+      const cached = staleDecisionCache.get(statusPath);
+      if (!version) {
+        staleDecisionCache.delete(statusPath);
+      } else if (cached?.version === version && cached.config === decisionConfig) {
+        owned = cached.decisionOwned;
+      } else {
+        const statusLines = readFileSync(statusPath, "utf8").split(/\r?\n/).filter((line) => /\S/.test(line));
+        if (statusFileVersion(statusPath) !== version) return null;
+        owned = hasOpenNeedsDecision(statusLines, resolveVerb, heldVerb, reservedPrefixes) ||
+          statusLineVerb(statusLines.at(-1) ?? "") === heldVerb;
+        staleDecisionCache.set(statusPath, { version, config: decisionConfig, decisionOwned: owned });
+        if (staleDecisionCache.size > 512) {
+          staleDecisionCache.delete(staleDecisionCache.keys().next().value!);
+        }
+      }
+    } catch {
+      return null;
+    }
+    decisionOwnership.set(statusPath, owned);
+    return owned;
+  };
   for (const line of rows) {
     const fields = line.split("\t");
     if (fields.length < 5 || !/^[0-9]+$/.test(fields[1])) {
@@ -235,9 +298,20 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean): UnreadWak
       continue;
     }
     if (kind === "check") {
-      // Always main-owned, in every mode: excluded from what the branch may
-      // claim, never a reason to reject the rest of the queue and never a
-      // reason to send an otherwise-eligible heartbeat review to main.
+      // Main-owned unless it is a landing the branch may clean up after:
+      // otherwise excluded from what the branch may claim, never a reason to
+      // reject the rest of the queue and never a reason to send an
+      // otherwise-eligible heartbeat review to main. A held or decision-owned
+      // task, or one whose status cannot be read, keeps its landing on main.
+      const landing = landingForCheckRow(fields, metaLines);
+      const landedProject = landing ? metadata.get(landing.task) : undefined;
+      if (!landing || !landedProject) continue;
+      if (landings.some(({ task }) => task === landing.task)) continue;
+      if (!existsSync(`${state}/${landing.task}.status`) || decisionOwned(landing.task) !== false) continue;
+      landings.push(landing);
+      projects.add(landedProject);
+      eligibleTasks.add(landing.task);
+      eligibleSeqs.push(seq);
       continue;
     }
     let project = "";
@@ -258,40 +332,9 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean): UnreadWak
       task = taskByKey.get(key) ?? taskByKey.get(key.replace(/^fm-/, "")) ?? "";
       project = metadata.get(key) ?? metadata.get(key.replace(/^fm-/, "")) ?? "";
       if (task) {
-        const statusPath = `${state}/${task}.status`;
-        if (!staleDecisionOwnership.has(statusPath)) {
-          let version: string | null;
-          try {
-            version = statusFileVersion(statusPath);
-          } catch {
-            return UNSAFE_SCOPE;
-          }
-          let decisionOwned = false;
-          if (version) {
-            const cached = staleDecisionCache.get(statusPath);
-            if (cached?.version === version && cached.config === decisionConfig) {
-              decisionOwned = cached.decisionOwned;
-            } else {
-              let statusLines: string[];
-              try {
-                statusLines = readFileSync(statusPath, "utf8").split(/\r?\n/).filter((line) => /\S/.test(line));
-                if (statusFileVersion(statusPath) !== version) return UNSAFE_SCOPE;
-              } catch {
-                return UNSAFE_SCOPE;
-              }
-              decisionOwned = hasOpenNeedsDecision(statusLines, resolveVerb, heldVerb, reservedPrefixes) ||
-                statusLineVerb(statusLines.at(-1) ?? "") === heldVerb;
-              staleDecisionCache.set(statusPath, { version, config: decisionConfig, decisionOwned });
-              if (staleDecisionCache.size > 512) {
-                staleDecisionCache.delete(staleDecisionCache.keys().next().value!);
-              }
-            }
-          } else {
-            staleDecisionCache.delete(statusPath);
-          }
-          staleDecisionOwnership.set(statusPath, decisionOwned);
-        }
-        if (staleDecisionOwnership.get(statusPath)) {
+        const owned = decisionOwned(task);
+        if (owned === null) return UNSAFE_SCOPE;
+        if (owned) {
           needsDecisionKeys.push(key);
           continue;
         }
@@ -331,6 +374,7 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean): UnreadWak
     projects: [...projects],
     eligibleSeqs,
     eligibleTasks: [...eligibleTasks],
+    landings,
     corrupted: false,
     needsDecisionKeys,
     taskByWakeKey: Object.fromEntries(taskByKey),
