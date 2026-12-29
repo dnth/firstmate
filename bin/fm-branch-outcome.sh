@@ -482,6 +482,16 @@ _fm_outcome_covered_rows() {
   '
 }
 
+# Print the endpoint of each "<task><TAB><ident><TAB><endpoint>" row on stdin
+# that belongs to one status log, so a caller never walks other logs' rows in a
+# bash loop.
+_fm_outcome_endpoints_for() { # <task> <ident>
+  FM_ROW_TASK=$1 FM_ROW_IDENT=$2 awk -F '\t' '
+    BEGIN { want = ENVIRON["FM_ROW_TASK"] "\t" ENVIRON["FM_ROW_IDENT"] }
+    ($1 "\t" $2) == want { print $3 }
+  '
+}
+
 # Print "bound<TAB>N" then one "<endpoint><TAB>recorded|pending<TAB><line>" row
 # per undelivered obligation event in [from, through]. bound is the delivered
 # frontier: the greatest endpoint such that every obligation event at or
@@ -491,7 +501,7 @@ _fm_outcome_completions() { # <task> <ident> <from> <through>
   local task=$1 ident=$2 from=$3 through=$4
   local f="$STATE/$task.status" live_ident live_size
   local delivered covered events ev_endpoint ev_state ev_line bound gap
-  local delivered_keys covered_max dtask dident dendpoint ctask cident cendpoint
+  local delivered_keys covered_max cendpoint
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
   live_ident=$(_fm_open_decisions_file_ident "$f") || return 1
   [ "$live_ident" = "$ident" ] || return 1
@@ -503,18 +513,10 @@ _fm_outcome_completions() { # <task> <ident> <from> <through>
   covered=$(_fm_outcome_covered_rows) || return 1
   # Membership is a newline-anchored case lookup (bash 3.2 has no associative
   # arrays); filtered to this task+ident the key is the bare endpoint.
-  delivered_keys=
-  while IFS=$(printf '\t') read -r dtask dident dendpoint; do
-    [ -n "$dtask" ] || continue
-    [ "$dtask" = "$task" ] && [ "$dident" = "$ident" ] || continue
-    delivered_keys="${delivered_keys}${dendpoint}"$'\n'
-  done <<EOF
-$delivered
-EOF
+  delivered_keys=$(printf '%s\n' "$delivered" | _fm_outcome_endpoints_for "$task" "$ident") || return 1
+  covered=$(printf '%s\n' "$covered" | _fm_outcome_endpoints_for "$task" "$ident") || return 1
   covered_max=0
-  while IFS=$(printf '\t') read -r ctask cident cendpoint; do
-    [ -n "$ctask" ] || continue
-    [ "$ctask" = "$task" ] && [ "$cident" = "$ident" ] || continue
+  while IFS= read -r cendpoint; do
     case "$cendpoint" in ''|*[!0-9]*) continue ;; esac
     [ "$cendpoint" -gt "$covered_max" ] && covered_max=$cendpoint
   done <<EOF
@@ -523,10 +525,11 @@ EOF
   events=$(_fm_outcome_events "$f" "$from" "$through") || return 1
   bound=$from
   gap=0
-  while IFS=$(printf '\t') read -r ev_endpoint ev_line; do
+  while IFS=$'\t' read -r ev_endpoint ev_line; do
     [ -n "$ev_endpoint" ] || continue
     case "
-$delivered_keys" in
+$delivered_keys
+" in
       *$'\n'"$ev_endpoint"$'\n'*)
         # The delivered frontier advances only across a contiguous delivered
         # prefix: a later receipt must never pull bound past an undelivered
