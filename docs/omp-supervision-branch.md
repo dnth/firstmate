@@ -198,6 +198,14 @@ The merge-landed row that `bin/fm-merge-outcome-lib.sh` publishes is therefore t
 The branch claims the task's lease, runs an unforced `bin/fm-teardown.sh`, and reports; teardown still proves the landing itself, and a refusal is reported rather than worked around.
 `bin/fm-lease-lib.sh`'s role partition is unchanged, so the branch still cannot merge, land local work, or spawn.
 
+This covers a merge main performs itself through `bin/fm-pr-merge.sh` as well as one the watcher detects, because both publish the same `check: merge landed: <id> <url>` row.
+`bin/fm-wake-drain.sh` decides who cleans up.
+A merge-landed row presented by main's own drain belongs to main, so main runs that task's teardown.
+A row granted to the branch is hidden from main's drain, and the branch cleans up and reports.
+On an OMP primary outside away mode, main therefore does not run teardown straight after its own `bin/fm-pr-merge.sh`; it reports the landing to the captain and cleans up only once its own drain presents that row.
+On any other primary harness, or in away mode, main cleans up straight after the merge as before.
+A teardown refused because the branch holds the task's lease, or a task whose records are already gone, means the branch has the cleanup; it is not a failure to work around.
+
 The landing stays on main when:
 
 - its task has an open needs-decision or is captain-held in its status log;

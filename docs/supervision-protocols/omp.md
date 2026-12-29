@@ -32,6 +32,7 @@ When this session owns supervision and away mode is not active:
    Task workers are not affected.
 17. A supervision branch note that a PR merged means the branch has already run the task's cleanup, or says why it could not.
    Relay the landing to the captain with its full URL, finish whatever cleanup the note says was refused, re-evaluate queued work that waited on it, and re-project the session todo.
+   If main already reported this landing after its own merge, it does not announce the merge again and relays only what is new, such as a refused cleanup.
 
 For a persistent secondmate, the watcher in that secondmate home touches `state/.last-watcher-beat` at the start of every cycle.
 The parent watcher treats a fresh, non-future secondmate-home beacon as positive liveness evidence when the secondmate is neither paused nor captain-held and its pane is idle between child polls, reading remote beacon age through a short bounded call with a forced-kill grace on the configured host route.
