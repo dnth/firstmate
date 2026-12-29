@@ -1524,6 +1524,53 @@ test_outcome_scans_stay_single_pass_on_a_large_store() {
   pass "repeat-prior and reconcile read a 403-record store in a bounded number of jq processes"
 }
 
+# completions runs once per unsettled status log on every drain, so its process
+# count must not grow with the ledgers, and rows for other logs, or old rows
+# that make jq report an error, must not change its answer.
+test_completions_cost_is_independent_of_ledger_size() {
+  local home state ident second_end out rows starts small=0 trace
+  home="$TMP_ROOT/completions-ledger-size"; state="$home/state"; trace="$home/trace"
+  mkdir -p "$state"
+  printf 'done: first\nfailed: second\ndone: third\n' > "$state/task-c.status"
+  ident=$(bash -c '. "$1/bin/fm-classify-lib.sh"; _fm_open_decisions_file_ident "$2"' _ \
+    "$ROOT" "$state/task-c.status") || fail "could not read the status identity"
+  second_end=$(printf 'done: first\nfailed: second\n' | wc -c | tr -d ' ')
+  for rows in 5 1500; do
+    {
+      printf '{"seq":0,"task":"task-c","summary":"old row without a status position"}\n'
+      awk -v n="$rows" -v i="$ident" 'BEGIN { for (r = 1; r <= n; r++) {
+        printf "{\"task\":\"other-%d\",\"statusIdent\":\"%s\",\"statusEndpoint\":999999}\n", r, i
+        printf "{\"task\":\"task-c\",\"statusIdent\":\"0:%d\",\"statusEndpoint\":999999}\n", r } }'
+      printf '{"task":"task-c","statusIdent":"%s","statusEndpoint":%s}\n' "$ident" "$second_end"
+    } > "$state/branch-outcomes.jsonl"
+    {
+      awk -v n="$rows" -v i="$ident" 'BEGIN { for (r = 1; r <= n; r++) {
+        printf "{\"task\":\"other-%d\",\"statusIdent\":\"%s\",\"endpoint\":27}\n", r, i
+        printf "{\"task\":\"task-c\",\"statusIdent\":\"0:%d\",\"endpoint\":27}\n", r } }'
+      printf '{"task":"task-c","statusIdent":"%s","endpoint":12}\n' "$ident"
+    } > "$state/completion-deliveries.jsonl"
+    # Every traced command in a forked child is a process the scan started.
+    out=$(PS4='+ $BASH_SUBSHELL ' FM_HOME="$home" bash -x "$ROOT/bin/fm-branch-outcome.sh" \
+      completions --task task-c --status-ident "$ident" 2> "$trace") \
+      || fail "completions failed over $rows unrelated rows"
+    [ "$out" = "$(printf '27\trecorded\tfailed: second\n39\tpending\tdone: third\nbound\t12')" ] \
+      || fail "completions over $rows unrelated rows returned: $out"
+    starts=$(awk '$1 ~ /^\++$/ && $2 > 0 { n++ } END { print n + 0 }' "$trace")
+    if [ "$rows" = 5 ]; then small=$starts; fi
+  done
+  [ "$small" -gt 0 ] || fail "the trace should show the scan's fixed process starts"
+  [ "$starts" -lt "$((small + 100))" ] \
+    || fail "completions process work grew with the ledgers: $small -> $starts"
+
+  # A malformed delivery row still fails the read rather than hiding a receipt.
+  printf '{"task":"other","endpoint":1}\n' >> "$state/completion-deliveries.jsonl"
+  if FM_HOME="$home" bash "$ROOT/bin/fm-branch-outcome.sh" completions \
+      --task task-c --status-ident "$ident" >/dev/null 2>&1; then
+    fail "completions accepted a malformed delivery ledger row"
+  fi
+  pass "completions reads only its own log's ledger rows without a process per row"
+}
+
 test_identical_repeat_routine_outcome_merges_silently() {
   local fixture state out seq1 seq2 ident1 ident2 end1 end2
   fixture="$TMP_ROOT/identical-repeat"
@@ -2326,6 +2373,7 @@ test_consumed_completion_is_redelivered_once_per_generation
 test_delivered_completion_re_report_opens_no_main_turn
 test_repeat_prior_uses_latest_same_task_outcome
 test_outcome_scans_stay_single_pass_on_a_large_store
+test_completions_cost_is_independent_of_ledger_size
 test_identical_repeat_routine_outcome_merges_silently
 test_decision_owned_wake_reaches_main_past_branch_and_episode
 test_merged_pr_close_routes_by_landing_ownership

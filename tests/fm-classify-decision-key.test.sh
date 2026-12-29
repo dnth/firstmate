@@ -171,6 +171,95 @@ test_incremental_agrees_with_full_fold_across_appends() {
   pass "the incremental fold matches the full fold across appends in both key positions"
 }
 
+# status_open_decisions applies _fm_decision_fold_action to an in-memory set,
+# while the cursor-backed fold applies it to the text set through
+# _fm_decision_fold_line. Both must agree on membership AND order (a reopened
+# key moves last) across many open keys, closes, and terminal lines, which this
+# fork's fold never treats as a close.
+test_in_memory_fold_matches_the_text_set_fold() {
+  local dir f line want got i starts
+  dir=$(case_dir in-memory-fold)
+  f="$dir/short.status"
+  printf '%s\n' 'needs-decision [key=alpha]: first question' 'blocked [key=bravo]: waiting on creds' \
+    'needs-decision [key=charlie]: third question' 'needs-decision: which color' \
+    'needs-decision [key=alpha]: asked again' 'resolved [key=bravo]: creds arrived' \
+    'captain-held [key=charlie]: held' 'working: progress' > "$f"
+  want=$(printf 'default\tneeds-decision\twhich color\nalpha\tneeds-decision\tasked again')
+  got=$(status_open_decisions "$f")
+  [ "$got" = "$want" ] || fail "the whole-file fold of the short fixture: got '$got' want '$want'"
+  f="$dir/t.status"
+  for ((i = 0; i < 60; i++)); do
+    printf 'needs-decision [key=k%s]: question %s\n' "$((i % 23))" "$i"
+    printf 'blocked: [key=b%s] note-head blocker %s\n' "$((i % 7))" "$i"
+    printf 'working: progress %s\n' "$i"
+    [ "$((i % 5))" != 0 ] || printf 'resolved [key=k%s]: answered\n' "$((i % 23))"
+    [ "$((i % 9))" != 0 ] || printf 'captain-held [key=b%s]: held\n' "$((i % 7))"
+    [ "$((i % 11))" != 0 ] || printf 'needs-decision [at=17000000%02d]: keyless %s\n' "$i" "$i"
+    [ "$((i % 13))" != 0 ] || printf 'needs-decision [key=pending-reply-x]: worker prose\n\n'
+    [ "$i" != 30 ] || printf 'done: terminal line leaves the set alone\n'
+  done > "$f"
+  want=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    want=$(_fm_decision_fold_line "$want" "$line" resolved captain-held)
+  done < "$f"
+  got=$(status_open_decisions "$f")
+  [ -n "$want" ] || fail "reference fold unexpectedly empty"
+  [ "$got" = "$want" ] || fail "in-memory fold diverged from the text-set fold: got '$got' want '$want'"
+  [ "$(status_open_decisions - < "$f")" = "$want" ] || fail "the standard-input fold diverged from the file fold"
+
+  # Every traced command in a forked child is a process the fold started.
+  PS4='+ $BASH_SUBSHELL ' bash -c '. "$1/bin/fm-classify-lib.sh"; set -x; status_open_decisions "$2"' \
+    _ "$ROOT" "$f" > /dev/null 2> "$dir/trace" || fail "the traced fold failed"
+  grep -q '^+ 0 ' "$dir/trace" || fail "the fold left no trace to count"
+  starts=$(awk '$1 ~ /^\++$/ && $2 > 0 { n++ } END { print n + 0 }' "$dir/trace")
+  [ "$starts" -eq 0 ] || fail "the whole-file fold ran $starts commands in child processes"
+  pass "the in-memory whole-file fold matches the text-set fold in membership and order, without child processes"
+}
+
+# A colonless transition is a legacy shape this fork's fold accepts and
+# upstream's declaration guard rejects; the ported rule must not narrow it.
+test_colonless_transitions_keep_their_meaning() {
+  local dir
+  dir=$(case_dir colonless)
+  printf 'blocked\nneeds-decision [key=route]\n   \n' > "$dir/t.status"
+  assert_fold "$dir/t.status" \
+    "$(printf 'default\tblocked\tblocked\nroute\tneeds-decision\tneeds-decision [key=route]')" "colonless opens"
+  printf 'resolved\nresolved [key=route]\n' >> "$dir/t.status"
+  assert_fold "$dir/t.status" "" "colonless closes"
+  pass "colonless transitions open and close as before"
+}
+
+# Under a UTF-8 locale, bash's read keeps the newline after a cut-short
+# multibyte character. The fold prints one line per open decision, so the
+# note must not carry that newline (the fold at f46302f2 printed none).
+test_cut_short_utf8_note_folds_without_a_newline() {
+  local dir got
+  dir=$(case_dir cut-short-utf8)
+  printf 'blocked [key=u]: \342\202\n' > "$dir/t.status"
+  got=$(LC_ALL=C.UTF-8 bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2"; printf .' \
+    _ "$ROOT" "$dir/t.status") || fail "the UTF-8 fold failed"
+  [ "$got" = "$(printf 'u\tblocked\t\342\202.')" ] \
+    || fail "a cut-short UTF-8 note kept a trailing newline: $(printf '%s' "$got" | od -c | head -2)"
+  pass "a note ending in a cut-short UTF-8 character folds without a trailing newline"
+}
+
+# Mid-file, the cut-short line swallows the blank line after it. Both
+# decisions stay open (the fold at f46302f2 lost a here; that is deliberate).
+test_cut_short_utf8_mid_file_keeps_both_decisions() {
+  local dir got
+  dir=$(case_dir cut-short-utf8-mid)
+  printf 'needs-decision [key=a]: x\342\202\n\nneeds-decision [key=c]: c\n' > "$dir/t.status"
+  got=$(LC_ALL=C.UTF-8 bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2"; printf .' \
+    _ "$ROOT" "$dir/t.status") || fail "the UTF-8 fold failed"
+  [ "$got" = "$(printf 'a\tneeds-decision\tx\342\202\nc\tneeds-decision\tc.')" ] \
+    || fail "a mid-file cut-short UTF-8 note lost a decision: $(printf '%s' "$got" | od -c | head -4)"
+  pass "a mid-file cut-short UTF-8 note keeps both decisions open"
+}
+
+test_cut_short_utf8_note_folds_without_a_newline
+test_cut_short_utf8_mid_file_keeps_both_decisions
+test_in_memory_fold_matches_the_text_set_fold
+test_colonless_transitions_keep_their_meaning
 test_stated_key_is_honored_in_both_positions
 test_bare_keyless_line_still_folds_to_default
 test_resolution_closes_across_positions

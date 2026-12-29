@@ -314,37 +314,38 @@ status_is_paused_or_captain_held() {  # <status-line>
 # The parsers are pure reads of a single line. A prefix is structured
 # only when every token after its first word is a space-delimited [key=...] or
 # [corr=...] token; otherwise trimmed pre-colon text retains legacy semantics.
-status_line_verb() {  # <status-line> -> structured verb or legacy pre-colon text
-  local v=$1 prefix first rest token structured=0
-  prefix=${v%%:*}
-  prefix=${prefix#"${prefix%%[![:space:]]*}"}
-  prefix=${prefix%"${prefix##*[![:space:]]}"}
-  case "$prefix" in
+#
+# status_line_verb, status_line_note, _fm_decision_key and _fm_key_at_note_head
+# print their answer, or store it in an optional <out-var> without starting a
+# process. An out-var must not be named like one of their __fm_ locals.
+status_line_verb() {  # <status-line> [<out-var>] -> structured verb or legacy pre-colon text
+  local __fm_verb_prefix __fm_verb_first __fm_verb_rest __fm_verb_token __fm_verb_structured=0
+  __fm_verb_prefix=${1%%:*}
+  __fm_verb_prefix=${__fm_verb_prefix#"${__fm_verb_prefix%%[![:space:]]*}"}
+  __fm_verb_prefix=${__fm_verb_prefix%"${__fm_verb_prefix##*[![:space:]]}"}
+  case "$__fm_verb_prefix" in
     *[[:space:]]*)
-      first=${prefix%%[[:space:]]*}
-      rest=${prefix#"$first"}
+      __fm_verb_first=${__fm_verb_prefix%%[[:space:]]*}
+      __fm_verb_rest=${__fm_verb_prefix#"$__fm_verb_first"}
       while :; do
-        rest=${rest#"${rest%%[![:space:]]*}"}
-        [ -n "$rest" ] || break
-        token=${rest%%[[:space:]]*}
-        case "$token" in
+        __fm_verb_rest=${__fm_verb_rest#"${__fm_verb_rest%%[![:space:]]*}"}
+        [ -n "$__fm_verb_rest" ] || break
+        __fm_verb_token=${__fm_verb_rest%%[[:space:]]*}
+        case "$__fm_verb_token" in
           \[key=*\]|\[corr=*\])
-            case "$token" in
-              *']'*']'*) structured=0; break ;;
+            case "$__fm_verb_token" in
+              *']'*']'*) __fm_verb_structured=0; break ;;
             esac
-            structured=1
-            rest=${rest#"$token"}
+            __fm_verb_structured=1
+            __fm_verb_rest=${__fm_verb_rest#"$__fm_verb_token"}
             ;;
-          *) structured=0; break ;;
+          *) __fm_verb_structured=0; break ;;
         esac
       done
-      if [ "$structured" -eq 1 ]; then
-        printf '%s' "$first"
-        return
-      fi
+      [ "$__fm_verb_structured" -eq 0 ] || __fm_verb_prefix=$__fm_verb_first
       ;;
   esac
-  printf '%s' "$prefix"
+  if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$__fm_verb_prefix"; else printf '%s' "$__fm_verb_prefix"; fi
 }
 # 0 when a complete "[key=...]" token sits in the documented position before
 # the line's first colon (or anywhere on a line that has no colon at all).
@@ -359,17 +360,18 @@ _fm_key_before_colon() {  # <status-line>
 # the line has no colon or no complete token there; slug charset validity is
 # the caller's check via _fm_decision_slug_ok, exactly as for the before-colon
 # position.
-_fm_key_at_note_head() {  # <status-line> -> raw slug
-  local rest
+_fm_key_at_note_head() {  # <status-line> [<out-var>] -> raw slug
+  local __fm_head_rest
   case "$1" in
-    *:*) rest=${1#*:} ;;
+    *:*) __fm_head_rest=${1#*:} ;;
     *) return 1 ;;
   esac
-  rest=${rest#"${rest%%[![:space:]]*}"}
-  case "$rest" in
-    \[key=*\]*) rest=${rest#\[key=}; printf '%s' "${rest%%\]*}" ;;
+  __fm_head_rest=${__fm_head_rest#"${__fm_head_rest%%[![:space:]]*}"}
+  case "$__fm_head_rest" in
+    \[key=*\]*) __fm_head_rest=${__fm_head_rest#\[key=}; __fm_head_rest=${__fm_head_rest%%\]*} ;;
     *) return 1 ;;
   esac
+  if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$__fm_head_rest"; else printf '%s' "$__fm_head_rest"; fi
 }
 # 0 when a stated key slug is well-formed: nonempty, A-Za-z0-9._- only.
 _fm_decision_slug_ok() {  # <slug>
@@ -378,33 +380,35 @@ _fm_decision_slug_ok() {  # <slug>
     *) return 0 ;;
   esac
 }
-status_line_note() {  # <status-line> -> text after the first colon, trimmed
-  local n k
+status_line_note() {  # <status-line> [<out-var>] -> text after the first colon, trimmed
+  local __fm_note_text=$1 __fm_note_key
   case "$1" in
-    *:*) n=${1#*:}; n=${n#"${n%%[![:space:]]*}"} ;;
-    *) printf '%s' "$1"; return 0 ;;
+    *:*)
+      __fm_note_text=${1#*:}
+      __fm_note_text=${__fm_note_text#"${__fm_note_text%%[![:space:]]*}"}
+      # A note-head token that states this line's key (no before-colon token, valid
+      # slug) is key metadata, not note text: strip it so both stated-key positions
+      # yield the same note.
+      if ! _fm_key_before_colon "$1" && _fm_key_at_note_head "$1" __fm_note_key \
+        && _fm_decision_slug_ok "$__fm_note_key"; then
+        __fm_note_text=${__fm_note_text#"[key=$__fm_note_key]"}
+        __fm_note_text=${__fm_note_text#"${__fm_note_text%%[![:space:]]*}"}
+      fi
+      ;;
   esac
-  # A note-head token that states this line's key (no before-colon token, valid
-  # slug) is key metadata, not note text: strip it so both stated-key positions
-  # yield the same note.
-  if ! _fm_key_before_colon "$1" && k=$(_fm_key_at_note_head "$1") \
-    && _fm_decision_slug_ok "$k"; then
-    n=${n#"[key=$k]"}
-    n=${n#"${n%%[![:space:]]*}"}
-  fi
-  printf '%s' "$n"
+  if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$__fm_note_text"; else printf '%s' "$__fm_note_text"; fi
 }
-_fm_decision_key() {  # <status-line> -> key slug, or "default" when no token
-  local k
+_fm_decision_key() {  # <status-line> [<out-var>] -> key slug, or "default" when no token
+  local __fm_key_slug
   if _fm_key_before_colon "$1"; then
-    k=${1%%:*}
-    k=${k#*\[key=}
-    k=${k%%\]*}
+    __fm_key_slug=${1%%:*}
+    __fm_key_slug=${__fm_key_slug#*\[key=}
+    __fm_key_slug=${__fm_key_slug%%\]*}
   else
-    k=$(_fm_key_at_note_head "$1") || { printf 'default'; return 0; }
+    _fm_key_at_note_head "$1" __fm_key_slug || __fm_key_slug=default
   fi
-  _fm_decision_slug_ok "$k" || return 1
-  printf '%s' "$k"
+  _fm_decision_slug_ok "$__fm_key_slug" || return 1
+  if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$__fm_key_slug"; else printf '%s' "$__fm_key_slug"; fi
 }
 # Drop the record for <key> from a newline-terminated "<key>\t<verb>\t<note>" set.
 # Portable (no associative arrays) so the fold runs on bash 3.2 as well as 4+.
@@ -455,30 +459,43 @@ _fm_is_pending_reply_escalation() {  # <key> <note>
     *) return 1 ;;
   esac
 }
-# Fold ONE status line into an existing "<key>\t<verb>\t<note>\n"-per-line open
-# set, applying the same needs-decision/blocked-opens, resolved/captain-held-closes
-# rule status_open_decisions documents above. Pure text transform, no file I/O.
-# This is the ONE place the per-line open/resolved rule is written; both the
-# whole-file fold (status_open_decisions) and the incremental cursor-backed fold
-# (status_open_decisions_incremental) below call this instead of re-deriving the
-# rule, so the two consumption strategies can never drift apart on semantics.
-_fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> [timed]
-  local open=$1 line=$2 resolve=$3 held=$4 verb key note stripped timed=${5:-} epoch unstamped source_line row rest
-  source_line=$line
-  _fm_status_untimed "$line" unstamped
-  line=$unstamped
-  stripped=${line//[[:space:]]/}
-  [ -n "$stripped" ] || { printf '%s' "$open"; return 0; }
-  verb=$(status_line_verb "$line")
-  key=$(_fm_decision_key "$line") || { printf '%s' "$open"; return 0; }
-  note=$(status_line_note "$line")
-  case "$verb" in
-    needs-decision|blocked|"$resolve"|"$held")
-      _fm_decision_key_transition_allowed "$key" "$note" "$verb" "$resolve" || { printf '%s' "$open"; return 0; }
-      ;;
+# Classify what ONE status line does to an open set, without reading or
+# rewriting the set: _FM_FOLD_ACTION becomes none, open (replace
+# _FM_FOLD_KEY's record with one appended last), or close (drop _FM_FOLD_KEY's
+# record); an open or close also sets _FM_FOLD_KEY, _FM_FOLD_VERB, _FM_FOLD_NOTE
+# and _FM_FOLD_LINE (the line without its time tag). Callers declare those five
+# names local. This is the ONE place the needs-decision/blocked-opens,
+# resolved/captain-held-closes rule documented above is written, and it starts
+# no process. _fm_decision_fold_line applies the action to a text set for the
+# cursor-backed fold and other per-line callers, and status_open_decisions
+# applies it to an in-memory one, so the consumption strategies cannot drift
+# apart on semantics.
+_fm_decision_fold_action() {  # <status-line> <resolve-verb> <held-verb>
+  _FM_FOLD_ACTION=none
+  _fm_status_untimed "$1" _FM_FOLD_LINE
+  status_line_verb "$_FM_FOLD_LINE" _FM_FOLD_VERB
+  case "$_FM_FOLD_VERB" in
+    needs-decision|blocked|"$2"|"$3") ;;
+    *) return 0 ;;
   esac
-  case "$verb" in
-    needs-decision|blocked)
+  _fm_decision_key "$_FM_FOLD_LINE" _FM_FOLD_KEY || return 0
+  status_line_note "$_FM_FOLD_LINE" _FM_FOLD_NOTE
+  _fm_decision_key_transition_allowed "$_FM_FOLD_KEY" "$_FM_FOLD_NOTE" "$_FM_FOLD_VERB" "$2" || return 0
+  case "$_FM_FOLD_VERB" in
+    needs-decision|blocked) _FM_FOLD_ACTION=open ;;
+    *) _FM_FOLD_ACTION=close ;;
+  esac
+}
+
+# Apply _fm_decision_fold_action for one line to an existing
+# "<key>\t<verb>\t<note>\n"-per-line open set. Pure text transform, no file I/O.
+_fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> [timed]
+  local open=$1 source_line=$2 timed=${5:-} line verb key note epoch row rest
+  local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE _FM_FOLD_LINE
+  _fm_decision_fold_action "$source_line" "$3" "$4"
+  line=$_FM_FOLD_LINE verb=$_FM_FOLD_VERB key=${_FM_FOLD_KEY-} note=${_FM_FOLD_NOTE-}
+  case "$_FM_FOLD_ACTION" in
+    open)
       if [ "$timed" = timed ]; then
         epoch=unkeyed
         if _fm_key_before_colon "$line" || _fm_key_at_note_head "$line" >/dev/null 2>&1; then
@@ -504,7 +521,7 @@ EOF
       [ -n "$open" ] && open="${open}"$'\n'
       open="${open}${key}"$'\t'"${verb}"$'\t'"${note}"$'\n'
       ;;
-    "$resolve"|"$held")
+    close)
       open=$(_fm_decision_drop "$open" "$key")
       [ -n "$open" ] && open="${open}"$'\n'
       ;;
@@ -762,11 +779,36 @@ status_resolved_key_answer() {  # <status-file> <key>
 # A "-" argument folds standard input instead, so a caller that has already
 # selected the only lines able to move one key can fold just those lines.
 _fm_status_open_decisions_stream() {
-  local line resolve held open=''
+  local line resolve held i n=0 open=''
+  local _FM_FOLD_ACTION _FM_FOLD_KEY _FM_FOLD_VERB _FM_FOLD_NOTE _FM_FOLD_LINE
+  # The open set lives in two parallel arrays indexed in opening order, so each
+  # transition costs one in-memory key scan instead of a process and a rewrite
+  # of the text set.
+  local -a __fm_sod_keys=() __fm_sod_recs=()
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
-    open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held")
+    _fm_decision_fold_action "$line" "$resolve" "$held"
+    [ "$_FM_FOLD_ACTION" != none ] || continue
+    for i in ${__fm_sod_keys[@]+"${!__fm_sod_keys[@]}"}; do
+      [ "${__fm_sod_keys[i]}" = "$_FM_FOLD_KEY" ] || continue
+      unset "__fm_sod_keys[i]" "__fm_sod_recs[i]"
+      break
+    done
+    if [ "$_FM_FOLD_ACTION" = open ]; then
+      # Under a UTF-8 locale, bash's read keeps the newline that follows a
+      # cut-short multibyte character. The old per-line $(...) fold stripped
+      # it from the record it had just appended, so strip it here too.
+      while [ "${_FM_FOLD_NOTE%$'\n'}" != "$_FM_FOLD_NOTE" ]; do
+        _FM_FOLD_NOTE=${_FM_FOLD_NOTE%$'\n'}
+      done
+      __fm_sod_keys[n]=$_FM_FOLD_KEY
+      __fm_sod_recs[n]="$_FM_FOLD_KEY"$'\t'"$_FM_FOLD_VERB"$'\t'"$_FM_FOLD_NOTE"
+      n=$((n + 1))
+    fi
+  done
+  for i in ${__fm_sod_recs[@]+"${!__fm_sod_recs[@]}"}; do
+    open=${open:+$open$'\n'}${__fm_sod_recs[i]}
   done
   printf '%s' "$open"
 }
@@ -1023,7 +1065,7 @@ fm_advisory_superseded() {  # <state> <task> <kind> <key> <endpoint> <ident> [du
 # below are the bounded-cost siblings used for that per-drain path: each call
 # reads only the bytes appended to a status file since its own last call (a
 # persisted per-file byte cursor) and folds just those new lines into a
-# persisted running open-set, via the exact same _fm_decision_fold_line rule
+# persisted running open-set, via the exact same _fm_decision_fold_action rule
 # status_open_decisions uses - so the two strategies can never disagree on what
 # is open. Cost is bounded by NEW appends since the last drain, not by the
 # status file's total lifetime size.
@@ -1035,7 +1077,7 @@ fm_advisory_superseded() {  # <state> <task> <kind> <key> <endpoint> <ident> [du
 # regardless of how much new unrelated log content has since been folded in.
 #
 # The cursor format is `version`, `offset`, `ident`, then the folded open set.
-# Bump FM_OPEN_DECISIONS_FOLD_VERSION whenever _fm_decision_fold_line semantics
+# Bump FM_OPEN_DECISIONS_FOLD_VERSION whenever _fm_decision_fold_action semantics
 # change so older persisted interpretations are rebuilt from byte 0.
 #
 # Cursor invalidation is deliberately minimal, matching how status files are
@@ -2077,14 +2119,33 @@ status_wake_needs_reply() {  # <kind> <historical-signal> <latest> <previous> <n
 # task id from a recorded window target, falling back to the tmux-shaped
 # "<session>:fm-<id>" form when no metadata state is available.
 window_to_task() {
-  local w=$1 state=${2:-${STATE:-${FM_STATE_OVERRIDE:-}}} meta mw mt t
+  local w=$1 state=${2:-${STATE:-${FM_STATE_OVERRIDE:-}}} meta mw mt t line
+  # Bytes, as grep reads them: in a UTF-8 locale read merges a line ending in an
+  # invalid byte into the next one.
+  local LC_ALL=C
   if [ -n "$state" ]; then
     for meta in "$state"/*.meta; do
       [ -e "$meta" ] || continue
-      mw=$(grep '^window=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
-      mt=$(grep '^terminal=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
-      [ "$mw" = "$w" ] || [ "$mt" = "$w" ] || continue
-      t=$(basename "$meta")
+      # One read in the shell keeps the last window= and terminal= values, so a
+      # scan starts no process per meta; an unreadable meta reads as empty.
+      mw='' mt=''
+      {
+        while IFS= read -r line || [ -n "$line" ]; do
+          case "$line" in
+            window=*) mw=${line#window=} ;;
+            terminal=*) mt=${line#terminal=} ;;
+          esac
+        done < "$meta"
+      } 2>/dev/null || true
+      # The read below succeeds only at a NUL byte. As in grep, a record holding
+      # one has no fields: it never matches a window, and it matches an empty one.
+      if [ "$mw" = "$w" ] || [ "$mt" = "$w" ]; then
+        if [ -n "$w" ] && { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null; then continue; fi
+      else
+        if [ -n "$w" ]; then continue; fi
+        if ! { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null; then continue; fi
+      fi
+      t=${meta##*/}
       t=${t%.meta}
       printf '%s' "$t"
       return 0
