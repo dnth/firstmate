@@ -796,6 +796,12 @@ _fm_status_open_decisions_stream() {
       break
     done
     if [ "$_FM_FOLD_ACTION" = open ]; then
+      # Under a UTF-8 locale, bash's read keeps the newline that follows a
+      # cut-short multibyte character. The old per-line $(...) fold stripped
+      # it from the record it had just appended, so strip it here too.
+      while [ "${_FM_FOLD_NOTE%$'\n'}" != "$_FM_FOLD_NOTE" ]; do
+        _FM_FOLD_NOTE=${_FM_FOLD_NOTE%$'\n'}
+      done
       __fm_sod_keys[n]=$_FM_FOLD_KEY
       __fm_sod_recs[n]="$_FM_FOLD_KEY"$'\t'"$_FM_FOLD_VERB"$'\t'"$_FM_FOLD_NOTE"
       n=$((n + 1))

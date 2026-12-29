@@ -221,6 +221,21 @@ test_colonless_transitions_keep_their_meaning() {
   pass "colonless transitions open and close as before"
 }
 
+# Under a UTF-8 locale, bash's read keeps the newline after a cut-short
+# multibyte character. The fold prints one line per open decision, so the
+# note must not carry that newline (the fold at f46302f2 printed none).
+test_cut_short_utf8_note_folds_without_a_newline() {
+  local dir got
+  dir=$(case_dir cut-short-utf8)
+  printf 'blocked [key=u]: \342\202\n' > "$dir/t.status"
+  got=$(LC_ALL=C.UTF-8 bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2"; printf .' \
+    _ "$ROOT" "$dir/t.status") || fail "the UTF-8 fold failed"
+  [ "$got" = "$(printf 'u\tblocked\t\342\202.')" ] \
+    || fail "a cut-short UTF-8 note kept a trailing newline: $(printf '%s' "$got" | od -c | head -2)"
+  pass "a note ending in a cut-short UTF-8 character folds without a trailing newline"
+}
+
+test_cut_short_utf8_note_folds_without_a_newline
 test_in_memory_fold_matches_the_text_set_fold
 test_colonless_transitions_keep_their_meaning
 test_stated_key_is_honored_in_both_positions
