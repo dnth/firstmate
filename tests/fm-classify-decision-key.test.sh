@@ -235,7 +235,21 @@ test_cut_short_utf8_note_folds_without_a_newline() {
   pass "a note ending in a cut-short UTF-8 character folds without a trailing newline"
 }
 
+# Mid-file, the cut-short line swallows the blank line after it. Both
+# decisions stay open (the fold at f46302f2 lost a here; that is deliberate).
+test_cut_short_utf8_mid_file_keeps_both_decisions() {
+  local dir got
+  dir=$(case_dir cut-short-utf8-mid)
+  printf 'needs-decision [key=a]: x\342\202\n\nneeds-decision [key=c]: c\n' > "$dir/t.status"
+  got=$(LC_ALL=C.UTF-8 bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2"; printf .' \
+    _ "$ROOT" "$dir/t.status") || fail "the UTF-8 fold failed"
+  [ "$got" = "$(printf 'a\tneeds-decision\tx\342\202\nc\tneeds-decision\tc.')" ] \
+    || fail "a mid-file cut-short UTF-8 note lost a decision: $(printf '%s' "$got" | od -c | head -4)"
+  pass "a mid-file cut-short UTF-8 note keeps both decisions open"
+}
+
 test_cut_short_utf8_note_folds_without_a_newline
+test_cut_short_utf8_mid_file_keeps_both_decisions
 test_in_memory_fold_matches_the_text_set_fold
 test_colonless_transitions_keep_their_meaning
 test_stated_key_is_honored_in_both_positions
