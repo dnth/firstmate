@@ -19,6 +19,8 @@
 #  10. fm-send secondmate path embeds corr and creates durable pending records
 #  11. Backend busy/idle observation works through the shared busy abstraction
 #      used by Pi/Claude secondmate backends (no conversation scrape)
+#  12. The correlation token grammar is exact, and scanning a long status log
+#      starts no process per line
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -516,6 +518,95 @@ test_unrelated_and_stale_corr_cannot_resolve() {
   fi
   [ "$(phase_of "$state" "$corr")" = awaiting_report ] || fail "phase must stay awaiting_report"
   pass "unrelated events and stale correlation ids cannot resolve"
+}
+
+test_corr_token_grammar_is_exact() {
+  local corr=0a1b2c3d4e5f6789 upper=0A1B2C3D4E5F6789 other=ffffffffffffffff line
+  local -a accepted rejected
+  accepted=(
+    "done corr=$corr"
+    "corr=$corr done"
+    "done [corr=$corr] bracketed"
+    "done [corr=$corr]: bracketed with colon"
+    "done: parenthesized (corr=$corr) reply"
+    "done [corr=$upper]: uppercase id"
+    $'done\tcorr='"$corr"$'\ttab separated'
+    $'done: first line\ncorr='"$corr"$'\nlast line'
+    "done [corr=$other]: also answers corr=$corr"
+    $'done [corr='"$corr"$']: stray \xff byte and * [glob] \\ characters'
+  )
+  # The prefixed and longer tokens are upstream's whole-token cases.
+  rejected=(
+    "done corr=${corr}ff: a longer token is a different token"
+    "done xcorr=$corr: so is a prefixed one"
+    "done corr=${corr}ff longer"
+    "done xcorr=$corr prefixed"
+    "done corr=${corr%?} shorter"
+    "done [corr=$other]: another request"
+    "done corr=$corr: bare token takes no colon"
+    "done (corr=$corr): parenthesized token takes no colon"
+    "done [corr=$corr]:no space after the colon"
+    "done [corr=$corr unclosed"
+    "done [corr=$corr) mismatched"
+    "done CORR=$corr uppercase name"
+    "done [key=x][corr=$corr]: glued to another token"
+    "done $corr without the name"
+    "blocked: pending-reply-missed: task=hibit corr=$corr"
+    ""
+  )
+  for line in "${accepted[@]}"; do
+    fm_pending_reply_line_resolves "$line" "$corr" || fail "should carry the token: $line"
+    fm_pending_reply_line_resolves "$line" "$upper" || fail "id case must not matter: $line"
+  done
+  for line in "${rejected[@]}"; do
+    if fm_pending_reply_line_resolves "$line" "$corr"; then
+      fail "must not carry the token: $line"
+    fi
+  done
+  for line in "" "${corr%?}" "${corr}f" "${corr%?}g" '????????????????'; do
+    if fm_pending_reply_line_resolves "done corr=$corr corr=$line" "$line"; then
+      fail "malformed id must never match: $line"
+    fi
+  done
+  pass "correlation tokens match exactly in every accepted form"
+}
+
+# Print how many processes one absent-id pass over an <n>-line log starts in
+# both status scans, read from the shell's own trace: every traced command in a
+# forked child, plus every external text tool the scan runs directly.
+scan_process_starts() {  # <n>
+  local n=$1 home state sm_home corr
+  home=$(setup_parent "scan-$n")
+  state="$home/state"
+  sm_home="$home/mate"
+  mkdir -p "$sm_home/state"
+  corr=$(fm_pending_reply_create "$home" "$state" hibit "absent answer")
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  # Lines carrying another request's token reach the exact match, not only its
+  # cheapest rejection.
+  awk -v n="$n" 'BEGIN { for (i = 1; i <= n; i++)
+    printf (i % 2 ? "working: step %d\n" : "done [corr=%016x]: other reply\n"), i }' \
+    > "$sm_home/state/hibit.status"
+  cp "$sm_home/state/hibit.status" "$state/hibit.status"
+  PS4='+ $BASH_SUBSHELL ' bash -c '
+    . "$1/bin/fm-pending-reply-lib.sh"
+    set -x
+    fm_pending_reply_detect_wrong_home "$2" "$3" "$4"
+    fm_pending_reply_find_resolve_line "$2/hibit.status" "$3"
+  ' _ "$ROOT" "$state" "$corr" "$sm_home" 2> "$home/trace" \
+    || fail "absent-id scan failed"
+  awk '$1 ~ /^\++$/ && ($2 > 0 || $3 ~ /^(awk|cut|grep|head|sed|tr)$/) { starts++ }
+    END { print starts + 0 }' "$home/trace"
+}
+
+test_status_scan_starts_no_process_per_line() {
+  local starts
+  starts=$(scan_process_starts 4000) || fail "long-log scan failed"
+  [ "$starts" -gt 0 ] || fail "the trace should show the scan's fixed process starts"
+  # Concurrent children can garble a trace line, so bound the fixed cost loosely:
+  # one process per line would be thousands.
+  [ "$starts" -lt 400 ] || fail "a 4000-line scan must not start a process per line, got $starts"
+  pass "scanning a long status log starts no process per line"
 }
 
 test_restart_preserves_expectation_and_parent_destination() {
@@ -1143,6 +1234,8 @@ test_transport_success_is_not_reply_success
 test_undelivered_records_are_scan_immutable
 test_delivery_confirmation_fallback_reconciles
 test_unrelated_and_stale_corr_cannot_resolve
+test_corr_token_grammar_is_exact
+test_status_scan_starts_no_process_per_line
 test_restart_preserves_expectation_and_parent_destination
 test_wrong_home_detected_not_acknowledged
 test_unmarked_captain_input_creates_no_expectation
