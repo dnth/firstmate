@@ -2137,9 +2137,13 @@ window_to_task() {
           esac
         done < "$meta"
       } 2>/dev/null || true
-      [ "$mw" = "$w" ] || [ "$mt" = "$w" ] || continue
-      # This read succeeds only at a NUL byte: a corrupted record names no task.
-      if { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null; then continue; fi
+      # The read below succeeds only at a NUL byte. As in grep, a record holding
+      # one has no fields: it never matches a window, and it matches an empty one.
+      if [ "$mw" = "$w" ] || [ "$mt" = "$w" ]; then
+        if [ -n "$w" ] && { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null; then continue; fi
+      else
+        [ -z "$w" ] && { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null || continue
+      fi
       t=${meta##*/}
       t=${t%.meta}
       printf '%s' "$t"

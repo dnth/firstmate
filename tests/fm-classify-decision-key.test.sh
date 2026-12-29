@@ -179,6 +179,14 @@ test_incremental_agrees_with_full_fold_across_appends() {
 test_in_memory_fold_matches_the_text_set_fold() {
   local dir f line want got i starts
   dir=$(case_dir in-memory-fold)
+  f="$dir/short.status"
+  printf '%s\n' 'needs-decision [key=alpha]: first question' 'blocked [key=bravo]: waiting on creds' \
+    'needs-decision [key=charlie]: third question' 'needs-decision: which color' \
+    'needs-decision [key=alpha]: asked again' 'resolved [key=bravo]: creds arrived' \
+    'captain-held [key=charlie]: held' 'working: progress' > "$f"
+  want=$(printf 'default\tneeds-decision\twhich color\nalpha\tneeds-decision\tasked again')
+  got=$(status_open_decisions "$f")
+  [ "$got" = "$want" ] || fail "the whole-file fold of the short fixture: got '$got' want '$want'"
   f="$dir/t.status"
   for ((i = 0; i < 60; i++)); do
     printf 'needs-decision [key=k%s]: question %s\n' "$((i % 23))" "$i"

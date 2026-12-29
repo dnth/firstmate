@@ -97,7 +97,18 @@ test_lookup_refuses_a_record_with_a_nul_byte() {
   expect "$state" after-nul '' after-nul
   expect "$state" nulx:1 '' 1
   expect "$state" sess:w1:p1 charlie
-  pass "a lookup never matches a record that holds a NUL byte"
+  local empty i record
+  i=0
+  for record in 'window=x\0y\nterminal=\n' 'window=x\0y\nterminal=t\n' 'window=w1\nterminal=t1\n\0\0'; do
+    i=$((i + 1))
+    empty="$TMP_ROOT/nul-empty-$i"
+    mkdir -p "$empty"
+    printf "$record" > "$empty/a.meta"
+    printf 'window=w2\n' > "$empty/b.meta"
+    expect "$empty" '' '' a
+    expect "$empty" w2 b
+  done
+  pass "a record holding a NUL byte has no fields: it matches only an empty target"
 }
 
 test_lookup_starts_no_process_per_record() {
