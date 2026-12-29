@@ -202,7 +202,8 @@ family_for_basename() {
     fm-omp-primary-live-e2e.test.sh|fm-remote-omp-update-restart-live-e2e.test.sh|\
     fm-opencode-primary-live-e2e.test.sh|fm-pi-primary-live-e2e.test.sh|\
     fm-quota-array-dispatch-live-e2e.test.sh|fm-send-inbox-doorbell-live-e2e.test.sh|fm-send-secondmate-marker-herdr-e2e.test.sh|\
-    fm-omp-branch-live-e2e.test.sh|fm-omp-model-switch-live-e2e.test.sh)
+    fm-omp-branch-live-e2e.test.sh|fm-omp-model-switch-live-e2e.test.sh|\
+    fm-omp-wait-refusal-live-e2e.test.sh)
       printf '%s\n' live-harness-optin
       ;;
     fm-backend-herdr-server-detach.test.sh|fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
@@ -490,6 +491,7 @@ tests/fm-omp-secondmate.test.sh 158213
 tests/fm-omp-task-inbox-doorbell.test.sh 21274
 tests/fm-omp-task-model-switch.test.sh 631
 tests/fm-omp-update.test.sh 584
+tests/fm-omp-wait-refusal-live-e2e.test.sh 20
 tests/fm-omp-worker-tmux-live-e2e.test.sh 19
 tests/fm-on.test.sh 13725
 tests/fm-opencode-primary-live-e2e.test.sh 17

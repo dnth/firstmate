@@ -26,6 +26,12 @@ When this session owns supervision and away mode is not active:
 14. While the supervision branch is active, MAIN must claim the reserved backlog lease before every `tasks-axi` or direct `data/backlog.md` mutation, then release it after the mutation: `bin/fm-lease.sh claim backlog`, mutate, `bin/fm-lease.sh release backlog`.
 15. A turn opened only by a watcher wake, or by an advisor note continuing such a turn, that has nothing captain-facing ends with exactly `…` (one ellipsis character) as its whole final message, never a no-change line; OMP shows nothing for it and, in the default `mechanical` recovery mode, does not re-prompt a final message that has text.
    Never use it in place of a real outcome, decision, PR-ready report, or failure; on a turn where the captain wrote, or an advisor continuation of one, the primary extension discards it so OMP asks for a visible answer.
+16. Never use OMP's `wait` tool to wait for a background command: end the turn, and the command's result starts the next one, while a captain message that arrives meanwhile is read at once instead of queueing behind the wait.
+   The primary extension refuses that `wait` in this session, and [the stop check](../turnend-guard.md) lets a turn end while a command that will resume it is still running.
+   `wait` stays allowed while an agent you messaged this turn still owes you an answer, and while only agents are running.
+   Task workers are not affected.
+17. A supervision branch note that a PR merged means the branch has already run the task's cleanup, or says why it could not.
+   Relay the landing to the captain with its full URL, finish whatever cleanup the note says was refused, re-evaluate queued work that waited on it, and re-project the session todo.
 
 For a persistent secondmate, the watcher in that secondmate home touches `state/.last-watcher-beat` at the start of every cycle.
 The parent watcher treats a fresh, non-future secondmate-home beacon as positive liveness evidence when the secondmate is neither paused nor captain-held and its pane is idle between child polls, reading remote beacon age through a short bounded call with a forced-kill grace on the configured host route.

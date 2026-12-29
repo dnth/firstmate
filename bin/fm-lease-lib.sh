@@ -52,7 +52,9 @@
 #     the guard is a no-op there - non-supervision behavior is unchanged by construction.
 #   - Role partition (fm_lease_forbid_branch): actions MAIN alone owns -
 #     merging a PR, landing local-only work, spawning workers - refuse the
-#     branch actor outright, lease or no lease.
+#     branch actor outright, lease or no lease. Cleaning up after a merge that
+#     already landed is not one of them: the branch may run an unforced
+#     bin/fm-teardown.sh under the task's lease.
 #   - "backlog" is a reserved claimable resource name used symmetrically by
 #     both actors around tasks-axi and data/backlog.md writes. The branch prompt
 #     and OMP main supervision instructions require the same claim-mutate-release

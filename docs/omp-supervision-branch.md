@@ -18,8 +18,8 @@ The supervision branch is OMP-only by construction, while the shared status-span
 ## Components and their owners
 
 - Wake dispatch: `.omp/extensions/fm-primary-omp.ts` is the dispatcher (it emits one offer per ordinary actionable wake to the shared event bus through the watcher core's `offerWakeToBranch` seam); `.omp/extensions/lib/fm-branch-dispatch.ts` owns the offer handshake and row eligibility, while the "Per-actor acknowledgement" section below owns the per-actor consume contract.
-  A successful row grant transfers ownership of exactly the currently branch-eligible rows to the branch; a check-kind triggering close (merge-confirmation polls, Relay mentions, credential/auth failures, and every other legitimately main-only class) is never offered even when other rows are eligible, no acceptor (extension absent, away mode, branch broken) keeps today's wake-to-main path for that close, and watcher-failure alarms always go to main because only main can repair the watcher cycle.
-  A decision-owned triggering close - a `needs-decision:` signal payload, or a stale row for a task with an open needs-decision or captain-held declaration - gets the identical check-kind main-only treatment, and its rows are never granted to the branch.
+  A successful row grant transfers ownership of exactly the currently branch-eligible rows to the branch; a check-kind triggering close (Relay mentions, credential/auth failures, CI results, and every other legitimately main-only class) is never offered even when other rows are eligible, except a merged PR the branch may clean up after (see "Merged PRs" below), no acceptor (extension absent, away mode, branch broken) keeps today's wake-to-main path for that close, and watcher-failure alarms always go to main because only main can repair the watcher cycle.
+  A decision-owned triggering close - a `needs-decision:` signal payload, or a stale row for a task with an open needs-decision or captain-held declaration - gets the same main-only treatment, and its rows are never granted to the branch.
   A fleet-wide heartbeat keeps its own all-or-nothing rule (see "Heartbeat routing" below): it takes every branch-ownable unread row or none of them.
 - The branch itself: `.omp/extensions/fm-branch-supervision-omp.ts` creates the branch session for the current main session, serializes wakes, mirrors dialog, and merges outcomes.
   It checks the current extension generation and `state/.lock` ownership before each guarded branch side effect, so a lost lock or a cold-start re-arm cannot let an old continuation mutate the fleet.
@@ -191,11 +191,31 @@ The merge-delivery ledger `state/branch-merge-deliveries.jsonl` records one rece
 The replayed merge re-runs the same covered-span completions scan the live report performed, using the row's stored `statusIdent`/`statusEndpoint`, so a row still owing a completion keeps the completion-forced captain delivery shape regardless of its recorded verdict, is never retired on advisory staleness alone, and its send registers the in-flight identity that prevents a duplicate generic relay in the same pass.
 Startup replay consumes superseded unread rows silently instead of re-presenting them.
 
+## Merged PRs
+
+Merging stays with main and its captain gates; once a PR has landed, only cleanup is left, and the branch may do it.
+The merge-landed row that `bin/fm-merge-outcome-lib.sh` publishes is therefore the one check-kind row `.omp/extensions/lib/fm-branch-dispatch.ts` grants to the branch, and the watcher's merged-PR close for that task is offered to it.
+The branch claims the task's lease, runs an unforced `bin/fm-teardown.sh`, and reports; teardown still proves the landing itself, and a refusal is reported rather than worked around.
+`bin/fm-lease-lib.sh`'s role partition is unchanged, so the branch still cannot merge, land local work, or spawn.
+
+The landing stays on main when:
+
+- its task has an open needs-decision or is captain-held in its status log;
+- its task carries a linked X mention or Communication Officer request, because the requester's final reply must go out before cleanup and the branch never posts outside the home;
+- it is not an ordinary ship task, such as a second mate's landing record;
+- this home no longer has the task's metadata or status log.
+
+A captain hold recorded only on the backlog item is not visible to that check; teardown keeps such an item and its hold, returning it to Queued instead of closing it.
+
+Main always hears about a landing the branch took: the extension records every report on it with verdict captain and the full PR URL, whatever the branch chose, so it opens one captain-facing turn.
+If the branch acknowledges a landing without reporting it, the extension sends main that note itself and rejects the wake.
+[The OMP supervision protocol](supervision-protocols/omp.md) owns what main does with the note.
+
 ## Heartbeat routing
 
 The cheap bash-level heartbeat scan absorbs a genuinely no-op pass before it reaches OMP, unchanged from before.
 Only a scan already flagged as possibly captain-relevant emits the bare `heartbeat` wake; `.omp/extensions/fm-primary-omp.ts` flags that offer `heartbeat: true`, and the branch accepts it without a project only when every non-check row observed in the unread-queue eligibility check is either heartbeat-kind or a resolvable task-local signal or stale event.
-A heartbeat is never vetoed or ridden into main by a co-present check row: a check row is permanently main-owned and is woken for on that check's own watcher cycle, so nothing starves by being left behind.
+A heartbeat is never vetoed or ridden into main by a co-present check row: a main-owned check row is woken for on that check's own watcher cycle, so nothing starves by being left behind, and a landing the branch may take rides along with the review.
 What all-or-nothing still guarantees is unchanged: the branch takes every branch-ownable unread row or none of them, and an unresolvable task-local row, an unknown row kind, or an unreadable queue still defers the whole review to main.
 
 ## Cost model and the byte-stable prefix
@@ -226,7 +246,7 @@ Pi-only processed-outcome reconciliation and Pi renderer/live-TUI guards have no
 `tests/fm-omp-branch-supervision.test.sh` pins repeat comparison to the latest preceding outcome for the same task despite interleaved fleet activity, silent identical routine merges, completion-forced delivery, freshness reconciliation after both cursor handoff and repeat checking, and a constant jq-process bound for both checks on a large store.
 `tests/fm-omp-primary.test.sh` holds a branch settlement open and proves the next close still earns its successor arm, a main-only row reaches main meanwhile, a resolved branch wake is never re-delivered, a rejected one reaches main exactly once across coalescing and replacement, and transient handoff cleanup failures retry without another close.
 The same suite covers the idle bypass with a staged wake still in flight, newest-close selection at settlement, one forced turn per batch, and settlement replay after restoration.
-Portable regressions: `tests/fm-omp-branch-supervision.test.sh` covers prompt byte-stability, outcome store append-only, lease actor partition and guards, wake-grant lifecycle, non-branch-home invariance, responsive ordered async outcome delivery, routine-verdict completion delivery, unchanged already-delivered completion reconciliation, and the mixed-grant settle check; `tests/fm-omp-primary.test.sh` rejects an accepted branch settlement into the watcher-owned main path across replacement and proves the completion identity survives consumption events and session replacement; and the per-actor consume regression in `tests/fm-wake-queue.test.sh` proves branch-scoped acknowledgement never swallows a main-owned row, main excludes branch-granted rows, a branch-held row raises the held advisory rather than the ordinary queued-wake warning for main, an uncountable queue keeps the alarm up, structurally unusable rows are retired by main alone, a granted completion survives its row's acknowledgement as a pending obligation, and non-branch homes write no actor state.
+Portable regressions: `tests/fm-omp-branch-supervision.test.sh` covers prompt byte-stability, outcome store append-only, lease actor partition and guards, wake-grant lifecycle, non-branch-home invariance, responsive ordered async outcome delivery, routine-verdict completion delivery, unchanged already-delivered completion reconciliation, the mixed-grant settle check, and which merged-PR rows the branch may take and how their landing reaches main; `tests/fm-omp-primary.test.sh` rejects an accepted branch settlement into the watcher-owned main path across replacement and proves the completion identity survives consumption events and session replacement; and the per-actor consume regression in `tests/fm-wake-queue.test.sh` proves branch-scoped acknowledgement never swallows a main-owned row, main excludes branch-granted rows, a branch-held row raises the held advisory rather than the ordinary queued-wake warning for main, an uncountable queue keeps the alarm up, structurally unusable rows are retired by main alone, a granted completion survives its row's acknowledgement as a pending obligation, and non-branch homes write no actor state.
 The versioned branch-marker closure is covered through `tests/fm-session-start.test.sh`, and the secondmate imported-helper trust boundary is covered through `tests/fm-spawn-dispatch-profile.test.sh`.
 The strict typecheck in `tests/fm-omp-branch-types.test.sh` pins the extension against the installed `@oh-my-pi/pi-coding-agent` package and fails on any renamed or removed named export or effort-level drift.
 Live guard: `FM_OMP_BRANCH_LIVE_E2E=1 tests/fm-omp-branch-live-e2e.test.sh` exercises the real installed OMP SDK; run it after every OMP upgrade and record the dated result in [docs/verification/runtime-backends.md](verification/runtime-backends.md).

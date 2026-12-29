@@ -570,7 +570,7 @@ No configuration file gates that switch and there is no opt-out; the captain's p
 
 ## OMP supervision branch
 
-On an OMP primary, a persistent in-process supervision branch handles eligible task-local wake rows and selected heartbeat reviews while keeping main-only rows on the captain-facing path; [docs/omp-supervision-branch.md](omp-supervision-branch.md) owns row eligibility, mixed-queue dispatch, heartbeat routing, and the pre-drain recheck.
+On an OMP primary, a persistent in-process supervision branch handles eligible task-local wake rows, cleanup after merged PRs, and selected heartbeat reviews while keeping main-only rows on the captain-facing path; [docs/omp-supervision-branch.md](omp-supervision-branch.md) owns row eligibility, mixed-queue dispatch, heartbeat routing, and the pre-drain recheck.
 Supervision is default-on: once an OMP primary session owns this home's fleet lock, the branch is eligible for every task with no captain grant file required.
 A genuinely no-op heartbeat is absorbed in bash and never reaches OMP, and every watcher-failure alarm stays on the captain-facing main path.
 Away mode still declines every wake offer, and a broken branch still falls back to today's wake-to-main path.
