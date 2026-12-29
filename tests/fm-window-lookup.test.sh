@@ -103,7 +103,7 @@ test_lookup_refuses_a_record_with_a_nul_byte() {
     i=$((i + 1))
     empty="$TMP_ROOT/nul-empty-$i"
     mkdir -p "$empty"
-    printf "$record" > "$empty/a.meta"
+    printf '%b' "$record" > "$empty/a.meta"
     printf 'window=w2\n' > "$empty/b.meta"
     expect "$empty" '' '' a
     expect "$empty" w2 b

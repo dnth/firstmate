@@ -2142,7 +2142,8 @@ window_to_task() {
       if [ "$mw" = "$w" ] || [ "$mt" = "$w" ]; then
         if [ -n "$w" ] && { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null; then continue; fi
       else
-        [ -z "$w" ] && { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null || continue
+        if [ -n "$w" ]; then continue; fi
+        if ! { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null; then continue; fi
       fi
       t=${meta##*/}
       t=${t%.meta}
