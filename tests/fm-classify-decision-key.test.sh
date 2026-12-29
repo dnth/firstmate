@@ -171,6 +171,58 @@ test_incremental_agrees_with_full_fold_across_appends() {
   pass "the incremental fold matches the full fold across appends in both key positions"
 }
 
+# status_open_decisions applies _fm_decision_fold_action to an in-memory set,
+# while the cursor-backed fold applies it to the text set through
+# _fm_decision_fold_line. Both must agree on membership AND order (a reopened
+# key moves last) across many open keys, closes, and terminal lines, which this
+# fork's fold never treats as a close.
+test_in_memory_fold_matches_the_text_set_fold() {
+  local dir f line want got i starts
+  dir=$(case_dir in-memory-fold)
+  f="$dir/t.status"
+  for ((i = 0; i < 60; i++)); do
+    printf 'needs-decision [key=k%s]: question %s\n' "$((i % 23))" "$i"
+    printf 'blocked: [key=b%s] note-head blocker %s\n' "$((i % 7))" "$i"
+    printf 'working: progress %s\n' "$i"
+    [ "$((i % 5))" != 0 ] || printf 'resolved [key=k%s]: answered\n' "$((i % 23))"
+    [ "$((i % 9))" != 0 ] || printf 'captain-held [key=b%s]: held\n' "$((i % 7))"
+    [ "$((i % 11))" != 0 ] || printf 'needs-decision [at=17000000%02d]: keyless %s\n' "$i" "$i"
+    [ "$((i % 13))" != 0 ] || printf 'needs-decision [key=pending-reply-x]: worker prose\n\n'
+    [ "$i" != 30 ] || printf 'done: terminal line leaves the set alone\n'
+  done > "$f"
+  want=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    want=$(_fm_decision_fold_line "$want" "$line" resolved captain-held)
+  done < "$f"
+  got=$(status_open_decisions "$f")
+  [ -n "$want" ] || fail "reference fold unexpectedly empty"
+  [ "$got" = "$want" ] || fail "in-memory fold diverged from the text-set fold: got '$got' want '$want'"
+  [ "$(status_open_decisions - < "$f")" = "$want" ] || fail "the standard-input fold diverged from the file fold"
+
+  # Every traced command in a forked child is a process the fold started.
+  PS4='+ $BASH_SUBSHELL ' bash -c '. "$1/bin/fm-classify-lib.sh"; set -x; status_open_decisions "$2"' \
+    _ "$ROOT" "$f" > /dev/null 2> "$dir/trace" || fail "the traced fold failed"
+  grep -q '^+ 0 ' "$dir/trace" || fail "the fold left no trace to count"
+  starts=$(awk '$1 ~ /^\++$/ && $2 > 0 { n++ } END { print n + 0 }' "$dir/trace")
+  [ "$starts" -eq 0 ] || fail "the whole-file fold ran $starts commands in child processes"
+  pass "the in-memory whole-file fold matches the text-set fold in membership and order, without child processes"
+}
+
+# A colonless transition is a legacy shape this fork's fold accepts and
+# upstream's declaration guard rejects; the ported rule must not narrow it.
+test_colonless_transitions_keep_their_meaning() {
+  local dir
+  dir=$(case_dir colonless)
+  printf 'blocked\nneeds-decision [key=route]\n   \n' > "$dir/t.status"
+  assert_fold "$dir/t.status" \
+    "$(printf 'default\tblocked\tblocked\nroute\tneeds-decision\tneeds-decision [key=route]')" "colonless opens"
+  printf 'resolved\nresolved [key=route]\n' >> "$dir/t.status"
+  assert_fold "$dir/t.status" "" "colonless closes"
+  pass "colonless transitions open and close as before"
+}
+
+test_in_memory_fold_matches_the_text_set_fold
+test_colonless_transitions_keep_their_meaning
 test_stated_key_is_honored_in_both_positions
 test_bare_keyless_line_still_folds_to_default
 test_resolution_closes_across_positions
