@@ -2114,6 +2114,9 @@ status_wake_needs_reply() {  # <kind> <historical-signal> <latest> <previous> <n
 # "<session>:fm-<id>" form when no metadata state is available.
 window_to_task() {
   local w=$1 state=${2:-${STATE:-${FM_STATE_OVERRIDE:-}}} meta mw mt t line
+  # Bytes, as grep reads them: in a UTF-8 locale read merges a line ending in an
+  # invalid byte into the next one.
+  local LC_ALL=C
   if [ -n "$state" ]; then
     for meta in "$state"/*.meta; do
       [ -e "$meta" ] || continue

@@ -558,8 +558,11 @@ fm_backend_validate_task_endpoint() {  # <meta-file> <task-id>
 
 # Reads each meta in the shell (one read loop, last window= and terminal= win,
 # as fm_meta_get would return them) so a scan starts no process per meta.
+# LC_ALL=C reads lines as bytes like grep: in a UTF-8 locale bash's read
+# swallows the newline after an invalid byte and merges two lines.
 fm_backend_meta_for_window() {  # <target> <state-dir>
   local target=$1 state=$2 meta window terminal line
+  local LC_ALL=C
   for meta in "$state"/*.meta; do
     [ -f "$meta" ] || continue
     window='' terminal=''

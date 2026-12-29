@@ -105,6 +105,26 @@ test_lookup_starts_no_process_per_record() {
   pass "a lookup starts no process per record"
 }
 
+# A recorded path may hold bytes that are not valid in the caller's locale, such
+# as a multibyte character cut short. fm_meta_get (grep) reads lines as bytes,
+# so the next line still resolves; a lookup must not merge it into the previous one.
+test_lookup_reads_lines_as_bytes() {
+  local state="$TMP_ROOT/bytes" loc
+  mkdir -p "$state"
+  printf 'worktree=/w/caf\303\nwindow=sess:w1:p1\n' > "$state/alpha.meta"
+  printf 'home=/h/\360\237\232\nterminal=term-bravo\n' > "$state/bravo.meta"
+  for loc in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
+    LC_ALL=$loc bash -c 'case "$(locale charmap 2>/dev/null)" in UTF-8) exit 0 ;; esac; exit 1' 2>/dev/null && break
+    loc=
+  done
+  [ -n "$loc" ] || { pass "a lookup reads lines as bytes (skipped: no UTF-8 locale)"; return 0; }
+  [ "$(fm_meta_get "$state/alpha.meta" window)" = sess:w1:p1 ] || fail "fm_meta_get misread the window"
+  LC_ALL=$loc expect "$state" sess:w1:p1 alpha
+  LC_ALL=$loc expect "$state" term-bravo bravo
+  pass "a lookup reads lines as bytes, whatever the locale"
+}
+
 test_lookup_rules
 test_lookup_follows_changed_records
 test_lookup_starts_no_process_per_record
+test_lookup_reads_lines_as_bytes
