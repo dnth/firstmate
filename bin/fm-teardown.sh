@@ -271,6 +271,20 @@
 #     Without lsof, only tmux has a fallback: record the pane process group's
 #     members and identities before closing it. Other backends, or an
 #     unverifiable tmux group, refuse before endpoint closure.
+#   Fix 3 - stop the task's own test browser sessions. chrome-devtools-axi and
+#     agent-browser each leave a detached leader process (the bridge, the
+#     daemon) that outlives its worker and usually sits outside the worktree, so
+#     Fix 2 never sees it. After the endpoint closes and before Fix 2 runs,
+#     stop_task_browser_sessions selects a leader only when its environment
+#     carries both this task's FM_TASK_ID and this home's FM_TASK_INBOX path,
+#     its session has a name other than the machine-wide "default", and its own
+#     process tree runs a browser on a throwaway profile the tool generated. A
+#     session attached to the owner's Chrome runs no browser of its own, and a
+#     lasting profile may be the owner's, so both are left alone, as is anything
+#     whose ownership cannot be read. TERM lets the tool close its browser; KILL
+#     follows for identity-matched survivors, then the generated profile is
+#     removed. This step is best effort: any failure warns and teardown goes on.
+#     It also covers the tasks a forced secondmate teardown discards.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -2305,6 +2319,118 @@ EOF
   return 1
 }
 
+process_env_value() {  # <pid> <name>
+  local pid=$1 name=$2 environ entry row
+  environ="${FM_PROC_ROOT_OVERRIDE:-/proc}/$pid/environ"
+  if [ -r "$environ" ]; then
+    while IFS= read -r -d '' entry; do
+      case "$entry" in "$name="*) printf '%s\n' "${entry#*=}"; return 0 ;; esac
+    done 2>/dev/null < "$environ"
+    return 1
+  fi
+  row=$(ps_rows_with_environment | awk -v pid="$pid" '$1 == pid') || return 1
+  case " $row " in *" $name="*) ;; *) return 1 ;; esac
+  row=${row##*" $name="}
+  printf '%s\n' "${row%% *}"
+}
+
+process_table_with_args() {
+  LC_ALL=C ps -e -ww -o pid=,args= 2>/dev/null
+}
+
+# Fix 3 (see script header). A subshell body keeps its process tracking and any
+# failure out of the teardown it must never block.
+stop_task_browser_sessions() (  # <task-id> <state-dir>
+  id=$1
+  failed=0
+  leaders=
+  profiles=
+  REAP_TRACKED_PIDS=()
+  REAP_TRACKED_IDENTITIES=()
+  inbox="$(canonical_existing_dir "$2")/$id.inbox" || return 1
+  table=$(process_table_with_args) || return 1
+  candidates=$(printf '%s\n' "$table" | awk '
+    / [^ ]*\/chrome-devtools-axi-bridge\.(js|ts)( |$)/ { print $1, "CHROME_DEVTOOLS_AXI_SESSION"; next }
+    $2 ~ /(^|\/)agent-browser-(linux|darwin)[^\/]*$/ { print $1, "AGENT_BROWSER_SESSION" }
+  ') || return 1
+  while read -r leader session_var; do
+    [ -n "$leader" ] || continue
+    leader_identity=$(task_process_identity "$leader") || continue
+    [ "$(process_env_value "$leader" FM_TASK_ID)" = "$id" ] || continue
+    [ "$(process_env_value "$leader" FM_TASK_INBOX)" = "$inbox" ] || continue
+    session=$(process_env_value "$leader" "$session_var")
+    case "$session" in ''|default) continue ;; esac
+    tree=$(task_pids_expand_descendants "$leader") || { failed=1; continue; }
+    session_profiles=$(printf '%s\n@\n%s\n' "$tree" "$table" | awk '
+      !listing { if ($0 == "@") listing = 1; else owned[$1] = 1; next }
+      ($1 in owned) && match($0, / --user-data-dir=[^ ]+/) {
+        print substr($0, RSTART + 17, RLENGTH - 17)
+      }
+    ' | sort -u)
+    [ -n "$session_profiles" ] || continue
+    disposable=1
+    while IFS= read -r profile; do
+      case "${profile##*/}" in
+        puppeteer_dev_chrome_profile-??????) ;;
+        agent-browser-chrome-????????-????-????-????-????????????) ;;
+        agent-browser-profile-????????-????-????-????-????????????) ;;
+        *) disposable=0 ;;
+      esac
+    done <<EOF
+$session_profiles
+EOF
+    [ "$disposable" -eq 1 ] || continue
+    while IFS= read -r pid; do
+      identity=$(task_process_identity "$pid") || continue
+      reap_track_process "$pid" "$identity"
+    done <<EOF
+$tree
+EOF
+    task_process_identity_matches "$leader" "$leader_identity" || continue
+    echo "teardown: stopping browser session $session of $id" >&2
+    kill -TERM "$leader" 2>/dev/null || true
+    leaders="$leaders $leader"
+    profiles="$profiles$session_profiles
+"
+  done <<EOF
+$candidates
+EOF
+  [ -n "$leaders" ] || return "$failed"
+
+  tries=0
+  while [ "$tries" -lt 25 ] && [ -n "$(reap_tracked_survivors)" ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  for pid in $(reap_tracked_survivors); do
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  tries=0
+  while [ "$tries" -lt 10 ] && [ -n "$(reap_tracked_survivors)" ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  [ -z "$(reap_tracked_survivors)" ] || failed=1
+
+  table=$(process_table_with_args) || return 1
+  while IFS= read -r profile; do
+    [ -d "$profile" ] && [ ! -L "$profile" ] && [ -O "$profile" ] || continue
+    if printf '%s\n' "$table" | grep -Fq -- " --user-data-dir=$profile"; then
+      failed=1
+      continue
+    fi
+    rm -rf -- "$profile" || failed=1
+  done <<EOF
+$profiles
+EOF
+  return "$failed"
+)
+
+stop_task_browser_sessions_or_warn() {  # <task-id> <state-dir>
+  stop_task_browser_sessions "$1" "$2" \
+    || echo "warning: could not stop every browser session or remove every temp profile of $1; continuing teardown" >&2
+}
+
 require_orca_worktree_path_match() {
   local worktree_id=$1 inspected=$2 resolved inspected_abs resolved_abs
   resolved=$(fm_backend_worktree_path orca "$worktree_id") || {
@@ -3191,6 +3317,7 @@ cleanup_firstmate_home_children() {
         fm_backend_kill "$child_backend" "$child_t" "$(meta_value "$child_meta" zellij_tab_id)" "fm-$child_id" 2>/dev/null || true
       fi
     fi
+    [ "$child_kind" = secondmate ] || stop_task_browser_sessions_or_warn "$child_id" "$sub_state"
     if [ "$child_kind" = secondmate ]; then
       child_home=$(meta_value "$child_meta" home)
       [ -n "$child_home" ] || child_home=$child_wt
@@ -3513,6 +3640,7 @@ elif [ "$BACKEND" = orca ]; then
 else
   fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" 2>/dev/null || true
 fi
+[ "$KIND" = secondmate ] || stop_task_browser_sessions_or_warn "$ID" "$STATE"
 # The initial landed/discard-work checks above have passed (or --force skipped
 # them). Fix 1 and Fix 2 (see script header) run here, unconditionally on
 # --force, and before branch deletion or worktree return - a still-parked run or a

@@ -3250,6 +3250,158 @@ test_hermes_missing_profile_registry_falls_back_to_cwd_reap() {
   pass "a Hermes task whose profile registry is gone falls back to the worktree cwd reap"
 }
 
+# Start a fake test browser session shaped like the real tools: a detached
+# leader (chrome-devtools-axi's bridge script or agent-browser's daemon) whose
+# cwd is outside every task root, plus its own browser child. The leader exits on
+# TERM without closing the browser or removing the profile, so teardown must
+# finish both. An empty <profile> starts an attached session with no browser of
+# its own. Sets FAKE_LEADER and FAKE_BROWSER. Args: case_dir name tool profile
+# [env entries...]
+start_fake_browser_session() {
+  local case_dir=$1 name=$2 tool=$3 profile=$4 dir argv0 script i=0
+  shift 4
+  dir="$case_dir/browser-$name"
+  mkdir -p "$dir"
+  case "$tool" in
+    axi) argv0=node script="$dir/chrome-devtools-axi-bridge.js" ;;
+    agent-browser) argv0="$dir/agent-browser-linux-x64" script="$dir/daemon" ;;
+  esac
+  cat > "$script" <<'SH'
+trap 'exit 0' TERM
+if [ -n "$1" ]; then
+  mkdir -p "$1"
+  ( exec -a chrome bash "$2/browser" "--user-data-dir=$1" ) &
+  echo "$!" > "$2/browser.pid"
+fi
+echo "$$" > "$2/leader.pid"
+while :; do sleep 0.1; done
+SH
+  printf '%s\n' 'trap "" TERM' 'while :; do sleep 0.1; done' > "$dir/browser"
+  # shellcheck disable=SC2016  # expanded by the inner bash, which renames itself
+  ( cd "$case_dir" && exec env -u FM_TASK_ID -u FM_TASK_INBOX "$@" \
+      bash -c 'exec -a "$0" bash "$@"' "$argv0" "$script" "$profile" "$dir" ) \
+    > /dev/null 2>&1 &
+  disown
+  while [ "$i" -lt 50 ] && [ ! -s "$dir/leader.pid" ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  FAKE_LEADER=$(cat "$dir/leader.pid" 2>/dev/null) || fail "$name: fake browser session did not start"
+  FAKE_BROWSER=
+  [ -z "$profile" ] || FAKE_BROWSER=$(cat "$dir/browser.pid")
+  FAKE_BROWSER_PIDS="${FAKE_BROWSER_PIDS:-} $FAKE_LEADER $FAKE_BROWSER"
+}
+
+stop_fake_browser_sessions() {
+  local pid
+  for pid in $FAKE_BROWSER_PIDS; do
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  FAKE_BROWSER_PIDS=
+}
+
+test_task_browser_sessions_are_stopped() {
+  local case_dir rc inbox axi_profile ab_profile pid survivors=
+  case_dir=$(make_case browser-session-stop)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  inbox="$(cd "$case_dir/state" && pwd -P)/task-x1.inbox"
+  axi_profile="$case_dir/puppeteer_dev_chrome_profile-Ab12Cd"
+  ab_profile="$case_dir/agent-browser-chrome-3f5ee887-f0b9-40af-a6b8-ddff1de656cb"
+  start_fake_browser_session "$case_dir" axi axi "$axi_profile" \
+    FM_TASK_ID=task-x1 "FM_TASK_INBOX=$inbox" CHROME_DEVTOOLS_AXI_SESSION=qa-run
+  start_fake_browser_session "$case_dir" ab agent-browser "$ab_profile" \
+    FM_TASK_ID=task-x1 "FM_TASK_INBOX=$inbox" AGENT_BROWSER_DAEMON=1 AGENT_BROWSER_SESSION=qa-run
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  for pid in $FAKE_BROWSER_PIDS; do
+    ! kill -0 "$pid" 2>/dev/null || survivors="$survivors $pid"
+  done
+  stop_fake_browser_sessions
+  expect_code 0 "$rc" "browser-session-stop: teardown should succeed"
+  [ -z "$survivors" ] || fail "browser-session-stop: session processes survived teardown:$survivors"
+  assert_absent "$axi_profile" "browser-session-stop: the chrome-devtools-axi temp profile was left behind"
+  assert_absent "$ab_profile" "browser-session-stop: the agent-browser temp profile was left behind"
+  pass "teardown stops the browser sessions its task started and removes their temp profiles"
+}
+
+test_unowned_browser_sessions_are_left_running() {
+  local case_dir rc inbox state_real own_leader own_browser unowned pid name dead='' missing=''
+  case_dir=$(make_case browser-session-scope)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  state_real=$(cd "$case_dir/state" && pwd -P)
+  inbox="$state_real/task-x1.inbox"
+
+  start_fake_browser_session "$case_dir" other-task axi "$case_dir/puppeteer_dev_chrome_profile-other1" \
+    FM_TASK_ID=task-x10 "FM_TASK_INBOX=$state_real/task-x10.inbox" CHROME_DEVTOOLS_AXI_SESSION=qa-run
+  start_fake_browser_session "$case_dir" other-home axi "$case_dir/puppeteer_dev_chrome_profile-other2" \
+    FM_TASK_ID=task-x1 "FM_TASK_INBOX=$case_dir/other-home/state/task-x1.inbox" CHROME_DEVTOOLS_AXI_SESSION=qa-run
+  start_fake_browser_session "$case_dir" shared agent-browser "$case_dir/agent-browser-chrome-3f5ee887-f0b9-40af-a6b8-ddff1de656cc" \
+    FM_TASK_ID=task-x1 "FM_TASK_INBOX=$inbox" AGENT_BROWSER_DAEMON=1 AGENT_BROWSER_SESSION=default
+  start_fake_browser_session "$case_dir" no-task axi "$case_dir/puppeteer_dev_chrome_profile-other3" \
+    CHROME_DEVTOOLS_AXI_SESSION=qa-run
+  start_fake_browser_session "$case_dir" lasting-profile axi "$case_dir/google-chrome" \
+    FM_TASK_ID=task-x1 "FM_TASK_INBOX=$inbox" CHROME_DEVTOOLS_AXI_SESSION=qa-lasting
+  # Attached to a browser somebody else runs: no browser child of its own.
+  start_fake_browser_session "$case_dir" attached axi "" \
+    FM_TASK_ID=task-x1 "FM_TASK_INBOX=$inbox" CHROME_DEVTOOLS_AXI_SESSION=qa-attached \
+    CHROME_DEVTOOLS_AXI_BROWSER_URL=ws://127.0.0.1:9222/devtools/browser
+  unowned=$FAKE_BROWSER_PIDS
+  start_fake_browser_session "$case_dir" own axi "$case_dir/puppeteer_dev_chrome_profile-own123" \
+    FM_TASK_ID=task-x1 "FM_TASK_INBOX=$inbox" CHROME_DEVTOOLS_AXI_SESSION=qa-own
+  own_leader=$FAKE_LEADER
+  own_browser=$FAKE_BROWSER
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  for pid in $unowned; do
+    kill -0 "$pid" 2>/dev/null || dead="$dead $pid"
+  done
+  for name in puppeteer_dev_chrome_profile-other1 puppeteer_dev_chrome_profile-other2 \
+    agent-browser-chrome-3f5ee887-f0b9-40af-a6b8-ddff1de656cc puppeteer_dev_chrome_profile-other3 google-chrome; do
+    [ -d "$case_dir/$name" ] || missing="$missing $name"
+  done
+  pid=
+  if kill -0 "$own_leader" 2>/dev/null || kill -0 "$own_browser" 2>/dev/null; then pid=alive; fi
+  stop_fake_browser_sessions
+  expect_code 0 "$rc" "browser-session-scope: teardown should succeed"
+  [ -z "$pid" ] || fail "browser-session-scope: the task's own session survived, so the scope check proves nothing"
+  [ -z "$dead" ] || fail "browser-session-scope: teardown stopped sessions it does not own:$dead (all:$unowned)"
+  [ -z "$missing" ] || fail "browser-session-scope: teardown removed profiles it does not own:$missing"
+  pass "teardown leaves other tasks', shared, attached, and lasting-profile browser sessions running"
+}
+
+test_browser_session_stop_failure_does_not_block_teardown() {
+  local case_dir rc alive=0
+  case_dir=$(make_case browser-session-stop-failure)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  cat > "$case_dir/fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *args=*) exit 1 ;; esac
+exec "$REAL_PS_FOR_TEST" "$@"
+SH
+  chmod +x "$case_dir/fakebin/ps"
+  start_fake_browser_session "$case_dir" unlisted axi "$case_dir/puppeteer_dev_chrome_profile-Ab12Cd" \
+    FM_TASK_ID=task-x1 "FM_TASK_INBOX=$(cd "$case_dir/state" && pwd -P)/task-x1.inbox" CHROME_DEVTOOLS_AXI_SESSION=qa-run
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  ! kill -0 "$FAKE_LEADER" 2>/dev/null || alive=1
+  stop_fake_browser_sessions
+  expect_code 0 "$rc" "browser-session-stop-failure: teardown should still succeed"
+  [ "$alive" -eq 1 ] || fail "browser-session-stop-failure: the fixture did not make the stop fail"
+  assert_grep "warning: could not stop every browser session" "$case_dir/stderr" \
+    "browser-session-stop-failure: teardown did not report the leftover session"
+  assert_absent "$case_dir/state/task-x1.meta" "browser-session-stop-failure: teardown kept the task record"
+  pass "a browser session teardown cannot stop never blocks the teardown"
+}
+
 test_non_hermes_descendant_outside_worktree_is_left_alone() {
   local case_dir rc pid_file pid survived_child=0 parent_survived=0 i child_pid=""
   case_dir=$(make_case non-hermes-descendant-scope)
@@ -4421,6 +4573,9 @@ test_hermes_orphaned_descendant_is_force_killed
 test_hermes_task_without_owner_token_falls_back_to_cwd_reap
 test_hermes_missing_profile_registry_falls_back_to_cwd_reap
 test_non_hermes_descendant_outside_worktree_is_left_alone
+test_task_browser_sessions_are_stopped
+test_unowned_browser_sessions_are_left_running
+test_browser_session_stop_failure_does_not_block_teardown
 test_hermes_legacy_state_token_without_meta_falls_back_to_cwd_reap
 test_defunct_survivor_does_not_block_teardown
 test_lsof_absent_hermes_still_reaps_tmux_process_group
