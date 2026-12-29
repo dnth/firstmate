@@ -1452,6 +1452,12 @@ fm_ext_outbox_schema_valid() {
             and (.structured | type == "boolean"))
         else true end))
       else true end)
+    and (if has("replaces") then
+      (.replaces | type == "object"
+        and (.slug | type == "string" and test("^[0-9a-f]{64}$"))
+        and (.kind | . == "ack" or . == "answer" or . == "followup" or . == "final")
+        and (.generation | type == "number" and . >= 1))
+      else true end)
     and (if has("media") then
       (.media | type == "object"
         and (.dir | type == "string" and test("^[0-9a-f]{64}\\.(answer|followup|final)\\.[0-9]+\\.[0-9a-f]{16}$")
@@ -1684,8 +1690,9 @@ fm_ext_outbox_retire() {
 # SHA-256 of what its caller asked to post. Delivery details that differ
 # between two runs of one emit - when it ran, where it goes, which lifecycle of
 # the decision was open, how media was staged - are left out, so re-running the
-# same emit always matches and any other text, options, media, title, state, or
-# recorded reason does not.
+# same emit always matches and any other text, options, media, title, state,
+# replaced post, or recorded reason does not. A post that replaces nothing adds
+# no key, so digests kept before replacement existed still compare equal.
 fm_ext_outbox_content_digest() {
   local canonical
   canonical=$(jq -ceS '
@@ -1693,7 +1700,8 @@ fm_ext_outbox_content_digest() {
      decision: (if .decision == null then null else
        (.decision | {key, mode,
          options: [.options[] | {label: .label, recommended: (.recommended // false)}]}) end),
-     media: ([.media.files[]?.screened_sha256] | sort)}' 2>/dev/null) || return 1
+     media: ([.media.files[]?.screened_sha256] | sort)}
+    + if .replaces == null then {} else {replaces: .replaces} end' 2>/dev/null) || return 1
   printf '%s' "$canonical" | fm_ext_sha256
 }
 
@@ -1710,6 +1718,42 @@ fm_ext_outbox_stored_digest() {
   elif fm_ext_private_artifact_file_valid "$dir" "$digest" 600; then
     cat -- "$dir/$digest"
   else
+    return 1
+  fi
+}
+
+# fm_ext_replaces_identity <kind.generation> <request-id>: the post a correction
+# names, as the payload's {slug, kind, generation}. Returns 1 when malformed.
+fm_ext_replaces_identity() {
+  local kind=${1%%.*} generation=${1#*.} slug
+  [ "$1" = "$kind.$generation" ] || return 1
+  fm_ext_reply_kind_valid "$kind" || return 1
+  fm_ext_generation_valid "$generation" || return 1
+  fm_ext_request_id_valid "$2" || return 1
+  slug=$(fm_ext_request_slug "$2") || return 1
+  jq -cn --arg slug "$slug" --arg kind "$kind" --argjson generation "$generation" \
+    '{slug:$slug, kind:$kind, generation:$generation}'
+}
+
+# fm_ext_replaces_refusal <outbox> <identity-json>: prints the refusal and
+# returns 1 unless that post was delivered and its records still hold every
+# message id and text an edit needs.
+fm_ext_replaces_refusal() {
+  local dir=$1 slug kind generation receipt progress
+  slug=$(jq -r '.slug' <<<"$2")
+  kind=$(jq -r '.kind' <<<"$2")
+  generation=$(jq -r '.generation' <<<"$2")
+  receipt=$(fm_ext_outbox_receipt_basename "$slug" "$kind" "$generation") || return 1
+  progress=$(fm_ext_outbox_progress_basename "$slug" "$kind" "$generation") || return 1
+  if ! fm_ext_private_artifact_file_valid "$dir" "$receipt" 600; then
+    printf '%s\n' "the post to replace, $kind generation $generation, has no delivery receipt here; name a delivered post, or post without --replaces"
+    return 1
+  fi
+  if ! fm_ext_private_artifact_file_valid "$dir" "$progress" 600 \
+    || ! jq -e '(.texts | type == "array" and length > 0)
+      and (.discord_message_ids | type == "array")
+      and (.texts | length) == (.discord_message_ids | length)' "$dir/$progress" >/dev/null 2>&1; then
+    printf '%s\n' "the post to replace, $kind generation $generation, no longer has the records an edit needs; post without --replaces"
     return 1
   fi
 }
@@ -2544,8 +2588,9 @@ fm_ext_watch_shim_converge() {
 # --- wake keys and pending requests ------------------------------------------
 
 # fm_ext_wake_key <event> <slug>: the durable wake-row key for one bridge
-# event (ext-request or ext-delivery-failed). Keyed per request, because the
-# drain presents one row per kind+key and a shared key collapsed every pending
+# event (ext-request, ext-delivery-failed, or ext-replace-failed, which adds
+# .<kind>.<generation> to its slug). Keyed per request, because the drain
+# presents one row per kind+key and a shared key collapsed every pending
 # request into one presented line.
 fm_ext_wake_key() {
   printf '%s:%s\n' "$1" "$2"

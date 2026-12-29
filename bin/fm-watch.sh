@@ -1160,8 +1160,9 @@ liveops_budget_tick() {
 }
 
 # Local Communication Officer doorbell. The gateway's intake and outbox poster
-# append durable ext rows (keys ext-request:<slug>, ext-delivery-failed:<slug>)
-# from another process, which cannot wake this watcher, so without this a
+# append durable ext rows (keys ext-request:<slug>, ext-delivery-failed:<slug>,
+# ext-replace-failed:<slug>.<kind>.<generation>) from another process, which
+# cannot wake this watcher, so without this a
 # request waited for some unrelated wake. Each new such row rings once from
 # here: the wake carries the rows' own payloads and appends nothing, because
 # the rows are already durable (the same contract as an ext poll that owns its
@@ -1186,7 +1187,7 @@ ext_doorbell_rows() {
   rung=$(ext_doorbell_rung)
   fm_wake_actor_pending_rows main 2>/dev/null | awk -F '\t' -v rung="$rung" '
     NF >= 5 && $2 ~ /^[0-9]+$/ && $2 + 0 > rung + 0 \
-      && ($4 ~ /^ext-request:/ || $4 ~ /^ext-delivery-failed:/) { print $2 "\t" $5 }'
+      && ($4 ~ /^ext-request:/ || $4 ~ /^ext-delivery-failed:/ || $4 ~ /^ext-replace-failed:/) { print $2 "\t" $5 }'
 }
 
 ext_doorbell_mark() {  # <rows>: record the highest sequence in <rows> as rung

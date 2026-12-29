@@ -259,6 +259,9 @@ class PostEdge:
 
     def __init__(self):
         self.posts = []
+        self.edits = []
+        # Status for each coming edit, in order; 200 once the list is empty.
+        self.edit_codes = []
         edge = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -280,12 +283,35 @@ class PostEdge:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def do_PATCH(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                code = edge.edit_codes.pop(0) if edge.edit_codes else 200
+                edge.edits.append({"path": self.path, "code": code,
+                                   "body": json.loads(self.rfile.read(length) or b"{}")})
+                self.send_response(code)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
             def log_message(self, *_args):
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.base = "http://127.0.0.1:%d/api/v10" % self.server.server_address[1]
+
+
+def connect():
+    """Point the real poster at a fresh edge; returns (poster, edge)."""
+    import decisions
+    import outbox_poster
+    setup()
+    os.environ["DISCORD_BOT_TOKEN"] = "test-bot-token"
+    edge = PostEdge()
+    outbox_poster.DISCORD_API_BASE = edge.base
+    outbox_poster.REPLACE_RETRY_SECS = 0
+    decisions.buttons_ready = lambda bot_user_id: True
+    return outbox_poster, edge
 PY
 
 KEY="key:$TASK:pick"
@@ -2393,6 +2419,212 @@ PY
   pass "25 the ephemeral Confirm button disables after a confirmed click, a stale click, or another click settling the post"
 }
 
+# --- 26-28. a correction strikes through the post it replaces --------------
+
+emit_reply() {  # <home> <generation> <text> [extra emit args...]
+  local home=$1 generation=$2
+  printf '%s' "$3" > "$home/post.txt"
+  home_env "$home" "$EMIT" --request-id "discord:$GUILD:$CHANNEL:$THREAD:$REQUEST_MESSAGE" \
+    --kind followup --generation "$generation" --text-file "$home/post.txt" "${@:4}"
+}
+
+replace_wakes() {  # <home>
+  cat "$1/state/.wake-queue" 2>/dev/null | grep -c 'ext-replace-failed:' || true
+}
+
+test_26_correction_strikes_through_every_chunk() {
+  local home old out slug err
+  home="$TMP_ROOT/c26"
+  setup_home "$home"
+  open_request "$home" "$THREAD"
+  old=$("$PYTHON_BIN" - <<'PY'
+print("## Status for the captain <@555555555555555555>\n")
+print("- first ~~old~~ point\n1. a [report](https://example.com/r)\n> quoted\n")
+print("```sh\nmake ship\n```\n")
+print("\n".join("- %d" % n for n in range(600)))
+PY
+)
+  slug=$(emit_reply "$home" 1 "$old") || fail "emit refused the post to replace"
+  if err=$(emit_reply "$home" 2 "Captain, corrected." --replaces followup.1 2>&1); then
+    fail "emit must refuse to replace a post that was never delivered"
+  fi
+  assert_contains "$err" "no delivery receipt" "the refusal must say why the post cannot be replaced"
+  out=$(plugin_py "$home" "$EMIT" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+import fmdecide
+poster, edge = fmdecide.connect()
+home = Path(sys.argv[1])
+request = f"discord:{fmdecide.G}:{fmdecide.C}:333333333333333333:444444444444444444"
+def emit(generation, text, *extra):
+    subprocess.run([sys.argv[3], "--request-id", request, "--kind", "followup", "--generation",
+                    str(generation), "--text-file", "-", *extra], input=text, text=True, check=True,
+                   stdout=subprocess.DEVNULL)
+poster.drain_outbox(home=home)
+old = list(edge.posts)
+# An ordinary follow-up edits nothing.
+emit(2, "Captain, still going.")
+poster.drain_outbox(home=home)
+ordinary = [poster.apply_replacements(home=home), len(edge.edits)]
+emit(3, "Captain, corrected.", "--replaces", "followup.1")
+# Nothing is struck through until the correction is delivered.
+poster._REPLACEMENTS_DUE.set()
+early = [poster.apply_replacements(home=home), len(edge.edits)]
+poster.drain_outbox(home=home)
+done = poster.apply_replacements(home=home)
+edits = list(edge.edits)
+poster._REPLACEMENTS_DUE.set()
+again = [poster.apply_replacements(home=home), len(edge.edits)]
+print(json.dumps({"old": old, "ordinary": ordinary, "early": early, "done": done, "edits": edits,
+                  "again": again, "posts": len(edge.posts)}))
+PY
+  ) || fail "the poster could not replace the earlier post"
+  printf '%s' "$out" > "$home/out.json"
+  "$PYTHON_BIN" - "$home/out.json" "$THREAD" <<'PY' || fail "the earlier post was not struck through as documented: $out"
+import json, re, sys
+data = json.load(open(sys.argv[1]))
+old, edits = data["old"], data["edits"]
+assert data["ordinary"] == [[], 0] and data["early"] == [[], 0], "an edit came without a delivered correction"
+assert data["done"] == ["done"] and data["again"] == [[], len(edits)], "the edits must happen exactly once"
+assert data["posts"] == len(old) + 2, "the correction must post once"
+assert len(old) > 1 and len(edits) == len(old), "every chunk must be edited"
+for number, edit in enumerate(edits, 1):
+    body = edit["body"]
+    assert edit["path"] == f"/api/v10/channels/{sys.argv[2]}/messages/{900000000000000000 + number}", edit["path"]
+    assert body["allowed_mentions"] == {"parse": []} and body["components"] == []
+    assert len(body["content"]) <= 2000, len(body["content"])
+    header, rest = body["content"].split("\n", 1)
+    assert "Replaced, see below" in header, header
+    rest = re.sub(r"```.+?```", "", rest, flags=re.S).replace("\n(trimmed)", "")
+    for line in filter(str.strip, rest.split("\n")):
+        assert re.fullmatch(r"(?:## |- |\d+\. |> )?~~(?:(?!~~).)+~~", line), line
+first = edits[0]["body"]["content"]
+for want in ("## ~~Status for the captain <@555555555555555555>~~", "- ~~first old point~~",
+             "1. ~~a [report](https://example.com/r)~~", "> ~~quoted~~", "```sh\nmake ship\n```"):
+    assert want in first, want
+assert any(edit["body"]["content"].endswith("\n(trimmed)") for edit in edits), "a dense chunk must be trimmed"
+PY
+  jq -e --slurpfile plain "$home/state/ext-outbox/$slug.followup.2.progress.json" \
+    '.replaces.state == "done" and ($plain[0] | has("replaces") | not)' \
+    "$home/state/ext-outbox/$slug.followup.3.progress.json" >/dev/null \
+    || fail "only the correction may record a replacement"
+  if emit_reply "$home" 3 "Captain, corrected." --replaces followup.2 >/dev/null 2>&1; then
+    fail "a used generation must not silently change which post it replaces"
+  fi
+  assert_equals 0 "$(replace_wakes "$home")" "a finished replacement must report nothing"
+  pass "26 a delivered correction strikes through every chunk of the post it names, once, and an ordinary follow-up edits nothing"
+}
+
+test_27_replaced_decision_loses_its_buttons() {
+  local home key stem out slug
+  home="$TMP_ROOT/c27"
+  setup_home "$home"
+  open_request "$home" "$THREAD"
+  open_key "$home" swap
+  key="key:$TASK:swap"
+  stem=$(basename "$(emit_decision "$home" 1 \
+    '{"key":"'"$key"'","options":[{"label":"North"},{"label":"South"}]}' "$THREAD")" .json)
+  # The correction answers another request, in the parent channel.
+  printf 'and this?' > "$home/request.txt"
+  home_env "$home" "$INTAKE" --request-id "discord:$GUILD:$CHANNEL:$CHANNEL:888888888888888888" \
+    --guild-id "$GUILD" --channel-id "$CHANNEL" --thread-id "$CHANNEL" --message-id 888888888888888888 \
+    --author "$CAPTAIN" --secret-file "$home/config/ext-secret" --text-file "$home/request.txt" \
+    --no-wake >/dev/null || fail "the second request fixture was refused"
+  out=$(CHAT="$THREAD" plugin_py "$home" "$EMIT" "$key" "$CAPTAIN" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+import fmdecide
+poster, edge = fmdecide.connect()
+home, key, captain = Path(sys.argv[1]), sys.argv[4], sys.argv[5]
+poster.drain_outbox(home=home)
+old = "900000000000000001"
+clicked = fmdecide.click(f"fmd:{key}:1", captain, 810000000000000001, old)
+subprocess.run([sys.argv[3], "--request-id", f"discord:{fmdecide.G}:{fmdecide.C}:{fmdecide.C}:888888888888888888",
+                "--kind", "followup", "--generation", "1", "--text-file", "-", "--replaces", "followup.1",
+                "--replaces-request-id", f"discord:{fmdecide.G}:{fmdecide.C}:333333333333333333:444444444444444444"],
+               input="Captain, there is a third way.", text=True, check=True, stdout=subprocess.DEVNULL)
+poster.drain_outbox(home=home)
+# The replacement lands while the click's own redraw is already planned.
+run, replaced = subprocess.run, []
+def planned_first(args, **kwargs):
+    result = run(args, **kwargs)
+    if args[1:2] == ["posts"] and not replaced:
+        replaced.append(None)
+        replaced[:] = poster.apply_replacements(home=home)
+    return result
+poster.subprocess.run = planned_first
+redrawn = poster.reconcile_decision_posts(home=home, full=False)
+poster.subprocess.run = run
+redrawn += poster.reconcile_decision_posts(home=home, full=True)
+late = [fmdecide.click(f"fmd:{key}:{option}", captain, 810000000000000002 + n, old)["text"]
+        for n, option in enumerate(("2", "d"))]
+print(json.dumps({"buttons": len(edge.posts[0]["body"].get("components", [])), "clicked": clicked["text"],
+                  "replaced": replaced, "redrawn": redrawn, "edits": edge.edits, "late": late}))
+PY
+  ) || fail "the poster could not replace the decision post"
+  printf '%s' "$out" | jq -e --arg link "https://discord.com/channels/$GUILD/$CHANNEL/900000000000000002" '
+    .buttons == 2 and (.clicked | startswith("Sent: North"))
+    and .replaced == ["done"] and .redrawn == [] and (.edits | length == 1)
+    and .edits[0].body.components == []
+    and (.edits[0].body.content | split("\n")[0] | contains($link))
+    and (.edits[0].body.content | contains("1. ~~North"))
+    and all(.late[]; contains("this click changed nothing"))
+  ' >/dev/null || fail "a replaced decision must lose its buttons for good: $out"
+  assert_equals 1 "$(button_requests "$home")" "a click on a replaced post must file nothing"
+  assert_equals replaced "$(jq -r .kind "$home/state/ext-outbox/$stem.settled.json")" \
+    "the replaced decision post must settle like a superseded one"
+  assert_equals 0 "$(resolved_lines "$home" swap)" "replacing a post must not close its decision"
+  pass "27 a replaced decision post loses its buttons, later clicks file nothing, and no redraw undoes the strike"
+}
+
+test_28_failed_replacement_is_reported_and_never_reposts() {
+  local home old slug out
+  home="$TMP_ROOT/c28"
+  setup_home "$home"
+  open_request "$home" "$THREAD"
+  old=$(printf 'captain, line %s of a long post. ' 1 2 3 4 5 6)
+  slug=$(emit_reply "$home" 1 "$old") || fail "emit refused the post to replace"
+  out=$(FM_EXT_DISCORD_REPLY_MAX_CHARS=120 plugin_py "$home" "$EMIT" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+import fmdecide
+poster, edge = fmdecide.connect()
+home = Path(sys.argv[1])
+request = f"discord:{fmdecide.G}:{fmdecide.C}:333333333333333333:444444444444444444"
+poster.drain_outbox(home=home)
+chunks, results = len(edge.posts), []
+# A blip that clears, a message Discord says is gone, then an outage.
+for generation, codes in ((2, [200, 503]), (3, [404]), (4, [503] * 50)):
+    subprocess.run([sys.argv[3], "--request-id", request, "--kind", "followup", "--generation", str(generation),
+                    "--text-file", "-", "--replaces", "followup.1"], input="Captain, corrected.", text=True,
+                   check=True, stdout=subprocess.DEVNULL)
+    posts, edge.edits, edge.edit_codes = len(edge.posts), [], codes
+    sent, outcome = poster.drain_outbox(home=home), []
+    for _ in range(12):
+        outcome += poster.apply_replacements(home=home)
+        sent += poster.drain_outbox(home=home)
+    results.append({"sent": sent, "posts": len(edge.posts) - posts, "outcome": outcome,
+                    "edits": [[int(e["path"][-2:]), e["code"]] for e in edge.edits]})
+print(json.dumps({"chunks": chunks, "results": results}))
+PY
+  ) || fail "the poster could not run the failing replacements"
+  printf '%s' "$out" | jq -e '
+    .chunks as $n | ($n > 1)
+    and all(.results[]; .sent == ["sent"] and .posts == 1)
+    and .results[0].outcome == ["done"]
+    and .results[0].edits == [[1,200],[2,503]] + [range(2; $n + 1) | [., 200]]
+    and .results[1].outcome == ["failed"]
+    and .results[1].edits == [[1,404]] + [range(2; $n + 1) | [., 200]]
+    and .results[2].outcome == ["failed"]
+    and .results[2].edits == [range(5) | [1,503]]
+  ' >/dev/null || fail "a failed edit must be bounded and must never repeat the correction: $out"
+  assert_equals 2 "$(replace_wakes "$home")" "each failed replacement must wake Firstmate once"
+  assert_grep "ext-replace-failed $slug followup.3 posted" "$home/state/.wake-queue" "the wake must name the delivered post"
+  assert_grep "ext-replace-failed $slug followup.4 posted" "$home/state/.wake-queue" "the wake must name the delivered post"
+  assert_present "$home/state/ext-outbox/$slug.followup.4.receipt.json" "the correction must stay delivered"
+  pass "28 a failed strike-through leaves the correction delivered once, resumes after a blip, and reports what it could not finish"
+}
+
 
 test_1_buttons_carry_key_and_option_ids_in_the_thread
 test_2_standing_click_files_one_request_for_a_worker_key
@@ -2422,3 +2654,6 @@ test_22_replaced_posts_need_a_newer_button_post
 test_23_clicks_find_firstmate_tools_off_the_hosting_path
 test_24_deferred_captain_call_settles_its_post
 test_25_confirm_button_disables_after_confirm_and_stale_clicks
+test_26_correction_strikes_through_every_chunk
+test_27_replaced_decision_loses_its_buttons
+test_28_failed_replacement_is_reported_and_never_reposts

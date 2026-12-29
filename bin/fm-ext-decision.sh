@@ -9,6 +9,7 @@
 #   fm-ext-decision.sh posts [--settled-only]
 #   fm-ext-decision.sh threads [--thread <id>]
 #   fm-ext-decision.sh finalized --post <stem> --content-file <path>
+#   fm-ext-decision.sh retire --post <stem>
 #   fm-ext-decision.sh still-open --key <key> --occurrence <occurrence>
 #
 # A decision post is an outbox reply that bin/fm-ext-emit.sh published with a
@@ -30,7 +31,8 @@
 #   <stem>.settled.json    the post's final outcome line, written once
 #   <stem>.finalized       the displayed content or legacy button-state receipt;
 #                          empty for a settled post without buttons, which has
-#                          nothing to redraw
+#                          nothing to redraw; "corrected" for a retired post,
+#                          whose text the gateway poster struck through
 #
 # Stored outcome lines, where <time> is a Discord timestamp:
 #   ⏳ <label> sent by <name> <time> - waiting for Firstmate to record it
@@ -47,7 +49,8 @@
 #                                        task's terminal outcome, moved to a
 #                                        captain call, reconciled as moot, gone,
 #                                        or a later lifecycle of the same key
-#   Replaced by a newer post <time>      a later button post for the same key
+#   Replaced by a newer post <time>      a later button post for the same key,
+#                                        or a correction (see retire)
 # The recorded answer comes from the ledgers through
 # fm_ext_decision_key_outcome in bin/fm-ext-lib.sh and is never shown itself,
 # because it may not be public-safe.
@@ -123,6 +126,14 @@
 #   Records the displayed content or legacy button state, so posts lists it
 #   only when that receipt changes.
 #
+# retire
+#   Run by the gateway poster when a correction replaced this post
+#   (docs/configuration.md "Replaced posts"). Settles a decision post as
+#   replaced, keeping any outcome it already has, so no later click files
+#   anything, and leaves its display to the poster: posts never lists it again.
+#   The decision itself stays open in its ledger. A post that carries no
+#   decision is left alone. Safe to repeat.
+#
 # still-open
 #   The check Firstmate runs before recording a button request: is the
 #   request's decision still open, and still the same lifecycle the clicked
@@ -153,6 +164,7 @@ usage: fm-ext-decision.sh click --post-id <id> --option <n>|discuss [--key <key>
        fm-ext-decision.sh posts [--settled-only]
        fm-ext-decision.sh threads [--thread <id>]
        fm-ext-decision.sh finalized --post <stem> --content-file <path>
+       fm-ext-decision.sh retire --post <stem>
        fm-ext-decision.sh still-open --key <key> --occurrence <occurrence>
 EOF
 }
@@ -336,6 +348,7 @@ post_thread() {
 
 settled() { [ -f "$OUTBOX/$1.settled.json" ]; }
 settle_text() { jq -r '.text // empty' "$OUTBOX/$1.settled.json" 2>/dev/null; }
+retired() { [ "$(cat "$OUTBOX/$1.finalized" 2>/dev/null)" = corrected ]; }
 sent() { [ -f "$OUTBOX/$1.sent.json" ]; }
 sent_field() { jq -r "($2) // empty | tostring" "$OUTBOX/$1.sent.json" 2>/dev/null; }
 
@@ -828,6 +841,7 @@ command_posts() {
     sections topic request newer newer_stem progress; do
     [ -n "$stem" ] || continue
     [ "$haskey" = 1 ] || continue
+    ! retired "$stem" || continue
     if [ "$settled_only" = 0 ]; then
       settle_if_closed "$stem" "$newer" || true
     fi
@@ -977,6 +991,19 @@ command_finalized() {
     || die "could not record what the post shows" 1
 }
 
+command_retire() {
+  local stem
+  [ "${1:-}" = --post ] && [ "$#" = 2 ] || { usage; exit 2; }
+  stem=$2
+  post_stem_valid "$stem" || die "retire needs --post <stem>"
+  [ -f "$OUTBOX/$stem.progress.json" ] || die "no such post: $stem" 1
+  [ -n "$(post_field "$stem" '.decision.key')" ] || return 0
+  settle_post "$stem" replaced "Replaced by a newer post $(discord_time "$NOW")" \
+    || die "could not settle the replaced post" 1
+  printf 'corrected' | fm_ext_private_artifact_publish_stdin "$OUTBOX" "$stem.finalized" 600 \
+    || die "could not record that the post was replaced" 1
+}
+
 # Is a button request's decision still the open question it was posted for?
 # Read-only; see "still-open" in the header.
 command_still_open() {
@@ -1006,6 +1033,7 @@ case "${1:-}" in
   posts) shift; command_posts "$@" ;;
   threads) shift; command_threads "$@" ;;
   finalized) shift; command_finalized "$@" ;;
+  retire) shift; command_retire "$@" ;;
   still-open) shift; command_still_open "$@" ;;
   --help|-h) help ;;
   *) usage; exit 2 ;;

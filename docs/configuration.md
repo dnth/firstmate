@@ -1124,7 +1124,7 @@ The same message id claims the existing offer and does not append a second wake.
 Each new offer appends one durable `ext-request <slug>` wake row keyed `ext-request:<slug>`, so every pending request presents its own row.
 State directories are mode 0700.
 
-Intake runs in the gateway process and cannot wake the watcher, so each cycle the watcher batches pending `ext-request` and `ext-delivery-failed` rows above its last rung sequence into one wake without appending another durable row.
+Intake runs in the gateway process and cannot wake the watcher, so each cycle the watcher batches pending `ext-request`, `ext-delivery-failed`, and `ext-replace-failed` rows above its last rung sequence into one wake without appending another durable row.
 The wake names up to three row payloads and reports the remaining count; the drain presents the durable rows and every unanswered inbox request.
 The highest rung sequence persists in `state/.ext-doorbell-rung` to avoid replay after restart; if recording that sequence fails, a later cycle may ring again.
 Wake rows can still be hidden by a filtered read of the drain and are consumed by its acknowledgement, so every main drain also lists each unanswered request under `EXT REQUESTS AWAITING ANSWER`, folded from `state/ext-inbox/` while the bridge is active.
@@ -1539,6 +1539,27 @@ The post's own records follow the retention window above, so its buttons expire 
 `bin/fm-ext-decision.sh`'s header owns the click checks, notices, and the post records; the plugin redraws a clicked post at once and sweeps for answers recorded elsewhere every 30 seconds.
 Labels and decision posts follow the same public-safety rule as every reply.
 The plugin posts buttons only while the gateway's Discord client routes their clicks, and otherwise posts the decision as plain text that the captain answers by replying to it; the [plugin README](../contrib/hermes-gateway-firstmate-comms/README.md#decision-buttons) owns that routing.
+
+### Replaced posts
+
+When a new post corrects an earlier one, `--replaces <kind>.<generation>` on `bin/fm-ext-emit.sh` or `bin/fm-ext-ask.sh` marks the earlier post as outdated; `--replaces-request-id` names it when it answered another request.
+The [emit header](../bin/fm-ext-emit.sh) owns the flags and the refusals.
+A post without the option never strikes an earlier one through.
+
+The gateway edits the earlier post only after the new one has its delivery receipt, so an edit can never delay, block, or repeat the new post.
+Every message of the earlier post is headed `♻️ Replaced, see below`, or with a link to the new post when that landed in another channel or thread.
+Each non-blank line under the header is struck through; code blocks stay as they were, and links still work.
+A message that no longer fits Discord's 2,000-character limit loses its tail, marked `(trimmed)`.
+Mentions are never parsed, attached files stay, and a leading message that only shows the captain's own slash command is left alone.
+
+The earlier post's buttons are removed, and its record is settled as replaced before the first edit, so a tap that still gets through files nothing.
+An outcome already recorded for that post stays in its record, but the replaced post no longer shows it.
+The decision itself stays open: repeat a question that still needs an answer through `bin/fm-ext-ask.sh --replaces`, so the new post carries the buttons.
+
+A temporary failure is retried from the message that failed, waiting 5 seconds and then twice as long each time, and a gateway restart resumes it.
+After five failed tries in a row, or when Discord refuses a message for good, such as one that was deleted, the gateway logs the reason and appends one `ext-replace-failed` wake naming the new post, which stays delivered.
+The pending edit lives in the new post's chunk progress, and the earlier post can be edited only while its own records are inside the retention window above.
+The [decision button regression test](../tests/fm-ext-decision.test.sh) covers replacement, its failures, and posts without the option.
 
 ## Process-to-event sources (state/procevent)
 

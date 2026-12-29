@@ -10,6 +10,15 @@
 #     [--media <path>]...
 #     [--thread-title <text>] [--thread-retitle <text>]
 #     [--thread-state needs-you|done|none]
+#     [--replaces <kind>.<generation> [--replaces-request-id <request-id>]]
+#
+# --replaces marks this answer, followup, or final as the correction of an
+# earlier delivered post, such as "followup.2" of the same request, or of the
+# request --replaces-request-id names. Once this post is delivered, the gateway
+# poster strikes the earlier one through and removes its buttons;
+# docs/configuration.md "Replaced posts" owns that edit and its failure report.
+# It is refused when the earlier post has no delivery receipt or its records
+# expired.
 #
 # --media attaches one screened image or short video to an answer, followup,
 # or final; repeat it for up to 4 images and 1 video. bin/fm-ext-media.sh
@@ -51,8 +60,8 @@
 # Writes state/ext-outbox/<slug>.<kind>.<generation>.json once. Re-emitting the
 # same identity with the same content is a no-op success, before and after
 # delivery. The same identity with different content - text, options, media,
-# title, state, or recorded reason - is refused, naming the next free
-# generation, because that new message would otherwise never post.
+# title, state, replaced post, or recorded reason - is refused, naming the next
+# free generation, because that new message would otherwise never post.
 # fm_ext_outbox_content_digest in bin/fm-ext-lib.sh owns the comparison. A
 # generation delivered before digests were kept cannot be compared: it stays a
 # no-op, with a warning that nothing was posted. A posting marker without a
@@ -178,6 +187,7 @@ usage: fm-ext-emit.sh --request-id discord:<guild>:<channel>:<thread>:<message>
          [--media <path>]...
          [--thread-title <text>] [--thread-retitle <text>]
          [--thread-state needs-you|done|none]
+         [--replaces <kind>.<generation> [--replaces-request-id <request-id>]]
 EOF
 }
 
@@ -202,6 +212,10 @@ MERGE_OVERRIDE_SET=
 THREAD_TITLE=
 THREAD_RETITLE=
 THREAD_STATE=
+REPLACES=
+REPLACES_SET=
+REPLACES_REQUEST_ID=
+REPLACES_JSON=null
 MEDIA_PATHS=()
 
 case "${1:-}" in
@@ -223,6 +237,8 @@ while [ "$#" -gt 0 ]; do
     --thread-title) shift; THREAD_TITLE=${1:-} ;;
     --thread-retitle) shift; THREAD_RETITLE=${1:-} ;;
     --thread-state) shift; THREAD_STATE=${1:-} ;;
+    --replaces) shift; REPLACES=${1:-}; REPLACES_SET=1 ;;
+    --replaces-request-id) shift; REPLACES_REQUEST_ID=${1:-}; [ -n "$REPLACES_REQUEST_ID" ] || die "--replaces-request-id needs a request id" ;;
     --media) shift; [ -n "${1:-}" ] || die "--media needs a file path"; MEDIA_PATHS+=("$1") ;;
     --help|-h) help; exit 0 ;;
     *) die "unknown argument '$1'" ;;
@@ -285,6 +301,16 @@ fi
 [ -z "$MERGE_OVERRIDE_SET" ] || [ -n "$DECISION_FILE" ] || die "--merge-offer-override only applies to a decision post"
 fm_ext_active "$FM_HOME" || die "local ext-bridge is not active" 1
 command -v jq >/dev/null 2>&1 || die "jq is required" 1
+if [ -n "$REPLACES_SET" ]; then
+  case "$KIND" in
+    answer|followup|final) ;;
+    *) die "only an answer, followup, or final can replace an earlier post" ;;
+  esac
+  REPLACES_JSON=$(fm_ext_replaces_identity "$REPLACES" "${REPLACES_REQUEST_ID:-$REQUEST_ID}") \
+    || die "--replaces needs <kind>.<generation> of a delivered post, such as followup.2"
+else
+  [ -z "$REPLACES_REQUEST_ID" ] || die "--replaces-request-id only applies with --replaces"
+fi
 
 SLUG=$(fm_ext_request_slug "$REQUEST_ID") || die "could not derive request slug" 1
 OUTBOX=$(fm_ext_outbox_dir)
@@ -320,11 +346,13 @@ requested_digest() {
   fi
   jq -cn --arg text "$TEXT" --arg thread_title "$THREAD_TITLE" --arg thread_retitle "$THREAD_RETITLE" \
     --arg thread_state "$THREAD_STATE" --arg no_buttons "$NO_BUTTONS" \
-    --arg no_recommendation "$NO_RECOMMENDATION" --argjson decision "$decision" --argjson media "$media" '
+    --arg no_recommendation "$NO_RECOMMENDATION" --argjson decision "$decision" --argjson media "$media" \
+    --argjson replaces "$REPLACES_JSON" '
     def given: if . == "" then null else . end;
     {text: $text, thread_title: ($thread_title | given), thread_retitle: ($thread_retitle | given),
      thread_state: ($thread_state | given), no_buttons_reason: ($no_buttons | given),
-     no_recommendation_reason: ($no_recommendation | given), decision: $decision, media: $media}' \
+     no_recommendation_reason: ($no_recommendation | given), decision: $decision, media: $media,
+     replaces: $replaces}' \
     | fm_ext_outbox_content_digest
 }
 
@@ -394,6 +422,9 @@ case "$KIND:$THREAD_STATE" in
 esac
 
 text_refusal=$(fm_ext_text_refusal "$KIND" "$TEXT") || die "$text_refusal"
+if [ -n "$REPLACES_SET" ]; then
+  replaces_refusal=$(fm_ext_replaces_refusal "$OUTBOX" "$REPLACES_JSON") || die "$replaces_refusal"
+fi
 
 # Public safety: Discord only ever sees generic media names, so the text must
 # not name a media file's path or filename either.
@@ -583,6 +614,7 @@ OUTBOX_JSON=$(jq -cn \
   --arg no_recommendation "$NO_RECOMMENDATION" \
   --argjson decision "$DECISION_JSON" \
   --argjson media "$MEDIA_JSON" \
+  --argjson replaces "$REPLACES_JSON" \
   --argjson recorded_at "$NOW" \
   '{schema_version:$schema_version, request_id:$request_id, slug:$slug,
     kind:$kind, generation:$generation, platform:$platform, source:$source,
@@ -595,7 +627,8 @@ OUTBOX_JSON=$(jq -cn \
    + if $no_buttons == "" then {} else {no_buttons_reason:$no_buttons} end
    + if $no_recommendation == "" then {} else {no_recommendation_reason:$no_recommendation} end
    + if $decision == null then {} else {decision:$decision} end
-   + if $media == null then {} else {media:$media} end') \
+   + if $media == null then {} else {media:$media} end
+   + if $replaces == null then {} else {replaces:$replaces} end') \
   || die "could not build the outbox payload" 1
 
 if [ -n "$MERGE_OVERRIDE_SET" ] \

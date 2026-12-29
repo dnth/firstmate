@@ -60,6 +60,11 @@ A payload with ``media`` uploads its staged files with its last chunk as one
 multipart message; docs/configuration.md, "Outbound media", owns the single
 retry, the failure note, and the receipt fields.
 
+A payload with ``replaces`` corrects an earlier post. Its chunk progress keeps
+the pending edit, and ``apply_replacements`` strikes the earlier post through
+once this one has its receipt, so no edit can hold up or repeat a delivery;
+docs/configuration.md, "Replaced posts", owns the contract.
+
 The watcher loop and delivery diagnostics are described in README.md under
 "How it works".
 """
@@ -85,11 +90,13 @@ from typing import Callable
 try:
     from . import decisions
     from . import discord_split
+    from . import discord_strike
     from .intake import dedicated_channel, firstmate_home, firstmate_root
     from .tool_path import firstmate_env
 except ImportError:  # loaded from sys.path in hermetic tests
     import decisions
     import discord_split
+    import discord_strike
     from intake import dedicated_channel, firstmate_home, firstmate_root
     from tool_path import firstmate_env
 
@@ -141,6 +148,18 @@ MEDIA_UPLOAD_TIMEOUT_SECS = 120
 MEDIA_FAILED_NOTE = "_(screenshot couldn't be posted)_"
 # Room the splitter keeps free on a media post for the note above.
 MEDIA_NOTE_RESERVE = len(MEDIA_FAILED_NOTE) + 2
+# Held for each redraw of a decision post and while a replaced post is retired.
+# A click redraws from its own thread, so without this a redraw planned before
+# the retirement could overwrite the struck-through text.
+_DECISION_EDIT_LOCK = threading.Lock()
+# Edits of replaced posts. A pass gives up after this many tries in a row that
+# edited nothing; each try waits twice as long as the one before, starting here.
+REPLACE_ATTEMPTS = 5
+REPLACE_RETRY_SECS = 5.0
+# Set while a delivered correction may still have edits to make. It starts set
+# so a restarted gateway finishes edits the previous process left pending.
+_REPLACEMENTS_DUE = threading.Event()
+_REPLACEMENTS_DUE.set()
 
 
 class DiscordSendError(Exception):
@@ -1732,29 +1751,169 @@ def reconcile_decision_posts(
     for line in result.stdout.splitlines():
         try:
             item = json.loads(line)
-            components = decisions.components_for(
-                item,
-                disabled=True,
-                selected_option_id=item.get("selected_option_id"),
-            )
-            decisions.disable_confirms(item["message_id"], item.get("selected_option_id"))
-            (edit or discord_edit)(item["channel_id"], item["message_id"], item["content"], components)
+        except ValueError:
+            continue
+        with _DECISION_EDIT_LOCK:
+            if _show_decision_post(item, home, edit or discord_edit):
+                shown.append(item["post"])
+    return shown
+
+
+def _show_decision_post(item: dict, home: Path, edit) -> bool:
+    """Redraw one post from the CLI's plan and record what it shows."""
+    try:
+        finalized = state_dir(home) / "ext-outbox" / f"{item['post']}.finalized"
+        if finalized.is_file() and finalized.read_text(encoding="utf-8") == "corrected":
+            return False  # replaced after this plan was read
+        components = decisions.components_for(
+            item,
+            disabled=True,
+            selected_option_id=item.get("selected_option_id"),
+        )
+        decisions.disable_confirms(item["message_id"], item.get("selected_option_id"))
+        edit(item["channel_id"], item["message_id"], item["content"], components)
+    except DiscordSendError as err:
+        if err.outcome != "permanent":
+            return False
+    except Exception:
+        return False
+    with _temp_text(item["receipt"]) as content_file:
+        done = subprocess.run(
+            [str(_decision_cli()), "finalized", "--post", item["post"], "--content-file", content_file],
+            check=False,
+            env=_env_for(home),
+            capture_output=True,
+            text=True,
+        )
+    return done.returncode == 0
+
+
+def _outbox_record(home: Path, name: str) -> dict:
+    """One JSON record in the outbox, or {} when it is absent or unreadable."""
+    path = state_dir(home) / "ext-outbox" / name
+    if path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _replaced_header(old_channel: str, progress: dict, receipt: dict) -> str:
+    """The line that heads a replaced post; it links a correction posted elsewhere."""
+    channel = str(receipt.get("channel_id") or "")
+    if channel == old_channel:
+        return "\u267b\ufe0f **Replaced, see below**"
+    guild = str(progress.get("request_id") or "").split(":")[1]
+    message = progress["discord_message_ids"][int(progress.get("quiet_chunks") or 0)]
+    return (f"\u267b\ufe0f **Replaced, see the [newer post]"
+            f"(https://discord.com/channels/{guild}/{channel}/{message})**")
+
+
+def _edit_replaced_post(new: dict, progress: dict, receipt: dict, home: Path, edit) -> None:
+    """Retire the replaced post's buttons, then edit each of its chunks.
+
+    Each edited chunk is recorded at once, so a retry resumes after it. A chunk
+    Discord refuses for good is counted and skipped; any other failure raises.
+    """
+    work = progress["replaces"]
+    stem = f"{work['slug']}.{work['kind']}.{work['generation']}"
+    old, old_receipt = _outbox_record(home, stem + ".progress.json"), _outbox_record(home, stem + ".receipt.json")
+    texts, ids = old.get("texts") or [], old.get("discord_message_ids") or []
+    channel = str(old_receipt.get("channel_id") or "")
+    if not channel or not ids or len(texts) != len(ids):
+        raise DiscordSendError("permanent", "the replaced post's records are gone")
+    with _DECISION_EDIT_LOCK:
+        retired = subprocess.run([str(_decision_cli()), "retire", "--post", stem], check=False,
+                                 env=_env_for(home), capture_output=True, text=True)
+    if retired.returncode != 0:
+        raise RuntimeError(retired.stderr.strip() or "retire failed")
+    decisions.disable_confirms(ids[-1], None)
+    header = _replaced_header(channel, progress, receipt)
+    # Leading quiet chunks show the captain's own slash command, not the reply.
+    for index in range(max(int(old.get("quiet_chunks") or 0), work["next"]), len(ids)):
+        content = discord_strike.replaced_message(texts[index], header, DISCORD_MESSAGE_MAX)
+        try:
+            edit(channel, ids[index], content, [])
         except DiscordSendError as err:
             if err.outcome != "permanent":
-                continue
-        except Exception:
+                raise
+            work["refused"] += 1
+            work["reason"] = str(err)
+        work.update(next=index + 1, failures=0)
+        write_progress(new, progress, home)
+
+
+def apply_replacements(
+    home: Path | None = None,
+    edit: Callable[[str, str, str | None, list], None] | None = None,
+) -> list[str]:
+    """Strike through the posts that delivered corrections replaced.
+
+    Returns the corrections it finished with, each as ``done`` or ``failed``; a
+    failure wakes Firstmate once and is not retried.
+    """
+    if not _REPLACEMENTS_DUE.is_set():
+        return []
+    # Cleared before the scan, so a delivery during it schedules another pass.
+    _REPLACEMENTS_DUE.clear()
+    home = home or firstmate_home()
+    results = []
+    for path in sorted((state_dir(home) / "ext-outbox").glob("*.progress.json")):
+        progress = _outbox_record(home, path.name)
+        work = progress.get("replaces")
+        if not isinstance(work, dict) or work.get("state") != "pending":
             continue
-        with _temp_text(item["receipt"]) as content_file:
-            done = subprocess.run(
-                [str(_decision_cli()), "finalized", "--post", item["post"], "--content-file", content_file],
-                check=False,
-                env=_env_for(home),
-                capture_output=True,
-                text=True,
-            )
-        if done.returncode == 0:
-            shown.append(item["post"])
-    return shown
+        slug, kind, generation = path.name.split(".")[:3]
+        receipt = _outbox_record(home, f"{slug}.{kind}.{generation}.receipt.json")
+        if not receipt:
+            continue  # its delivery sets the flag again
+        if work["retry_at"] > time.time():
+            _REPLACEMENTS_DUE.set()
+            continue
+        new = {"slug": slug, "kind": kind, "generation": int(generation)}
+        try:
+            # The try is recorded before any edit, so a crash or an unwritable
+            # record can never turn into endless edits.
+            work["failures"] += 1
+            work["retry_at"] = time.time() + REPLACE_RETRY_SECS * 2 ** (work["failures"] - 1)
+            write_progress(new, progress, home)
+            try:
+                _edit_replaced_post(new, progress, receipt, home, edit or discord_edit)
+                work["state"] = "failed" if work["refused"] else "done"
+            except Exception as err:
+                work["reason"] = str(err)
+                gone = isinstance(err, DiscordSendError) and err.outcome == "permanent"
+                # An edit that landed before the error reset the count to 0.
+                work["failures"] = max(1, work["failures"])
+                if gone or work["failures"] >= REPLACE_ATTEMPTS:
+                    work["state"] = "failed"
+                else:
+                    work["retry_at"] = time.time() + REPLACE_RETRY_SECS * 2 ** (work["failures"] - 1)
+            if work["state"] == "failed":
+                _report_replace_failure(new, work, home)
+            write_progress(new, progress, home)
+        except Exception as err:
+            print(f"fm-ext-poster: replacement {slug[:12]} {kind}.{generation}: {err}", file=sys.stderr)
+            _REPLACEMENTS_DUE.set()
+            continue
+        if work["state"] == "pending":
+            _REPLACEMENTS_DUE.set()
+        else:
+            results.append(work["state"])
+    return results
+
+
+def _report_replace_failure(new: dict, work: dict, home: Path) -> None:
+    print(f"fm-ext-poster: {new['slug'][:12]} {new['kind']}.{new['generation']} posted, but the post it "
+          f"replaces was not fully struck through: {work.get('reason')}", file=sys.stderr)
+    result = subprocess.run(
+        [str(outbox_cli()), "replace-failed", "--slug", new["slug"], "--kind", new["kind"],
+         "--generation", str(new["generation"])],
+        check=False, env=_env_for(home), capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "replace-failed failed")
 
 
 def discord_add_reaction(channel_id: str, message_id: str, emoji: str) -> None:
@@ -2107,6 +2266,9 @@ def deliver_one(
         )):
             post_decision.pop("sections", None)
         progress["decision"] = post_decision
+    if isinstance(payload.get("replaces"), dict) and not isinstance(progress.get("replaces"), dict):
+        progress["replaces"] = dict(payload["replaces"], state="pending", next=0, refused=0,
+                                    failures=0, retry_at=0)
     progress["texts"] = chunks
     if media and not isinstance(progress.get("media"), dict):
         # Upload state for the post's last message: pending, posted, or dropped.
@@ -2291,6 +2453,8 @@ def deliver_one(
         receipt_record["media_note"] = media_state.get("state") == "dropped" or bool(dropped_names)
         attachments = f" attachments={len(posted_names)}"
     record_receipt(payload, receipt_record, home=home)
+    if "replaces" in progress:
+        _REPLACEMENTS_DUE.set()
     waited = f"{max(0.0, picked_at - queued_at):.1f}s" if queued_at > 0 else "unknown"
     print(f"fm-ext-poster: delivered {str(payload.get('slug') or '')[:12]} "
           f"{payload.get('kind')}.{payload.get('generation')} queued={queued_at:.3f} "
@@ -2350,7 +2514,7 @@ def outbox_delivery_loop(interval: float) -> None:
 
 
 def outbox_reconcile_loop(interval: float) -> None:
-    """Sweep decision posts every ``interval`` seconds.
+    """Sweep replaced and decision posts every ``interval`` seconds.
 
     Clicks settle posts locally, so their edits follow within a cycle; posts
     closed on another channel need a ledger read and are swept on the slower
@@ -2359,6 +2523,7 @@ def outbox_reconcile_loop(interval: float) -> None:
     """
     last_full = 0.0
     while True:
+        _run_step("replacements", apply_replacements)
         full = time.monotonic() - last_full >= DECISION_SWEEP_SECS
         if full:
             last_full = time.monotonic()

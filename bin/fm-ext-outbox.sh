@@ -14,6 +14,7 @@
 #   fm-ext-outbox.sh progress --slug <slug> --kind <kind> --generation <n>
 #     --progress-file <path>
 #   fm-ext-outbox.sh release --slug <slug> --kind <kind> --generation <n>
+#   fm-ext-outbox.sh replace-failed --slug <slug> --kind <kind> --generation <n>
 #   fm-ext-outbox.sh split [--max <n>] [--cap <n>] [--legacy]
 #   fm-ext-outbox.sh limits [--max <n>] [--cap <n>]
 #
@@ -59,6 +60,9 @@
 # release drops the exclusive inflight send marker after a later-chunk
 # transient failure so another poster may resume remaining chunks. The
 # posting marker and progress stay in place.
+# replace-failed wakes firstmate with `ext-replace-failed` for a delivered
+# correction whose earlier post could not be fully struck through; it changes
+# no delivery record.
 # limits prints {limit,cap}, the resolved FM_EXT_DISCORD_REPLY_MAX_CHARS
 # (default 1900) and FM_EXT_DISCORD_THREAD_MAX (default 25) budget, so the
 # gateway poster reads that clamp contract from here instead of copying it.
@@ -90,6 +94,7 @@ usage: fm-ext-outbox.sh pending
        fm-ext-outbox.sh fail --slug <slug> --kind <kind> --generation <n> --reason-file <path>
        fm-ext-outbox.sh progress --slug <slug> --kind <kind> --generation <n> --progress-file <path>
        fm-ext-outbox.sh release --slug <slug> --kind <kind> --generation <n>
+       fm-ext-outbox.sh replace-failed --slug <slug> --kind <kind> --generation <n>
        fm-ext-outbox.sh split [--max <n>] [--cap <n>] [--legacy]
        fm-ext-outbox.sh limits [--max <n>] [--cap <n>]
 EOF
@@ -312,6 +317,14 @@ case "$cmd" in
     fm_ext_outbox_inflight_release "$OUTBOX" "$SLUG" "$KIND" "$GENERATION" \
       || die "could not release the inflight send marker" 2
     printf 'released %s %s %s\n' "$SLUG" "$KIND" "$GENERATION"
+    ;;
+  replace-failed)
+    fm_ext_slug_valid "$SLUG" || die "unsafe slug"
+    fm_ext_reply_kind_valid "$KIND" || die "invalid kind"
+    fm_ext_generation_valid "$GENERATION" || die "invalid generation"
+    fm_wake_append check "$(fm_ext_wake_key ext-replace-failed "$SLUG.$KIND.$GENERATION")" \
+      "ext-replace-failed $SLUG $KIND.$GENERATION posted, but the post it replaces could not be fully struck through; do not post it again" \
+      || die "could not append the replacement-failure wake" 1
     ;;
   *) usage; exit 2 ;;
 esac

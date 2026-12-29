@@ -150,6 +150,29 @@ test_1_ask_holds_and_posts_buttons_in_text_order() {
     || fail "a retitle on a choice post must pass through to the emit"
   jq -e '.thread_retitle == "InfoConnect · route decision" and .thread_state == "needs-you"' \
     "$(payload_of "$home" followup 3)" >/dev/null || fail "the choice post lost its retitle"
+  # A corrected question names the post it replaces. One that was never
+  # delivered is refused before the hold is touched.
+  local -a corrected=(--request-id "$RID" --kind followup --task "$TASK" --mode "done"
+    --text-file "$home/body.txt" --option "North" --recommended --option "South" --replaces followup.1)
+  if out=$(home_env "$home" "$ASK" "${corrected[@]}" --generation 7 --reason "corrected question" 2>&1); then
+    fail "an ask must not replace an undelivered post"
+  fi
+  assert_contains "$out" "no delivery receipt" "the refusal must say why the post cannot be replaced"
+  show=$(cd "$home" && PATH="$home/fakebin:$BASE_PATH" tasks-axi show "$TASK" --full)
+  assert_not_contains "$show" "corrected question" "a refused correction must not refresh the hold"
+  local -a first=(--slug "$slug" --kind followup --generation 1)
+  printf '{"texts":["Captain."],"discord_message_ids":["900000000000000001"]}' > "$home/progress.json"
+  printf '{"channel_id":"%s"}' "$CHANNEL" > "$home/receipt.json"
+  home_env "$home" "$ROOT/bin/fm-ext-outbox.sh" begin "${first[@]}" >/dev/null \
+    || fail "could not start delivering the first post"
+  home_env "$home" "$ROOT/bin/fm-ext-outbox.sh" progress "${first[@]}" --progress-file "$home/progress.json" >/dev/null \
+    || fail "could not record what the first post showed"
+  home_env "$home" "$ROOT/bin/fm-ext-outbox.sh" receipt "${first[@]}" --receipt-file "$home/receipt.json" >/dev/null \
+    || fail "could not record the first post as delivered"
+  home_env "$home" "$ASK" "${corrected[@]}" --generation 7 --reason "corrected question" >/dev/null \
+    || fail "an ask must be able to replace a delivered post"
+  jq -e --arg slug "$slug" '.replaces == {slug: $slug, kind: "followup", generation: 1}' \
+    "$(payload_of "$home" followup 7)" >/dev/null || fail "the corrected question lost the post it replaces"
   local bad reason generation=4
   for reason in safety 'at most 60 characters' 'one line'; do
     case "$generation" in
