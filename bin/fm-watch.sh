@@ -3304,8 +3304,6 @@ watcher_cleanup() {
   fm_active_check_stop || cleanup_status=1
   fm_check_output_cleanup
   fm_custom_check_snapshot_cleanup
-  # Drops the per-cycle window index stamp, so a wake exit leaves no temp file.
-  fm_backend_meta_index_clear
   if [ "$owns_lock" -eq 1 ] \
     && ! fm_recovery_transition "$WATCHER_DOWNTIME_MARKER" "$transition" "$WATCH_LOCK" downtime; then
     echo "watcher: recovery state could not be persisted; retaining stale lock evidence" >&2
@@ -3404,10 +3402,6 @@ while :; do
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   watcher_beat_touch
-
-  # Snapshot the window->meta index once per cycle (bin/fm-backend.sh) so the
-  # many per-window lookups below stop rescanning every meta file each time.
-  fm_backend_meta_index_build "$STATE"
 
   # A persisted echo batch whose window elapsed - including one inherited from a
   # watcher that restarted mid-window - is delivered before any other cycle work,
