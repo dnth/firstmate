@@ -575,6 +575,10 @@ fm_backend_meta_for_window() {  # <target> <state-dir>
       done < "$meta"
     } 2>/dev/null || true
     { [ -n "$window" ] && [ "$window" = "$target" ]; } || { [ -n "$terminal" ] && [ "$terminal" = "$target" ]; } || continue
+    # This read succeeds only at a NUL byte. fm_meta_get reads nothing from such
+    # a corrupted record, so it must not answer for a target. Only a match is
+    # checked, because the read goes byte by byte.
+    if { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null; then continue; fi
     printf '%s' "$meta"
     return 0
   done

@@ -85,6 +85,21 @@ test_lookup_follows_changed_records() {
   pass "a lookup answers from the records as they are now"
 }
 
+# A record holding a NUL byte is corrupted, for example zero-filled by a crash.
+# fm_meta_get reads no fields from it, so matching it would hand a caller a
+# target whose other fields are empty.
+test_lookup_refuses_a_record_with_a_nul_byte() {
+  local state="$TMP_ROOT/nul"
+  mkdir -p "$state"
+  printf 'window=nul\0x:1\nterminal=after-nul\n' > "$state/alpha.meta"
+  printf 'window=sess:w1:p1\nkind=ship\n\0\0\0' > "$state/bravo.meta"
+  fm_write_meta "$state/charlie.meta" window=sess:w1:p1
+  expect "$state" after-nul '' after-nul
+  expect "$state" nulx:1 '' 1
+  expect "$state" sess:w1:p1 charlie
+  pass "a lookup never matches a record that holds a NUL byte"
+}
+
 test_lookup_starts_no_process_per_record() {
   local state="$TMP_ROOT/many" i starts
   mkdir -p "$state"
@@ -125,6 +140,7 @@ test_lookup_reads_lines_as_bytes() {
 }
 
 test_lookup_rules
+test_lookup_refuses_a_record_with_a_nul_byte
 test_lookup_follows_changed_records
 test_lookup_starts_no_process_per_record
 test_lookup_reads_lines_as_bytes

@@ -2138,6 +2138,8 @@ window_to_task() {
         done < "$meta"
       } 2>/dev/null || true
       [ "$mw" = "$w" ] || [ "$mt" = "$w" ] || continue
+      # This read succeeds only at a NUL byte: a corrupted record names no task.
+      if { IFS= read -r -d '' _ < "$meta"; } 2>/dev/null; then continue; fi
       t=${meta##*/}
       t=${t%.meta}
       printf '%s' "$t"
