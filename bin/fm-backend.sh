@@ -556,8 +556,96 @@ fm_backend_validate_task_endpoint() {  # <meta-file> <task-id>
   return 0
 }
 
+# Optional window->meta index for a caller that resolves many targets in one
+# pass; without it every lookup rescans every meta file.
+# fm_backend_meta_index_build snapshots the last window= and terminal= value of
+# every meta once, in the CALLING shell (never inside $(...), whose copy is
+# discarded); command substitutions started afterwards inherit it. A lookup
+# trusts an indexed hit only after re-reading that one meta and confirming that
+# no meta sorted before it could have changed since the build. Anything else - no
+# index, a different state dir, an unindexed target, or a changed meta - falls
+# back to the full scan, so the index can only make a lookup cheaper, never
+# different.
+FM_BACKEND_META_INDEX=()
+FM_BACKEND_META_INDEX_STATE=''
+FM_BACKEND_META_INDEX_HIT=''
+FM_BACKEND_META_INDEX_STAMP=''
+
+# Set FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL to the last window= and
+# terminal= values of <meta-file>, in one read and without starting a process.
+fm_meta_last_target_fields() {  # <meta-file>
+  local line
+  FM_META_LAST_WINDOW=''
+  FM_META_LAST_TERMINAL=''
+  [ -f "$1" ] || return 1
+  {
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        window=*) FM_META_LAST_WINDOW=${line#window=} ;;
+        terminal=*) FM_META_LAST_TERMINAL=${line#terminal=} ;;
+      esac
+    done < "$1"
+  } 2>/dev/null
+}
+
+# Each entry is "<target><TAB><meta>", in scan order, so the first entry naming
+# a target is the meta a scan would return.
+fm_backend_meta_index_build() {  # <state-dir>
+  local state=$1 meta
+  fm_backend_meta_index_clear
+  # The stamp predates the scan, so a meta written after it is never older.
+  FM_BACKEND_META_INDEX_STAMP=$(mktemp "${TMPDIR:-/tmp}/fm-meta-index.XXXXXX" 2>/dev/null) \
+    || { FM_BACKEND_META_INDEX_STAMP=''; return 0; }
+  for meta in "$state"/*.meta; do
+    [ -e "$meta" ] || continue
+    fm_meta_last_target_fields "$meta" || continue
+    [ -z "$FM_META_LAST_WINDOW" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_WINDOW"$'\t'"$meta")
+    [ -z "$FM_META_LAST_TERMINAL" ] || FM_BACKEND_META_INDEX+=("$FM_META_LAST_TERMINAL"$'\t'"$meta")
+  done
+  FM_BACKEND_META_INDEX_STATE=$state
+}
+
+fm_backend_meta_index_clear() {
+  [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
+  FM_BACKEND_META_INDEX_STAMP=''
+  FM_BACKEND_META_INDEX=()
+  FM_BACKEND_META_INDEX_STATE=''
+}
+
+# Set FM_BACKEND_META_INDEX_HIT to the indexed, still-valid meta for <target>
+# and return 0, or return 1 when the caller must scan. It sets a variable rather
+# than printing so a lookup starts no process.
+fm_backend_meta_index_lookup() {  # <target> <state-dir>
+  local target=$1 state=$2 entry meta=''
+  FM_BACKEND_META_INDEX_HIT=''
+  [ -n "$target" ] && [ -n "$FM_BACKEND_META_INDEX_STATE" ] || return 1
+  [ "$FM_BACKEND_META_INDEX_STATE" = "$state" ] || return 1
+  # An empty array expands as unbound under bash 3.2's set -u.
+  [ "${#FM_BACKEND_META_INDEX[@]}" -gt 0 ] || return 1
+  for entry in "${FM_BACKEND_META_INDEX[@]}"; do
+    [ "${entry%%$'\t'*}" = "$target" ] || continue
+    meta=${entry#*$'\t'}
+    break
+  done
+  [ -n "$meta" ] || return 1
+  # A scan returns the first matching meta, so an earlier meta created or
+  # rewritten since the build could beat this hit. Trust only metas strictly
+  # older than the stamp: an equal timestamp cannot prove the order.
+  for entry in "$state"/*.meta; do
+    [ "$entry" != "$meta" ] || break
+    [ "$FM_BACKEND_META_INDEX_STAMP" -nt "$entry" ] || return 1
+  done
+  fm_meta_last_target_fields "$meta" || return 1
+  [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] || return 1
+  FM_BACKEND_META_INDEX_HIT=$meta
+}
+
 fm_backend_meta_for_window() {  # <target> <state-dir>
   local target=$1 state=$2 meta window terminal
+  if fm_backend_meta_index_lookup "$target" "$state"; then
+    printf '%s' "$FM_BACKEND_META_INDEX_HIT"
+    return 0
+  fi
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     window=$(fm_meta_get "$meta" window)

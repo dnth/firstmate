@@ -2115,6 +2115,14 @@ status_wake_needs_reply() {  # <kind> <historical-signal> <latest> <previous> <n
 window_to_task() {
   local w=$1 state=${2:-${STATE:-${FM_STATE_OVERRIDE:-}}} meta mw mt t
   if [ -n "$state" ]; then
+    # A caller-built window index (bin/fm-backend.sh) answers without rescanning
+    # every meta; a miss or a stale hit falls through to the scan.
+    if command -v fm_backend_meta_index_lookup >/dev/null 2>&1 \
+      && fm_backend_meta_index_lookup "$w" "$state"; then
+      t=${FM_BACKEND_META_INDEX_HIT##*/}
+      printf '%s' "${t%.meta}"
+      return 0
+    fi
     for meta in "$state"/*.meta; do
       [ -e "$meta" ] || continue
       mw=$(grep '^window=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
