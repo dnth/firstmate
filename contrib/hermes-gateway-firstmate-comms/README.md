@@ -184,6 +184,7 @@ Oversized replies split with `FM_EXT_DISCORD_REPLY_MAX_CHARS` (default 1900) and
 That split does not use `FMX_PAIRING_TOKEN` or the hosted relay.
 The [local bridge configuration reference](../../docs/configuration.md#local-communication-officer-bridge-configext-bridge) owns posting markers, chunk progress, bounded recovery, receipt retirement, and retention.
 The [outbound media reference](../../docs/configuration.md#outbound-media) owns multipart uploads, verification, retry and text fallback, nonce reconciliation, and media receipts.
+When a reply corrects an earlier post, the reconciliation thread strikes the earlier one through after the reply is delivered; the [replaced posts reference](../../docs/configuration.md#replaced-posts) owns that edit.
 The [media regression test](../../tests/fm-ext-media.test.sh) drives the real poster against a local multipart-parsing Discord stub.
 `FM_EXT_OUTBOX_POLL_SECS` (default 2) sets how often the watcher drains the outbox.
 Discord REST delivery uses the owning profile's bot token; see [Bot identity](#bot-identity) for which `.env` or process variable supplies it.

@@ -11,6 +11,7 @@
 #     [--no-standard-options] [--no-recommendation "<reason>"]
 #     [--merge-offer-override "<reason>"]
 #     --mode done|release [--thread-title <text>] [--thread-retitle <text>]
+#     [--replaces <kind>.<generation> [--replaces-request-id <request-id>]]
 #   fm-ext-ask.sh ... --free-text [--thread-title <text>] [--thread-retitle <text>]
 #     (the same flags, with no --option, for a question answered in words)
 #
@@ -23,7 +24,9 @@
 #   2. writes the decision file (key hold:<task-id>, the mode, the options);
 #   3. posts through bin/fm-ext-emit.sh --decision-file with
 #      --thread-state needs-you; --thread-title and --thread-retitle pass
-#      straight through to that post, and the emit header owns what each does.
+#      straight through to that post, as do --replaces and
+#      --replaces-request-id for a corrected question, and the emit header owns
+#      what each does.
 # The text rules for a pipe table and for the word "captain" are checked over
 # the whole post, and an option offering to merge a numbered pull request is
 # checked for green CI, all before any hold; the bin/fm-ext-emit.sh header owns
@@ -113,6 +116,7 @@ usage: fm-ext-ask.sh --request-id discord:<guild>:<channel>:<thread>:<message>
          --option <label> [--recommended] [--confirm] [--option <label> ...]
          [--no-recommendation "<reason>"] [--merge-offer-override "<reason>"]
          --mode done|release [--thread-title <text>] [--thread-retitle <text>]
+         [--replaces <kind>.<generation> [--replaces-request-id <request-id>]]
        fm-ext-ask.sh ... --free-text (the same flags, with no --option)
 EOF
 }
@@ -135,6 +139,9 @@ EXPLANATION_FILE=
 MODE=
 THREAD_TITLE=
 THREAD_RETITLE=
+REPLACES=
+REPLACES_SET=
+REPLACES_REQUEST_ID=
 OPTIONS_JSON='[]'
 NO_RECOMMENDATION=
 NO_RECOMMENDATION_SET=
@@ -162,6 +169,8 @@ while [ "$#" -gt 0 ]; do
     --mode) shift; MODE=${1:-} ;;
     --thread-title) shift; THREAD_TITLE=${1:-} ;;
     --thread-retitle) shift; THREAD_RETITLE=${1:-} ;;
+    --replaces) shift; REPLACES=${1:-}; REPLACES_SET=1 ;;
+    --replaces-request-id) shift; REPLACES_REQUEST_ID=${1:-}; [ -n "$REPLACES_REQUEST_ID" ] || die "--replaces-request-id needs a request id" ;;
     --no-recommendation) shift; NO_RECOMMENDATION=${1:-}; NO_RECOMMENDATION_SET=1 ;;
     --merge-offer-override) shift; MERGE_OVERRIDE=${1:-}; MERGE_OVERRIDE_SET=1 ;;
     --free-text) FREE_TEXT=1 ;;
@@ -192,6 +201,12 @@ case "$KIND" in
   *) die "kind must be answer, followup, or final" ;;
 esac
 fm_ext_generation_valid "$GENERATION" || die "generation must be a positive integer"
+if [ -n "$REPLACES_SET" ]; then
+  REPLACES_JSON=$(fm_ext_replaces_identity "$REPLACES" "${REPLACES_REQUEST_ID:-$REQUEST_ID}") \
+    || die "--replaces needs <kind>.<generation> of a delivered post, such as followup.2"
+else
+  [ -z "$REPLACES_REQUEST_ID" ] || die "--replaces-request-id only applies with --replaces"
+fi
 case "$MODE" in
   done|release) ;;
   '') die "--mode is required: done = close a question, release = lift the hold so held work proceeds" ;;
@@ -340,6 +355,8 @@ emit=("$SCRIPT_DIR/fm-ext-emit.sh" --request-id "$REQUEST_ID" --kind "$KIND"
   --thread-state needs-you)
 [ -z "$THREAD_TITLE" ] || emit+=(--thread-title "$THREAD_TITLE")
 [ -z "$THREAD_RETITLE" ] || emit+=(--thread-retitle "$THREAD_RETITLE")
+[ -z "$REPLACES_SET" ] || emit+=(--replaces "$REPLACES")
+[ -z "$REPLACES_REQUEST_ID" ] || emit+=(--replaces-request-id "$REPLACES_REQUEST_ID")
 [ -z "$NO_RECOMMENDATION_SET" ] || emit+=(--no-recommendation "$NO_RECOMMENDATION")
 [ -z "$REPO" ] || emit+=(--repo "$REPO")
 [ -z "$MERGE_OVERRIDE_SET" ] || emit+=(--merge-offer-override "$MERGE_OVERRIDE")
@@ -358,6 +375,9 @@ done
 # The refusals emit would make after the hold is placed, made here so a
 # refused ask leaves no hold behind. Emit prints any green-check warning.
 text_refusal=$(fm_ext_text_refusal "$KIND" "$FULL_TEXT") || die "$text_refusal"
+if [ -n "$REPLACES_SET" ]; then
+  replaces_refusal=$(fm_ext_replaces_refusal "$OUTBOX" "$REPLACES_JSON") || die "$replaces_refusal"
+fi
 fm_ext_merge_offer_check "$OPTIONS_JSON" "$REPO" "$TASK" "$SLUG" \
   "$MERGE_OVERRIDE_SET" "$MERGE_OVERRIDE" || die "$FM_EXT_MERGE_OFFER_REFUSAL"
 

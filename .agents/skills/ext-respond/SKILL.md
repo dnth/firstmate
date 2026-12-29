@@ -2,7 +2,7 @@
 name: ext-respond
 description: >-
   Agent-only playbook for handling local Communication Officer Discord requests.
-  Use on an "ext-request <slug>" or "ext-request-overdue <slug>" check wake, a drain's "EXT REQUESTS AWAITING ANSWER" or "EXT REQUESTS ACKED BUT NOT ANSWERED" section,
+  Use on an "ext-request <slug>", "ext-request-overdue <slug>", or "ext-replace-failed <slug>" check wake, a drain's "EXT REQUESTS AWAITING ANSWER" or "EXT REQUESTS ACKED BUT NOT ANSWERED" section,
   or a wake acknowledgement refused for unanswered requests, to drain the local inbox, classify,
   act through the normal lifecycle, emit ack/answer/follow-up/final into the
   local outbox, and link spawned work; also load before opening a Discord topic
@@ -196,6 +196,17 @@ Every drained request sorts into one of three cases:
 
 **For asks without the bounded confirmation described in Decisions with buttons, destructive work still escalates first.**
 Flag those destructive, irreversible, or security-sensitive asks through the normal trusted channel and emit only that it has been flagged.
+
+## Correct an earlier post
+
+When a post you already sent turns out wrong or outdated, send the correction with `--replaces <kind>.<generation>` naming that post, so the captain is not left reading the old text; add `--replaces-request-id <request_id>` when it answered another request.
+Use it only for corrections: progress, a milestone, or a final result that follows an earlier post is an ordinary post without the flag.
+Make the correction complete on its own, because the whole earlier post is struck through and its buttons are removed.
+When the earlier post asked a question that is still open, correct it with `bin/fm-ext-ask.sh --replaces` so the new post carries the buttons.
+The [replaced posts reference](../../../docs/configuration.md#replaced-posts) owns what the captain sees.
+
+An `ext-replace-failed` check wake means the correction posted but the earlier post was not fully struck through.
+Never post the correction again; if the outdated text could mislead the captain, say in the thread's next ordinary post which earlier message to ignore.
 
 ## Refresh skill commands
 

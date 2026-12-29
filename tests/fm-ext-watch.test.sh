@@ -94,6 +94,13 @@ test_new_request_rings_once_and_stays_presented() {
   case "$out" in
     *"$slug1"*) fail "a newer ring must not repeat an already rung request" ;;
   esac
+  # A correction whose earlier post could not be struck through rings too.
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-ext-outbox.sh" replace-failed --slug "$slug1" --kind followup --generation 2 \
+    || fail "the replacement failure must be recorded"
+  run_cycle "$home" "$dir/ring3.out"
+  assert_contains "$(cat "$dir/ring3.out")" "check: ext-replace-failed $slug1 followup.2" \
+    "a failed replacement must wake the primary"
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     "$DRAIN" 2>/dev/null)
   assert_contains "$out" "EXT REQUESTS AWAITING ANSWER" "the drain must present the unanswered requests"
