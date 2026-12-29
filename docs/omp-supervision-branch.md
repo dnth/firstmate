@@ -211,7 +211,8 @@ The landing stays on main when:
 - its task has an open needs-decision or is captain-held in its status log;
 - its task carries a linked X mention or Communication Officer request, because the requester's final reply must go out before cleanup and the branch never posts outside the home;
 - it is not an ordinary ship task, such as a second mate's landing record;
-- this home no longer has the task's metadata or status log.
+- this home no longer has the task's metadata or status log;
+- it is a second landing row for a task whose landing the same grant already carries.
 
 A captain hold recorded only on the backlog item is not visible to that check; teardown keeps such an item and its hold, returning it to Queued instead of closing it.
 
