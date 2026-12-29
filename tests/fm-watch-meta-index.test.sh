@@ -142,6 +142,9 @@ test_index_hit_reads_no_other_meta() {
   mkfifo "$fifo" || fail "could not create the blocking meta"
   # Older than the build, so the lookup trusts it by mtime without opening it.
   touch -t 200001010000 "$fifo"
+  # Adding the FIFO updated the directory's mtime; age it too so the lookup
+  # treats the FIFO as present before the build.
+  touch -t 200001010000 "$state"
 
   ( fm_backend_meta_for_window sess:w5:p5 "$state" > "$out" ) &
   pid=$!
@@ -193,6 +196,15 @@ test_index_yields_to_earlier_changed_meta() {
   touch -r "$FM_BACKEND_META_INDEX_STAMP" "$state/alpha.meta"
   [ "$(window_to_task sess:w1:p1 "$state")" = alpha ] \
     || fail "window_to_task trusted a cached hit past an earlier meta of equal age"
+  # The product writes a meta to a temp file and renames it into place, so the
+  # meta keeps the temp file's mtime, which can predate the build.
+  rm -f "$state/alpha.meta"
+  fm_write_meta "$TMP_ROOT/earlier/alpha.tmp" window=sess:w1:p1
+  touch -t 200001010000 "$TMP_ROOT/earlier/alpha.tmp"
+  fm_backend_meta_index_build "$state"
+  mv -f "$TMP_ROOT/earlier/alpha.tmp" "$state/alpha.meta"
+  [ "$(window_to_task sess:w1:p1 "$state")" = alpha ] \
+    || fail "window_to_task trusted a cached hit past an earlier meta renamed in after the build"
   fm_backend_meta_index_clear
   pass "an earlier meta written at or after the build wins over the cached hit"
 }

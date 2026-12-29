@@ -630,7 +630,10 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir>
   [ -n "$meta" ] || return 1
   # A scan returns the first matching meta, so an earlier meta created or
   # rewritten since the build could beat this hit. Trust only metas strictly
-  # older than the stamp: an equal timestamp cannot prove the order.
+  # older than the stamp: an equal timestamp cannot prove the order. A meta
+  # renamed in keeps its temp file's older mtime, so also require the directory,
+  # whose mtime any create, rename or delete updates, to predate the stamp.
+  [ "$FM_BACKEND_META_INDEX_STAMP" -nt "$state" ] || return 1
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
     [ "$FM_BACKEND_META_INDEX_STAMP" -nt "$entry" ] || return 1
