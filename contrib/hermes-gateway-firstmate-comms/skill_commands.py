@@ -7,9 +7,10 @@ checkout, then every ``*/SKILL.md`` in the global skill folders named by
 qualifies with ``user-invocable: true``; a global skill qualifies with
 ``user-invocable: true`` or ``disable-model-invocation: true``. The first folder
 to name a skill wins. The frontmatter is the only list: adding, removing, or
-flipping a skill changes the commands at the next gateway restart. Each command
-files ``/<name> <text>`` through the same intake as ``/fm`` (see
-``intake.handle_skill_command``).
+flipping a skill changes the commands at the next gateway restart. Names in
+``FM_EXT_HIDDEN_SKILLS`` get no slash command from any folder, while their
+slots go to the next skill. Each command files ``/<name> <text>`` through the
+same intake as ``/fm`` (see ``intake.handle_skill_command``).
 
 Hermes dispatches a plugin command before its own ``/<skill>`` commands, so a
 name both this plugin and a Hermes skill claim reaches Firstmate; Hermes keeps
@@ -39,6 +40,7 @@ DISCORD_DESCRIPTION_LIMIT = 100
 _DISCORD_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 _FIRSTMATE_SKILL_DIRS = (".agents/skills", "skills")
 GLOBAL_SKILL_DIRS_ENV = "FM_EXT_GLOBAL_SKILL_DIRS"
+HIDDEN_SKILLS_ENV = "FM_EXT_HIDDEN_SKILLS"
 DEFAULT_GLOBAL_SKILL_DIRS = ("~/.agents/skills",)
 ARGS_HINT = "optional text"
 # Slash commands Hermes's Discord adapter registers on its own tree that are not
@@ -69,6 +71,15 @@ def global_skill_dirs() -> list[Path]:
     raw = os.environ.get(GLOBAL_SKILL_DIRS_ENV)
     entries = DEFAULT_GLOBAL_SKILL_DIRS if raw is None else raw.split(os.pathsep)
     return [Path(os.path.expanduser(entry.strip())) for entry in entries if entry.strip()]
+
+
+def hidden_skill_names() -> set[str]:
+    """The skill names from ``FM_EXT_HIDDEN_SKILLS`` hidden from Discord's command list.
+
+    The value is an ``os.pathsep``-separated name list; unset or empty hides nothing.
+    """
+    raw = os.environ.get(HIDDEN_SKILLS_ENV) or ""
+    return {entry.strip() for entry in raw.split(os.pathsep) if entry.strip()}
 
 
 def _user_only(fields: dict, global_folder: bool) -> bool:
@@ -112,6 +123,20 @@ def user_invocable_skills(root: Path, global_dirs: list[Path] | None = None) -> 
                     continue
                 found[name] = (" ".join(str(fields.get("description") or "").split()), label)
     return [(name, description, label) for name, (description, label) in found.items()]
+
+
+def known_skill_names(root: Path, global_dirs: list[Path] | None = None) -> set[str]:
+    """Every skill name in the skill folders, whether or not it qualifies for a command."""
+    names: set[str] = set()
+    for _label, folders in skill_sources(root, global_dirs):
+        for folder in folders:
+            for path in sorted(folder.glob("*/SKILL.md")):
+                try:
+                    fields = _frontmatter(path)
+                except Exception:
+                    fields = {}
+                names.add(str(fields.get("name") or path.parent.name).strip())
+    return names
 
 
 def _utf16_len(text: str) -> int:
@@ -212,6 +237,13 @@ def register_skill_commands(ctx, root: Path | None = None) -> list[str]:
         logger.warning("firstmate-comms: skill commands skipped: PyYAML is not importable")
         return []
     hermes_skills = _hermes_skill_names()
+    hidden = hidden_skill_names()
+    if hidden:
+        known = known_skill_names(root)
+        for missing in sorted(hidden - known):
+            logger.warning(
+                "firstmate-comms: hidden skill /%s matched no skill: check %s",
+                missing, HIDDEN_SKILLS_ENV)
     slots, unchecked = discord_picker_slots(ctx)
     if slots is None:
         logger.warning("firstmate-comms: Discord's 100-command cap not checked: %s", unchecked)
@@ -219,7 +251,11 @@ def register_skill_commands(ctx, root: Path | None = None) -> list[str]:
     listed: list[str] = []
     dropped: list[str] = []
     skipped: list[str] = []
+    hidden_listed: list[str] = []
     for name, description, source in user_invocable_skills(root):
+        if name in hidden:
+            hidden_listed.append(name)
+            continue
         if not _DISCORD_NAME.fullmatch(name):
             logger.warning("firstmate-comms: skill command /%s skipped: not a valid Discord command name", name)
             skipped.append(name)
@@ -248,9 +284,12 @@ def register_skill_commands(ctx, root: Path | None = None) -> list[str]:
         else:
             listed.append(name)
     set_skill_commands(registered)
-    logger.info(
-        "firstmate-comms: skill commands registered %d: %s; dropped at Discord's cap %d: %s; skipped %d: %s",
-        len(listed), _names(listed), len(dropped), _names(dropped), len(skipped), _names(skipped))
+    summary = (
+        "firstmate-comms: skill commands registered %d: %s; dropped at Discord's cap %d: %s; skipped %d: %s"
+        % (len(listed), _names(listed), len(dropped), _names(dropped), len(skipped), _names(skipped)))
+    if hidden_listed:
+        summary += "; hidden %d: %s" % (len(hidden_listed), _names(hidden_listed))
+    logger.info("%s", summary)
     return registered
 
 

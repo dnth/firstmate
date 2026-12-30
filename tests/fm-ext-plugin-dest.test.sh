@@ -46,6 +46,7 @@ plugin_env() {
   # runner's ~/.agents/skills never leaks into a case.
   GUILD="$GUILD" CHANNEL="$CHANNEL" AUTHOR="$AUTHOR" DENIED="$DENIED" \
   FM_EXT_GLOBAL_SKILL_DIRS="${FM_EXT_GLOBAL_SKILL_DIRS-}" \
+  FM_EXT_HIDDEN_SKILLS="${FM_EXT_HIDDEN_SKILLS-}" \
   FM_EVENTS_DIR="$TMP_ROOT/fixtures" \
   PYTHONPATH="$PLUGIN" "$PYTHON_BIN" - "$1" "$ROOT" "$PLUGIN"
 }
@@ -1102,6 +1103,205 @@ PY
   pass "skill commands past Discord's 100-command cap are logged as dropped, global skills first"
 }
 
+# --- hidden skills free their Discord command slots and are logged apart -----
+#
+# FM_EXT_HIDDEN_SKILLS names skills that get no slash command from any folder.
+# At the cap their place passes to the next skill, the registration log lists
+# them in its own group, and an unknown name warns without changing anything.
+
+test_hidden_skills_free_a_cap_slot_and_log_their_group() {
+  local root global hermes out
+  root="$TMP_ROOT/hidden-cap-root"
+  global="$TMP_ROOT/hidden-cap-global"
+  hermes="$TMP_ROOT/hidden-cap-hermes"
+  skill_md "$root" .agents/skills a1 true "First Firstmate skill."
+  skill_md "$root" .agents/skills a2 true "Second Firstmate skill."
+  skill_md "$root" skills b1 true "Public skill."
+  skill_md "$global" . g1 dmi "First global skill."
+  skill_md "$global" . g2 true "Second global skill."
+  skill_md "$global" . g3 dmi "Third global skill."
+  mkdir -p "$hermes/hermes_cli" "$hermes/plugins/platforms/discord"
+  : > "$hermes/hermes_cli/__init__.py"
+  : > "$hermes/plugins/__init__.py"
+  : > "$hermes/plugins/platforms/__init__.py"
+  : > "$hermes/plugins/platforms/discord/__init__.py"
+  cat > "$hermes/hermes_cli/commands.py" <<'PY'
+from types import SimpleNamespace
+COMMAND_REGISTRY = [SimpleNamespace(name="cmd%d" % i, cli_only=False) for i in range(89)]
+COMMAND_REGISTRY += [SimpleNamespace(name="help", cli_only=False), SimpleNamespace(name="clionly", cli_only=True)]
+def _resolve_config_gates():
+    return set()
+def _is_gateway_available(cmd, gates=None):
+    return not cmd.cli_only
+def resolve_command(name):
+    return next((cmd for cmd in COMMAND_REGISTRY if cmd.name == name), None)
+PY
+  printf '_DISCORD_MAX_APP_COMMANDS = 100\n_NATIVE_SLASH_COMMAND_SPECS = (("thread",), ("help",), ("new",), ("stop",))\n' \
+    > "$hermes/plugins/platforms/discord/adapter.py"
+  out=$(FM_ROOT_OVERRIDE="$root" FM_EXT_GLOBAL_SKILL_DIRS="$global" \
+    FM_EXT_HIDDEN_SKILLS="a1:g1:ghost" plugin_env "$hermes" 2>&1 <<'PY'
+import logging, sys
+from unittest.mock import Mock
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+sys.path.insert(0, sys.argv[1])
+import skill_commands
+ctx = Mock()
+ctx.manifest.name = "firstmate-comms"
+ctx._manager._plugin_commands = {"fm": {"plugin": "firstmate-comms"}, "other": {"plugin": "other-plugin"}}
+skill_commands.register_skill_commands(ctx)
+print("hermes=" + ",".join(c.args[0] for c in ctx.register_command.call_args_list))
+PY
+  ) || fail "hidden skill cap registration failed: $out"
+  assert_contains "$out" "hermes=a2,b1,g2,g3" \
+    "hidden Firstmate and global skills must get no command, and skills past the cap must take their places"
+  assert_contains "$out" "hidden skill /ghost matched no skill" \
+    "a hidden name that matches no skill must warn"
+  assert_contains "$out" "skill commands registered 4: /a2 /b1 /g2 /g3; dropped at Discord's cap 0: none; skipped 0: none; hidden 2: /a1 /g1" \
+    "the registration log must list hidden skills in their own group"
+  assert_not_contains "$out" "dropped from Discord's command picker" \
+    "freeing a hidden skill's place must leave no command dropped at the cap"
+  pass "hidden skills get no slash command, their place goes to the next skill, and they are logged apart"
+}
+
+# --- a hidden skill still reaches Firstmate as text --------------------------
+#
+# Hiding is about the command list only. Hiding skips slash-command
+# registration, so typed /<name> <text> is an ordinary dedicated-channel
+# message, exactly as a command dropped at the cap is today, and /fm
+# /<name> <text> reaches Firstmate through /fm unchanged.
+
+test_hidden_skill_still_reaches_firstmate_by_fm_and_dedicated_channel() {
+  local root home out
+  root="$TMP_ROOT/hidden-reach-root"
+  home="$TMP_ROOT/hidden-reach-home"
+  setup_home "$home"
+  skill_md "$root" .agents/skills afk true "Go away for a while."
+  skill_md "$root" .agents/skills bearings true "Show the fleet status."
+  skill_md "$root" .agents/skills updatefirstmate true "Update Firstmate."
+  out=$(FIXTURE_ROOT="$root" FM_EXT_GLOBAL_SKILL_DIRS="" \
+    FM_EXT_HIDDEN_SKILLS="afk:updatefirstmate" plugin_env "$home" <<'PY'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, os.environ["PYTHONPATH"])
+sys.path.insert(0, os.environ["FM_EVENTS_DIR"])
+from unittest.mock import Mock
+import fmevents as ev, intake, skill_commands
+home = sys.argv[1]
+os.environ["FM_HOME"] = home
+os.environ["FM_ROOT_OVERRIDE"] = sys.argv[2]
+ctx = Mock()
+ctx.manifest.name = "firstmate-comms"
+ctx._manager._plugin_commands = {}
+skill_commands.register_skill_commands(ctx, Path(os.environ["FIXTURE_ROOT"]))
+print("registered=" + ",".join(c.args[0] for c in ctx.register_command.call_args_list))
+Path(home, "config", "ext-channel").write_text(ev.C + "\n")
+
+def fm(msgid, text):
+    assert intake.pre_gateway_dispatch_hook(ev.slash(msgid, text)) is None
+    return intake.handle_fm_command(intake.fm_request_text(text))
+
+print("fm-hidden=" + fm("820000000000000001", "/fm /afk now"))
+print("fm-visible=" + fm("820000000000000002", "/fm /bearings now"))
+assert (intake.pre_gateway_dispatch_hook(ev.message("820000000000000003", "/afk now")) or {}).get("action") == "skip"
+assert (intake.pre_gateway_dispatch_hook(ev.message("820000000000000004", "/bearings now")) or {}).get("action") == "skip"
+records = ev.inbox(home)
+identity = {"message_id", "recorded_at", "request_id", "slug"}
+def differing(a, b):
+    return sorted(k for k in set(a) | set(b) if k not in identity and k != "text" and a.get(k) != b.get(k))
+hidden_fm = records["820000000000000001"]
+visible_fm = records["820000000000000002"]
+hidden_msg = records["820000000000000003"]
+visible_msg = records["820000000000000004"]
+print("hidden-fm-text=%r origin=%s invocation-free-diff=%s" % (
+    hidden_fm["text"], hidden_fm["origin"], ",".join(differing(hidden_fm, visible_fm)) or "none"))
+print("hidden-msg-text=%r origin=%s diff=%s" % (
+    hidden_msg["text"], hidden_msg["origin"], ",".join(differing(hidden_msg, visible_msg)) or "none"))
+print("hidden-msg-field=%s" % (hidden_msg.get("invocation") is None))
+PY
+  ) || fail "hidden skill reach case failed: $out"
+  assert_contains "$out" "registered=bearings" \
+    "both hidden skills must be absent from the registered command list"
+  assert_equals "$(grep -c '^fm-hidden=Aye, captain - Firstmate has it.$' <<<"$out")" 1 \
+    "/fm /<hidden> must be admitted with the fast ack"
+  assert_contains "$out" "hidden-fm-text='/afk now' origin=slash invocation-free-diff=none" \
+    "/fm /<hidden> must file the same inbox record as /fm for a visible skill"
+  assert_contains "$out" "hidden-msg-text='/afk now' origin=message diff=none" \
+    "typed /<hidden> in the dedicated channel must file the same message record as before"
+  assert_contains "$out" "hidden-msg-field=True" \
+    "a typed dedicated-channel message must carry no slash invocation"
+  pass "a hidden skill still reaches Firstmate as /fm text and as dedicated-channel text"
+}
+
+# --- unset or empty hidden list matches the old registration name for name ---
+
+test_hidden_skills_unset_or_empty_change_nothing() {
+  local root out
+  root="$TMP_ROOT/hidden-unset-root"
+  skill_md "$root" .agents/skills alpha true "Alpha skill."
+  skill_md "$root" .agents/skills beta true "Beta skill."
+  out=$(FM_ROOT_OVERRIDE="$root" FM_EXT_GLOBAL_SKILL_DIRS="" plugin_env x 2>&1 <<'PY'
+import logging, os
+from unittest.mock import Mock
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+import skill_commands
+def registered():
+    ctx = Mock()
+    ctx.manifest.name = "firstmate-comms"
+    ctx._manager._plugin_commands = {}
+    skill_commands.register_skill_commands(ctx)
+    return [(c.args[0], c.kwargs["description"]) for c in ctx.register_command.call_args_list]
+os.environ.pop("FM_EXT_HIDDEN_SKILLS", None)
+unset = registered()
+os.environ["FM_EXT_HIDDEN_SKILLS"] = ""
+empty = registered()
+print("unset=%r" % (unset,))
+print("empty=%r" % (empty,))
+print("same=%s" % (unset == empty))
+print("expected=%s" % (unset == [("alpha", "Alpha skill."), ("beta", "Beta skill.")]))
+PY
+  ) || fail "hidden unset registration failed: $out"
+  assert_contains "$out" "same=True" "unset and empty hidden lists must register identically"
+  assert_contains "$out" "expected=True" "unset and empty hidden lists must keep the old registration"
+  assert_not_contains "$out" "hidden skill /" "an unset or empty hidden list must log no hidden-skill warning"
+  assert_not_contains "$out" "; hidden " "an unset or empty hidden list must add no hidden log group"
+  pass "unset and empty FM_EXT_HIDDEN_SKILLS leave registration unchanged name for name"
+}
+
+# --- an unknown hidden name warns and changes nothing ------------------------
+
+test_hidden_skill_unknown_name_warns_without_changing_registration() {
+  local root out
+  root="$TMP_ROOT/hidden-unknown-root"
+  skill_md "$root" .agents/skills alpha true "Alpha skill."
+  skill_md "$root" .agents/skills beta true "Beta skill."
+  out=$(FM_ROOT_OVERRIDE="$root" FM_EXT_GLOBAL_SKILL_DIRS="" \
+    FM_EXT_HIDDEN_SKILLS="ghost" plugin_env x 2>&1 <<'PY'
+import logging, os, sys
+from unittest.mock import Mock
+logging.basicConfig(level=logging.INFO, format="log: %(message)s", stream=sys.stdout)
+import skill_commands
+def registered():
+    ctx = Mock()
+    ctx.manifest.name = "firstmate-comms"
+    ctx._manager._plugin_commands = {}
+    skill_commands.register_skill_commands(ctx)
+    return ",".join(c.args[0] for c in ctx.register_command.call_args_list)
+print("ghost=" + registered())
+os.environ["FM_EXT_HIDDEN_SKILLS"] = "alpha:ghost"
+print("alpha-ghost=" + registered())
+PY
+  ) || fail "hidden unknown-name case failed: $out"
+  assert_contains "$out" "ghost=alpha,beta" \
+    "an unknown hidden name must leave the registered commands unchanged"
+  assert_contains "$out" "alpha-ghost=beta" \
+    "a known hidden name beside an unknown one must still be hidden"
+  assert_contains "$out" "log: firstmate-comms: hidden skill /ghost matched no skill" \
+    "an unknown hidden name must be logged as a warning"
+  assert_contains "$out" "; hidden 1: /alpha" \
+    "the registration log must list the hidden skill in its own group"
+  pass "an unknown hidden name warns and changes nothing; the log lists hidden skills"
+}
+
 # --- a name Hermes's own skill also claims reaches Firstmate -----------------
 #
 # Drives the installed Hermes gateway's real plugin loader, pre_gateway_dispatch
@@ -1503,6 +1703,10 @@ test_skill_command_files_the_same_request_as_fm
 test_top_level_slash_commands_record_their_invocation
 test_slash_replies_show_the_command_as_invoked
 test_skill_commands_past_discords_cap_are_logged
+test_hidden_skills_free_a_cap_slot_and_log_their_group
+test_hidden_skill_still_reaches_firstmate_by_fm_and_dedicated_channel
+test_hidden_skills_unset_or_empty_change_nothing
+test_hidden_skill_unknown_name_warns_without_changing_registration
 test_hermes_dispatches_a_shared_skill_name_to_firstmate
 test_gateway_records_its_systemd_unit
 echo "all fm-ext-plugin-dest tests passed"
